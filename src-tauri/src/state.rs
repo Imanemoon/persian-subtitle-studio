@@ -321,6 +321,10 @@ pub struct AppState {
     /// شمارش «تنظیم دوباره»ی هر ویدیو (per-session) — استراتژی سینک هر تلاش
     /// با تلاش قبل واقعاً فرق کند تا حلقهٔ «سینک → پخش → قضاوت کاربر» همگرا شود.
     pub sync_attempts: Mutex<std::collections::HashMap<String, u32>>,
+    /// Watch Folder — وضعیت زندهٔ watcher (thread نظارت می‌نویسد، فرانت می‌خواند)
+    pub watch_status: Arc<Mutex<crate::watch::WatchStatus>>,
+    /// handle حلقهٔ فعال Watch Folder — None = نظارت خاموش
+    pub watch_handle: Mutex<Option<crate::watch::WatchHandle>>,
 }
 
 /// مسیرهای دائمی برنامه (تنظیمات، لاگ و داده‌های محلی ابزارها).

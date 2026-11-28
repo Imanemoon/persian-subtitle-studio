@@ -19,6 +19,7 @@ pub mod subtitle;
 pub mod sync;
 pub mod tools;
 pub mod update;
+pub mod watch;
 
 pub mod archive;
 
@@ -141,11 +142,16 @@ pub fn run() {
                 hardsub_encoder_cache: Mutex::new(None),
                 setup_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 sync_attempts: Mutex::new(std::collections::HashMap::new()),
+                watch_status: Arc::new(Mutex::new(crate::watch::WatchStatus::default())),
+                watch_handle: Mutex::new(None),
             });
             app.manage(AppPaths {
                 config_dir,
                 data_dir,
             });
+
+            // Watch Folder — فقط اگر کاربر صریحاً فعال کرده باشد (پیش‌فرض خاموش)
+            commands::watch::sync_watcher(app.handle());
 
             // ابزارهای باندل‌شده (sub-rs) — فقط اگر در هیچ‌جای سیستم نیستند
             commands::setup::seed_bundled_tools(app.handle());
@@ -178,6 +184,8 @@ pub fn run() {
             commands::update::get_update_state,
             commands::update::check_for_updates,
             commands::update::open_release_page,
+            commands::watch::get_watch_folder_status,
+            commands::watch::set_watch_folder_config,
             commands::hardsub::plan_hardsub,
             commands::hardsub::start_hardsub,
             commands::hardsub::cancel_hardsub,

@@ -195,6 +195,8 @@ impl Harness {
             hardsub_encoder_cache: Mutex::new(None),
             setup_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             sync_attempts: Mutex::new(std::collections::HashMap::new()),
+            watch_status: Arc::new(Mutex::new(crate::watch::WatchStatus::default())),
+            watch_handle: Mutex::new(None),
         });
         Harness { state, dir, tools }
     }
@@ -1901,6 +1903,8 @@ fn cancel_pipeline_spares_unrelated_single_ops() {
         hardsub_encoder_cache: Mutex::new(None),
         setup_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         sync_attempts: Mutex::new(std::collections::HashMap::new()),
+        watch_status: Arc::new(Mutex::new(crate::watch::WatchStatus::default())),
+        watch_handle: Mutex::new(None),
     });
     let single = acquire_single_op(&other_state.ops, "C:\\other\\video.mkv").expect("single");
     assert!(!single.cancel.load(Ordering::SeqCst));
