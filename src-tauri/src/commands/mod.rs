@@ -13,6 +13,7 @@ pub mod subsource;
 pub mod subtitle;
 pub mod subtitle_local;
 pub mod tools;
+pub mod update;
 
 pub mod archive;
 

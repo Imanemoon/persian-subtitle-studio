@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { Bell, Check, FileText, Film, FolderOpen, KeyRound, Layers, Plus, Save, Settings as SettingsIcon, Trash2, Type, Wrench, X, Zap } from "lucide-react";
+import { AlertTriangle, Bell, Check, ExternalLink, FileText, Film, FolderOpen, KeyRound, Layers, Plus, RefreshCw, Save, Settings as SettingsIcon, Trash2, Type, Wrench, X, Zap } from "lucide-react";
 import { useAppData } from "../hooks/useAppData";
+import { useUpdater } from "../hooks/useUpdater";
+import { formatTimestamp } from "../lib/format";
 import { Badge, Button, Card, SectionTitle, Toggle } from "../components/ui";
 import { api } from "../lib/api";
 import type {
@@ -960,9 +962,10 @@ export function SettingsPage() {
         </div>
       </Card>
 
+      <UpdateSection />
+
       <Card className="p-5">
-        <SectionTitle icon={Bell} title="اعلان‌ها" />
-        <div className="space-y-3">
+        <SectionTitle icon={Bell} title="اعلان‌ها" />        <div className="space-y-3">
           <p className="text-xs leading-6 text-ink-3">
             وقتی یک تسک طولانی تمام می‌شود (سینک، هاردساب، افزودن زیرنویس چسبیده)
             یک اعلان سیستمی ویندوز می‌آید — حتی وقتی پنجره مینیمایز است.
@@ -1252,6 +1255,75 @@ export function SettingsPage() {
       </Card>
     </div>
   );
+
+/** کارت بررسی به‌روزرسانی — وضعیت‌ها از useUpdater؛ بررسی دستی همیشه شبکه. */
+function UpdateSection() {
+  const { state, checking, actionError, manualCheck, openReleasePage } = useUpdater();
+  return (
+    <Card className="p-5">
+      <SectionTitle icon={RefreshCw} title="بروزرسانی برنامه" />
+      <div className="space-y-3">
+        <p className="text-xs leading-6 text-ink-3">
+          فقط اطلاع‌رسانی است — برنامه هیچ چیزی را خودش دانلود یا نصب نمی‌کند.
+          بررسی خودکار حداکثر یک‌بار در روز انجام می‌شود و شکست آن هیچ چیز را
+          مختل نمی‌کند.
+        </p>
+        <div className="flex flex-wrap items-center gap-3 text-xs text-ink-2">
+          <span>
+            نسخهٔ نصب‌شده:{" "}
+            <span dir="ltr" className="font-mono text-ink-1">
+              {state?.currentVersion ?? "…"}
+            </span>
+          </span>
+          {state?.lastCheckedMs !== undefined && (
+            <span className="text-ink-3">آخرین بررسی: {formatTimestamp(state.lastCheckedMs)}</span>
+          )}
+        </div>
+        {state?.status === "updateAvailable" && (
+          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-6 text-amber-200">
+            نسخهٔ جدید <span dir="ltr" className="font-mono">{state.latestVersion}</span> منتشر شده است
+            {state.publishedAtMs !== undefined && <> — تاریخ انتشار: {formatTimestamp(state.publishedAtMs)}</>}
+            .{state.releaseNotes && (
+              <span className="mt-1 block max-h-24 overflow-y-auto whitespace-pre-wrap text-[11px] text-amber-200/80">
+                {state.releaseNotes}
+              </span>
+            )}
+          </div>
+        )}
+        {state?.status === "upToDate" && (
+          <p className="flex items-center gap-1.5 text-xs text-emerald-300">
+            <Check className="size-3.5" />
+            به‌روز است — جدیدترین نسخهٔ stable نصب است.
+          </p>
+        )}
+        {state?.status === "noReleases" && (
+          <p className="text-xs text-ink-2">هنوز هیچ نسخهٔ stable ای منتشر نشده است.</p>
+        )}
+        {state?.status === "failed" && (
+          <p className="flex items-start gap-1.5 text-xs leading-5 text-amber-300">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            بررسی ناموفق بود: {state.error ?? "خطای نامشخص"}
+          </p>
+        )}
+        {actionError && (
+          <p className="text-xs leading-5 text-red-300">{actionError}</p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <Button loading={checking} onClick={() => void manualCheck()}>
+            <RefreshCw className="size-3.5" />
+            بررسی به‌روزرسانی
+          </Button>
+          {state?.status === "updateAvailable" && state.releasePageUrl && (
+            <Button variant="primary" onClick={() => void openReleasePage()}>
+              <ExternalLink className="size-3.5" />
+              صفحهٔ دانلود
+            </Button>
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+}
 
 /** کارت کلید OpenSubtitles — مستقل از draft تنظیمات؛ keyring-only. */
 function OsKeySection() {

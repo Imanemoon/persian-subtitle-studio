@@ -22,6 +22,7 @@ import type {
 import type { PipelineItemSnapshot, PipelineSnapshot } from "../types/pipeline";
 import type { HardsubPlan, HardsubSnapshot } from "../types/hardsub";
 import type { HistoryEntry, HistoryPrecheckMatch, HistoryRetryValidation } from "../types/history";
+import type { UpdateState } from "../types/update";
 
 /** وضعیت یک ابزار در معاونت راه‌اندازی — قرینه SetupToolStatus بک‌اند. */
 export interface SetupToolStatus {
@@ -185,6 +186,14 @@ export const api = {
   /** تلاش دوبارهٔ رکورد ناموفق — همان pipeline موجود با رکورد جدید لینک‌شده */
   retryHistoryEntry: (entryId: string) =>
     invoke<PipelineSnapshot>("retry_history_entry", { entryId }),
+
+  // ---- بررسی به‌روزرسانی — فقط اطلاع‌رسانی؛ دانلود/نصب خودکار وجود ندارد ----
+  /** وضعیت با احترام به cooldown — درون cooldown نتیجهٔ ذخیره‌شده می‌آید */
+  getUpdateState: () => invoke<UpdateState>("get_update_state"),
+  /** بررسی دستی صریح — همیشه شبکه */
+  checkForUpdates: () => invoke<UpdateState>("check_for_updates"),
+  /** باز کردن صفحهٔ انتشار — URL در بک‌اند دوباره اعتبارسنجی می‌شود */
+  openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),
 
   // ---- هاردساب — عملیات اختیاری پس از سینک؛ خروجی فایل جدید کنار ویدیو ----
   planHardsub: (paths: string[]) =>

@@ -3,6 +3,7 @@ import { AppDataProvider, useAppData } from "./hooks/useAppData";
 import { PipelineProvider } from "./hooks/usePipeline";
 import { HardsubProvider } from "./hooks/useHardsub";
 import { TaskFocusProvider, useTaskFocus } from "./hooks/useTaskFocus";
+import { UpdateProvider } from "./hooks/useUpdater";
 import { TaskDock } from "./components/tasks/TaskDock";
 import { SoftsubAddModal } from "./components/pipeline/SoftsubAddModal";
 import { Header } from "./components/Header";
@@ -20,7 +21,9 @@ export default function App() {
       <PipelineProvider>
         <HardsubProvider>
           <TaskFocusProvider>
-            <Shell />
+            <UpdateProvider>
+              <Shell />
+            </UpdateProvider>
           </TaskFocusProvider>
         </HardsubProvider>
       </PipelineProvider>
