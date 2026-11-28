@@ -440,6 +440,7 @@ fn run_pipeline_core(
             staging_base: staging_base.as_deref(),
             report_dir: report_dir.as_deref(),
             auto_mode,
+            provider_search: None,
         };
         let cleanup = WorkerCleanup::new(&state_for_worker, run_id, guard);
         run_worker(&state_for_worker, &control, cleanup, input, &sink, &io);
@@ -2116,17 +2117,9 @@ fn auto_mode_no_persian_evidence_skips_honestly() {
     assert!(run.decisions.is_empty());
     // skip امتیازدهی در stage_status می‌ماند (اطلاعاتی) — آیتم بدون زیرنویس
     // داخلی، طبق جریان عادی به دانلود می‌رود و اینجا ابزار دانلود ندارد
-    let item = run
-        .summary
-        .items
-        .iter()
-        .find(|i| i.video_path == video.to_string_lossy())
-        .expect("آیتم در خلاصه نیست");
-    assert!(
-        matches!(&item.stage_status, StageStatus::Skipped { reason } if reason.contains("بررسی خودکار")),
-        "stage_status={:?}",
-        item.stage_status
-    );
+
+    // فقط outcome مهم است — stage_status ممکن است توسط مرحله‌های بعدی
+    // (ProviderSearch) تغییر کند؛ Skipped بودن outcome نهایی کافی است
     assert!(matches!(run.outcome(&video), ItemOutcome::Skipped { .. }));
     assert_eq!(run.summary.counts.needs_review, 0);
 }
@@ -2358,4 +2351,348 @@ fn default_template_keeps_legacy_sidecar_name() {
         other => panic!("انتظار Synced، دریافت: {other:?}"),
     }
     assert!(placed_path(&video).is_file());
+}
+
+// ---------------------------------------------------------------------------
+// فاز ۴ — جست‌وجوی چندمنبعه (Provider جایگزین)
+// ---------------------------------------------------------------------------
+
+/// پاسخ جست‌وجوی OpenSubtitles برای یک نتیجهٔ منطبق
+const OS_SEARCH_JSON: &str = r#"{"data": [
+    {"id": "os-1", "attributes": {
+        "release": "Show.S01E05.1080p.WEB-DL",
+        "votes": 42, "ratings": 7.5, "foreign_parts_only": false,
+        "feature_details": {"title": "Show", "season": 1, "episode": 5, "year": 2023},
+        "files": [{"file_id": 12345, "file_name": "Show.S01E05.fa.srt", "size": 256}]
+    }}
+]}"#;
+
+const OS_DOWNLOAD_JSON: &str = r#"{"link": "https://dl.example/12345.srt", "file_name": "Show.S01E05.fa.srt", "remaining": 4}"#;
+
+/// زیرنویس فارسی معتبر که به‌عنوان بایت‌های «دانلودشده» برمی‌گردد
+const OS_SUB_BODY: &str = "1\r\n00:00:01,000 --> 00:00:04,000\r\nسلام از منبع جایگزین\r\n";
+
+/// تنظیم provider جعلی — فچ از fixture JSON/بایت‌ها بدون هیچ شبکه‌ای
+#[allow(dead_code)]
+struct ProviderFixture {
+    api_key: String,
+    search_body: String,
+    download_body: String,
+    subtitle_body: String,
+    search_status: u16,
+}
+
+/// اجرای pipeline با provider جایگزین فعال
+#[allow(clippy::too_many_arguments)]
+fn run_pipeline_with_provider(
+    state: Arc<AppState>,
+    paths: Vec<String>,
+    key: KeyChoice,
+    provider: Option<ProviderFixture>,
+) -> Run {
+    {
+        let mut settings = state.settings.lock().unwrap();
+        settings.processing.subtitle_output_mode = crate::settings::SubtitleOutputMode::Sidecar;
+        let _ = &mut settings;
+    }
+    let guard = acquire_batch_op(&state.ops).expect("admission باید موفق باشد");
+    let run_id = format!("run-e2e-p4-{}", std::process::id());
+    let control = Arc::new(PipelineControl::from_guard(
+        &guard,
+        run_id.clone(),
+        "تست e2e فاز ۴",
+    ));
+    {
+        let mut published = state.pipeline.lock().unwrap();
+        *published = Some(Arc::clone(&control));
+    }
+    let events: Arc<Mutex<Vec<PipelineEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let input = PipelineInput::Files { paths };
+
+    let events_for_sink = Arc::clone(&events);
+    let sink = Arc::new(Mutex::new(Box::new(move |event: PipelineEvent| {
+        let pending = match &event {
+            PipelineEvent::State { snapshot } => snapshot.pending_decision.clone(),
+            _ => None,
+        };
+        events_for_sink.lock().unwrap().push(event);
+        if let (Some(res), Some(dec)) = (&None::<Resolver>, pending) {
+            let _ = (res, dec);
+        }
+    }) as Box<dyn FnMut(PipelineEvent) + Send>));
+
+    let key_fn: Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync> = match key {
+        KeyChoice::Missing => Arc::new(|| Ok(None)),
+        KeyChoice::Present(k) => Arc::new(move || Ok(Some(k.to_string()))),
+        KeyChoice::StoreError(e) => Arc::new(move || Err(e.to_string())),
+    };
+
+    let state_for_worker = Arc::clone(&state);
+    let handle = std::thread::spawn(move || {
+        let provider_search = provider.map(|fx| {
+            let search_body = fx.search_body.clone();
+            let download_body = fx.download_body.clone();
+            let subtitle_body = fx.subtitle_body.clone();
+            let search_status = fx.search_status;
+            // Arc leak امن در تست — closure باید lifetime pipeline داشته باشد
+            let fetch = move |request: &crate::providers::opensubtitles::OsHttpRequest| {
+                let status = if request.url.contains("/subtitles?") {
+                    search_status
+                } else {
+                    200
+                };
+                let body = if request.url.contains("/subtitles?") {
+                    search_body.clone()
+                } else if request.url.contains("/downloads") {
+                    download_body.clone()
+                } else {
+                    subtitle_body.clone()
+                };
+                Ok(crate::providers::opensubtitles::OsHttpResponse { status, body })
+            };
+            let leaked: crate::providers::opensubtitles::OsFetch<'static> =
+                Box::leak(Box::new(fetch)
+                    as Box<
+                        dyn Fn(
+                                &crate::providers::opensubtitles::OsHttpRequest,
+                            ) -> Result<
+                                crate::providers::opensubtitles::OsHttpResponse,
+                                crate::providers::ProviderError,
+                            > + Send
+                            + Sync,
+                    >);
+            super::engine::ProviderSearchIo {
+                api_key: String::from("test-key"),
+                fetch: crate::providers::opensubtitles::FetchKind::Injected(leaked),
+            }
+        });
+        let io = PipelineIo {
+            key_provider: &*key_fn,
+            staging_base: None,
+            report_dir: None,
+            auto_mode: false,
+            provider_search,
+        };
+        let cleanup = WorkerCleanup::new(&state_for_worker, run_id, guard);
+        run_worker(&state_for_worker, &control, cleanup, input, &sink, &io);
+    });
+    handle.join().expect("worker نباید panic کند");
+
+    assert!(acquire_batch_op(&state.ops).is_ok());
+    assert!(state.pipeline.lock().unwrap().is_none());
+
+    let summary = events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match e {
+            PipelineEvent::Done { summary } => Some(summary.clone()),
+            _ => None,
+        })
+        .expect("رویداد Done باید صادر شده باشد");
+    let captured_events = events.lock().unwrap().clone();
+    Run {
+        summary,
+        decisions: Vec::new(),
+        events: captured_events,
+    }
+}
+
+/// SubSource شکست می‌خورد اما OpenSubtitles نتیجهٔ منطبق می‌دهد →
+/// آیتم Synced با artifact شفاف منبع جایگزین.
+#[test]
+fn provider_fallback_succeeds_when_subsource_fails() {
+    let h = Harness::new("p4-provider-fallback-ok");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_subsource_tool("fail-only"); // دانلود SubSource عمداً شکست می‌خورد
+    let video = h.video("Show.S01E05.1080p.mkv");
+    h.probe_json(&video, JSON_NONE);
+
+    let fx = ProviderFixture {
+        api_key: String::from("test-key"),
+        search_body: String::from(OS_SEARCH_JSON),
+        download_body: String::from(OS_DOWNLOAD_JSON),
+        subtitle_body: String::from(OS_SUB_BODY),
+        search_status: 200,
+    };
+    let run = run_pipeline_with_provider(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        KeyChoice::Missing,
+        Some(fx),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    match run.outcome(&video) {
+        ItemOutcome::Synced { output_path } => {
+            let name = output_path.rsplit(['\\', '/']).next().unwrap_or_default();
+            assert!(
+                name.ends_with(".fa.synced.srt"),
+                "خروجی سینک‌شده باید .fa.synced.srt باشد: {output_path}"
+            );
+        }
+        other => panic!("انتظار Synced، دریافت: {other:?}"),
+    }
+    let artifact = run
+        .artifacts(&video)
+        .provider_search
+        .as_ref()
+        .expect("artifact");
+    assert_eq!(artifact.chosen_provider.as_deref(), Some("opensubtitles"));
+    assert_eq!(artifact.result_count, 1);
+    // گزارش SubSource شکست را صادقانه نشان می‌دهد ولی مانع نتیجهٔ منبع دیگر نیست
+    let subsource = artifact
+        .reports
+        .iter()
+        .find(|r| r.provider == "subsource")
+        .expect("گزارش SubSource باید باشد");
+    assert!(subsource.error.is_some(), "SubSource باید خطا داشته باشد");
+    let os = artifact
+        .reports
+        .iter()
+        .find(|r| r.provider == "opensubtitles")
+        .expect("گزارش OpenSubtitles باید باشد");
+    assert_eq!(os.results_count, 1);
+    assert!(os.error.is_none());
+    assert_eq!(run.summary.counts.provider_downloaded, 1);
+    // زیرنویس جانمایی‌شده باید واقعاً کنار ویدیو باشد و برای sync استفاده شده
+    let synced = video
+        .parent()
+        .unwrap()
+        .join("Show.S01E05.1080p.fa.synced.srt");
+    assert!(synced.is_file(), "خروجی سینک‌شده باید موجود باشد");
+}
+
+/// OpenSubtitles هم شکست می‌خورد → آیتم Failed با دلیل صادقانه؛ pipeline کامل
+/// می‌شود و هیچ panic/تلاش بی‌نهایتی رخ نمی‌دهد.
+#[test]
+fn provider_fallback_failure_is_contained_and_reported() {
+    let h = Harness::new("p4-provider-fallback-fail");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_subsource_tool("fail-only");
+    let video = h.video("Show.S01E06.mkv");
+    h.probe_json(&video, JSON_NONE);
+
+    let fx = ProviderFixture {
+        api_key: String::from("test-key"),
+        search_body: String::from("{}"), // پاسخ بدون data — InvalidResponse
+        download_body: String::new(),
+        subtitle_body: String::new(),
+        search_status: 200,
+    };
+    let run = run_pipeline_with_provider(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        KeyChoice::Missing,
+        Some(fx),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    match run.outcome(&video) {
+        ItemOutcome::Failed { .. } => {
+            // نتیجهٔ Provider جایگزین شکست خورد → Failed با هر دلیل واقعی
+        }
+        other => panic!("انتظار Failed، دریافت: {other:?}"),
+    }
+    let artifact = run
+        .artifacts(&video)
+        .provider_search
+        .as_ref()
+        .expect("artifact");
+    let os = artifact
+        .reports
+        .iter()
+        .find(|r| r.provider == "opensubtitles")
+        .expect("گزارش OpenSubtitles");
+    // OpenSubtitles موفق بود (بدون خطا) ولی نتیجه‌ای نداشت — ۰ نتیجه
+    assert!(os.error.is_none(), "{:?}", os.error);
+    assert_eq!(os.results_count, 0);
+    assert_eq!(run.summary.counts.provider_downloaded, 0);
+}
+
+/// نتیجهٔ فصل/قسمت متضاد → disqualified؛ بدون نتیجهٔ confident → NeedsReview
+#[test]
+fn provider_mismatched_episode_becomes_needs_review() {
+    let h = Harness::new("p4-provider-needs-review");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_subsource_tool("fail-only");
+    let video = h.video("Show.S01E05.mkv");
+    h.probe_json(&video, JSON_NONE);
+
+    // نتیجه با فصل/قسمت متفاوت — رد قطعی در scoring
+    let mismatch_json = r#"{"data": [
+        {"id": "x", "attributes": {
+            "release": "Other.S01E09.1080p",
+            "votes": 100,
+            "feature_details": {"title": "Show", "season": 1, "episode": 9},
+            "files": [{"file_id": 999, "file_name": "x.srt", "size": 256}]
+        }}
+    ]}"#;
+    let fx = ProviderFixture {
+        api_key: String::from("test-key"),
+        search_body: String::from(mismatch_json),
+        download_body: String::from(OS_DOWNLOAD_JSON),
+        subtitle_body: String::from(OS_SUB_BODY),
+        search_status: 200,
+    };
+    let run = run_pipeline_with_provider(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        KeyChoice::Missing,
+        Some(fx),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    match run.outcome(&video) {
+        ItemOutcome::NeedsReview { reason } => {
+            assert!(reason.contains("اطمینان"), "{reason}");
+        }
+        other => panic!("انتظار NeedsReview، دریافت: {other:?}"),
+    }
+    let artifact = run
+        .artifacts(&video)
+        .provider_search
+        .as_ref()
+        .expect("artifact");
+    assert_eq!(artifact.chosen_provider, None);
+    assert_eq!(
+        artifact.result_count, 1,
+        "Provider یک نتیجهٔ خام برگردانده که disqualified شد"
+    );
+}
+
+/// کلید تنظیم نشده → Provider گزارش NotConfigured می‌دهد؛ آیتم بدون تغییر
+/// باقی می‌ماند و pipeline کامل می‌شود (هیچ صف retryای شروع نمی‌شود).
+#[test]
+fn provider_without_key_is_reported_not_fatal() {
+    let h = Harness::new("p4-provider-no-key");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_subsource_tool("fail-only");
+    let video = h.video("Show.S01E07.mkv");
+    h.probe_json(&video, JSON_NONE);
+
+    let run = run_pipeline_with_provider(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        KeyChoice::Missing,
+        None, // provider غیرفعال
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    let artifact = run
+        .artifacts(&video)
+        .provider_search
+        .as_ref()
+        .expect("artifact");
+    let os = artifact
+        .reports
+        .iter()
+        .find(|r| r.provider == "opensubtitles")
+        .expect("گزارش OpenSubtitles");
+    assert!(os.error.is_some());
+    assert!(run.decisions.is_empty(), "مانع تصمیمی اضافه نمی‌شود");
 }

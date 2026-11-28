@@ -8,6 +8,7 @@ pub mod models;
 pub mod notify;
 pub mod output_naming;
 pub mod pipeline;
+pub mod providers;
 pub mod scanner;
 pub mod settings;
 pub mod setup;
@@ -176,6 +177,9 @@ pub fn run() {
             commands::secrets::set_subsource_api_key,
             commands::secrets::has_subsource_api_key,
             commands::secrets::delete_subsource_api_key,
+            commands::secrets::set_opensubtitles_api_key,
+            commands::secrets::has_opensubtitles_api_key,
+            commands::secrets::delete_opensubtitles_api_key,
             commands::subsource::plan_subsource_download,
             commands::subsource::execute_subsource_download,
             commands::subsource::is_download_active,

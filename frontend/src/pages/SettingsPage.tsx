@@ -657,6 +657,22 @@ export function SettingsPage() {
       </Card>
 
       <Card className="p-5">
+        <SectionTitle icon={KeyRound} title="OpenSubtitles API Key (منبع جایگزین)" />
+        <div className="space-y-3">
+          <p className="text-xs leading-6 text-ink-3">
+            کلید API رایگان از{" "}
+            <span dir="ltr" className="font-mono text-ink-2">
+              opensubtitles.com
+            </span>{" "}
+            بگیرید — فقط در Credential Manager، هرگز در فایل تنظیمات یا لاگ.
+            بدون کلید، جست‌وجوی منبع جایگزین انجام نمی‌شود (SubSource مستقل
+            از کلید کار می‌کند).
+          </p>
+          <OsKeySection />
+        </div>
+      </Card>
+
+      <Card className="p-5">
         <SectionTitle icon={Check} title="پردازش و سینک (فاز ۳ و ۴)" />
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -1236,4 +1252,110 @@ export function SettingsPage() {
       </Card>
     </div>
   );
+
+/** کارت کلید OpenSubtitles — مستقل از draft تنظیمات؛ keyring-only. */
+function OsKeySection() {
+  const [status, setStatus] = useState<"checking" | "stored" | "missing" | "unknown">("checking");
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState<"save" | "delete" | null>(null);
+  const [message, setMessage] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .hasOpenSubtitlesApiKey()
+      .then((stored) => { if (!cancelled) setStatus(stored ? "stored" : "missing"); })
+      .catch(() => { if (!cancelled) setStatus("unknown"); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const refresh = async () => {
+    try {
+      const stored = await api.hasOpenSubtitlesApiKey();
+      setStatus(stored ? "stored" : "missing");
+      return stored;
+    } catch {
+      setStatus("unknown");
+      return null;
+    }
+  };
+
+  const save = async () => {
+    const value = input.trim();
+    if (!value) {
+      setMessage({ tone: "danger", text: "مقدار API key خالی است." });
+      return;
+    }
+    setBusy("save");
+    setMessage(null);
+    try {
+      await api.setOpenSubtitlesApiKey(value);
+      setInput("");
+      const stored = await refresh();
+      setMessage(stored === true
+        ? { tone: "success", text: "کلید OpenSubtitles در Credential Manager ذخیره شد." }
+        : { tone: "danger", text: "ذخیره انجام شد اما وضعیت نامشخص است." });
+    } catch (e) {
+      setMessage({ tone: "danger", text: `ذخیره ناموفق بود: ${String(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const remove = async () => {
+    setBusy("delete");
+    setMessage(null);
+    try {
+      await api.deleteOpenSubtitlesApiKey();
+      const stored = await refresh();
+      setMessage(stored === false
+        ? { tone: "success", text: "کلید OpenSubtitles حذف شد." }
+        : { tone: "danger", text: "حذف انجام شد اما وضعیت نامشخص است." });
+    } catch (e) {
+      setMessage({ tone: "danger", text: `حذف ناموفق بود: ${String(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="w-56 shrink-0 text-sm text-ink-2">وضعیت کلید</span>
+        <Badge tone={status === "stored" ? "success" : status === "missing" ? "neutral" : "warn"}>
+          {status === "checking" && "در حال بررسی…"}
+          {status === "stored" && "ذخیره‌شده در Credential Manager"}
+          {status === "missing" && "تنظیم نشده — جست‌وجوی منبع جایگزین غیرفعال"}
+          {status === "unknown" && "نامشخص — خطا در خواندن وضعیت"}
+        </Badge>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          dir="ltr"
+          type="password"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder="OpenSubtitles API key"
+          className="h-10 min-w-56 flex-1 rounded-lg border border-line bg-surface-2 px-3 font-mono text-sm outline-none focus:border-accent"
+        />
+        <Button variant="primary" loading={busy === "save"} onClick={() => void save()} disabled={busy !== null}>
+          ذخیره کلید
+        </Button>
+        <Button variant="danger" loading={busy === "delete"} onClick={() => void remove()} disabled={busy !== null || status !== "stored"}>
+          حذف کلید
+        </Button>
+      </div>
+      {message && (
+        <p className={`rounded-lg border px-3 py-2 text-xs leading-5 ${
+          message.tone === "success"
+            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+            : "border-red-500/30 bg-red-500/10 text-red-400"
+        }`}>
+          {message.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
 }

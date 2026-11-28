@@ -91,6 +91,12 @@ export const api = {
   setSubsourceApiKey: (apiKey: string) =>
     invoke<void>("set_subsource_api_key", { apiKey }),
   hasSubsourceApiKey: () => invoke<boolean>("has_subsource_api_key"),
+  setOpenSubtitlesApiKey: (apiKey: string) =>
+    invoke<void>("set_opensubtitles_api_key", { apiKey }),
+  hasOpenSubtitlesApiKey: () =>
+    invoke<boolean>("has_opensubtitles_api_key"),
+  deleteOpenSubtitlesApiKey: () =>
+    invoke<void>("delete_opensubtitles_api_key"),
   deleteSubsourceApiKey: () => invoke<void>("delete_subsource_api_key"),
 
   detectTools: () => invoke<ToolInfo[]>("detect_tools"),

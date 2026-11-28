@@ -32,6 +32,8 @@ pub enum PipelineStage {
     Downloading,
     PlanningArchives,
     ExtractingArchives,
+    /// جست‌وجوی Provider جایگزین برای ویدیوهای بی‌زیرنویس (فاز ۴)
+    ProviderSearch,
     SelectingSyncInput,
     Syncing,
     Finalizing,
@@ -154,9 +156,28 @@ pub struct ItemArtifacts {
     /// تصمیم خودکار سیاست در حالت Auto — چه انتخابی و با چه دلایلی (شفافیت کامل)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_decision: Option<AutoDecisionRecord>,
+    /// نتیجهٔ جست‌وجوی چندمنبعهٔ جایگزین — گزارش هر Provider + انتخاب و دلیل
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_search: Option<ProviderSearchArtifact>,
     /// رکورد همهٔ تلاش‌های سینک — هر استراتژی با وضعیت و آفستش (شفافیت حلقهٔ سینک)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sync_attempts: Vec<crate::sync::SyncAttemptRecord>,
+}
+
+/// گزارش جست‌وجوی چندمنبعهٔ یک ویدیو — شفافیت کامل منابع و دلیل انتخاب.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSearchArtifact {
+    /// وضعیت هر Provider — تعداد نتایج یا دلیل خطا
+    pub reports: Vec<crate::providers::ProviderReport>,
+    /// منبع نتیجهٔ انتخاب‌شده — None = انتخابی نبود
+    pub chosen_provider: Option<String>,
+    pub chosen_release: Option<String>,
+    pub chosen_score: Option<f64>,
+    /// تعداد کل نتایج نرمال‌شده
+    pub result_count: usize,
+    /// دلیل نهایی به فارسی — چرا انتخاب شد / چرا نشد
+    pub reason: String,
 }
 
 /// رکورد یک تصمیم خودکار سیاست — برای UI و گزارش batch؛ هیچ secretای ندارد.
@@ -216,6 +237,8 @@ pub struct PipelineCounts {
     pub unchanged_low_quality: u64,
     /// مواردی که سیاست خودکار تصمیم‌نگرفت — نیازمند بررسی کاربر
     pub needs_review: u64,
+    /// زیرنویس از Provider جایگزین دانلود و جانمایی شد
+    pub provider_downloaded: u64,
     pub already_synced: u64,
     pub conflicts: u64,
     pub needs_api_key: u64,
