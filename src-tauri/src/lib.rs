@@ -18,6 +18,7 @@ pub mod subsource;
 pub mod subtitle;
 pub mod sync;
 pub mod tools;
+pub mod update;
 
 pub mod archive;
 
@@ -174,6 +175,9 @@ pub fn run() {
             commands::history::check_history_precheck,
             commands::history::validate_history_retry,
             commands::history::retry_history_entry,
+            commands::update::get_update_state,
+            commands::update::check_for_updates,
+            commands::update::open_release_page,
             commands::hardsub::plan_hardsub,
             commands::hardsub::start_hardsub,
             commands::hardsub::cancel_hardsub,

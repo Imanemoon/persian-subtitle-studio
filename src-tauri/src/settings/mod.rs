@@ -437,6 +437,11 @@ pub struct Settings {
     /// پس از true شدن، صفحهٔ setup دوباره اجباری نمی‌شود.
     #[serde(default)]
     pub setup_completed: bool,
+    /// وضعیت آخرین بررسی به‌روزرسانی (فاز ۷) — فقط نتیجهٔ **موفق** persisted
+    /// می‌شود؛ شکست هرگز ذخیره نمی‌شود تا بررسی بعدی دوباره تلاش کند.
+    /// بخش افزودنی با serde(default) — سازگار با settings.jsonهای قدیمی.
+    #[serde(default)]
+    pub update_check: crate::update::UpdateCheckSettings,
 }
 
 impl Default for Settings {
@@ -457,6 +462,7 @@ impl Default for Settings {
             active_profile_id: Some(BUILTIN_DEFAULT_PROFILE_ID.into()),
             logs_dir: None,
             setup_completed: false,
+            update_check: crate::update::UpdateCheckSettings::default(),
         }
     }
 }

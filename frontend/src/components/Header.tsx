@@ -1,15 +1,22 @@
-import { Clapperboard, FileText, History, Settings } from "lucide-react";
+import { useState } from "react";
+import { Clapperboard, FileText, History, Settings, ArrowUpCircle } from "lucide-react";
 import type { PageId } from "../types";
+import { useUpdater } from "../hooks/useUpdater";
+import { UpdateModal } from "./update/UpdateModal";
 
 /**
  * هدر مینیمال — لوگو (کلیک = خانه) + تاریخچهٔ پردازش + ویرایشگر زیرنویس + تنظیمات.
  * ناوبری تسک‌ها از جعبهٔ شناور تسک‌ها انجام می‌شود نه از هدر.
+ * آیکن به‌روزرسانی فقط وقتی نسخهٔ stable جدیدتری موجود باشد ظاهر می‌شود.
  */
 export function Header({
   onNavigate,
 }: {
   onNavigate: (page: PageId) => void;
 }) {
+  const { state, checking, actionError, manualCheck, openReleasePage } = useUpdater();
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const updateAvailable = state?.status === "updateAvailable";
   return (
     <header className="relative z-30 flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface-1 px-4">
       <button
@@ -24,6 +31,16 @@ export function Header({
       </button>
 
       <div className="flex items-center gap-1">
+        {updateAvailable && (
+          <button
+            title="نسخهٔ جدید SubSync Studio موجود است"
+            onClick={() => setUpdateModalOpen(true)}
+            className="relative flex size-9 items-center justify-center rounded-lg text-amber-400 transition-colors hover:bg-surface-2"
+          >
+            <ArrowUpCircle className="size-4.5" />
+            <span className="absolute end-1 top-1 size-1.5 rounded-full bg-amber-400" />
+          </button>
+        )}
         <button
           title="تاریخچهٔ پردازش"
           onClick={() => onNavigate("history")}
@@ -46,6 +63,16 @@ export function Header({
           <Settings className="size-4.5" />
         </button>
       </div>
+
+      <UpdateModal
+        open={updateModalOpen}
+        state={state}
+        checking={checking}
+        actionError={actionError}
+        onManualCheck={() => void manualCheck()}
+        onOpenReleasePage={() => void openReleasePage()}
+        onClose={() => setUpdateModalOpen(false)}
+      />
     </header>
   );
 }
