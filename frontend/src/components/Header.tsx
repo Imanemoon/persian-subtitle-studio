@@ -1,8 +1,8 @@
-import { Clapperboard, FileText, Settings } from "lucide-react";
+import { Clapperboard, FileText, History, Settings } from "lucide-react";
 import type { PageId } from "../types";
 
 /**
- * هدر مینیمال — لوگو (کلیک = خانه) + ویرایشگر زیرنویس + تنظیمات.
+ * هدر مینیمال — لوگو (کلیک = خانه) + تاریخچهٔ پردازش + ویرایشگر زیرنویس + تنظیمات.
  * ناوبری تسک‌ها از جعبهٔ شناور تسک‌ها انجام می‌شود نه از هدر.
  */
 export function Header({
@@ -24,6 +24,13 @@ export function Header({
       </button>
 
       <div className="flex items-center gap-1">
+        <button
+          title="تاریخچهٔ پردازش"
+          onClick={() => onNavigate("history")}
+          className="flex size-9 items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink-1"
+        >
+          <History className="size-4.5" />
+        </button>
         <button
           title="ویرایشگر زیرنویس"
           onClick={() => onNavigate("editor")}

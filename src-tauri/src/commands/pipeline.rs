@@ -69,7 +69,21 @@ pub fn start_pipeline(
     state: State<'_, AppState>,
     input: PipelineInput,
 ) -> Result<PipelineSnapshot, String> {
-    // ۱) admission اتمیک — تعارض با اسکن/گروهی/تکی رد می‌شود
+    start_pipeline_core(app, state, input, None)
+}
+
+/// هستهٔ مشترک شروع pipeline — `retry_of` فقط برای «تلاش دوبارهٔ» تاریخچه
+/// (لینک رکورد جدید به اجرای اصلی؛ رکورد اصلی هرگز بازنویسی نمی‌شود).
+/// مسیر retry دقیقاً همان admission/publish/spawn مسیر عادی است — هیچ
+/// پیاده‌سازی موازی‌ای وجود ندارد.
+pub(crate) fn start_pipeline_core(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: PipelineInput,
+    retry_of: Option<String>,
+) -> Result<PipelineSnapshot, String> {
+    // ۱) admission اتمیک — تعارض با اسکن/گروهی/تکی رد می‌شود؛ همین admission
+    // هم جلوی retry هم‌زمان موازی را می‌گیرد (فقط یک pipeline در هر لحظه)
     let guard = acquire_batch_op(&state.ops)?;
     let emit_app = app.clone();
 
@@ -114,11 +128,22 @@ pub fn start_pipeline(
         .spawn(move || {
             let state = app.state::<AppState>();
             let sink = publish_state_sink(&app);
-            // مقصد گزارش batch — زیر دادهٔ ماندگار؛ پوشه تنبل در writer ساخته می‌شود
-            let report_dir = app
-                .try_state::<crate::state::AppPaths>()
-                .map(|paths| paths.data_dir.join("runs"));
-            crate::pipeline::enter_worker(&state, worker_run_id, &h2, c2, input, sink, report_dir);
+            // مقصد گزارش/تاریخچه — زیر دادهٔ ماندگار؛ پوشه تنبل در writer ساخته می‌شود
+            let paths = app.try_state::<crate::state::AppPaths>();
+            let destinations = crate::pipeline::WorkerDestinations {
+                report_dir: paths.as_ref().map(|p| p.data_dir.join("runs")),
+                history_dir: paths.as_ref().map(|p| p.data_dir.join("history")),
+                history_retry_of: retry_of,
+            };
+            crate::pipeline::enter_worker(
+                &state,
+                worker_run_id,
+                &h2,
+                c2,
+                input,
+                sink,
+                destinations,
+            );
         });
 
     match spawned {

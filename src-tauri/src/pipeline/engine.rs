@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::history::HistoryStatus;
 use crate::models::{AnalysisStatus, SubtitleKind, VideoEntry};
 use crate::settings::SubtitleOutputMode;
 use crate::state::AppState;
@@ -45,6 +46,15 @@ pub(crate) struct PipelineIo<'a> {
     /// جست‌وجوی چندمنبعهٔ جایگزین — `None` = غیرفعال (تست‌های قدیمی)؛
     /// production همیشه Some با کلید Credential Manager.
     pub provider_search: Option<ProviderSearchIo<'a>>,
+    /// تاریخچهٔ ماندگار — `None` = غیرفعال (تست‌ها بدون نیاز).
+    pub history: Option<HistoryIo<'a>>,
+}
+
+/// پیکربندی ثبت تاریخچه — مقصد فایل + لینک retry (فقط برای اجرای تلاش دوباره).
+#[derive(Debug, Clone)]
+pub struct HistoryIo<'a> {
+    pub dir: &'a std::path::Path,
+    pub retry_of: Option<String>,
 }
 
 /// پیکربندی runtime جست‌وجوی Provider — کلید + seam شبکه.
@@ -85,12 +95,32 @@ pub(crate) fn run_worker(
                 }
             }
         };
+        // تاریخچهٔ ماندگار — هم‌مسیر با گزارش، برای هر وضعیت پایانی یک‌بار؛
+        // شکست ثبت فقط هشدار است و هرگز نتیجهٔ پردازش را خراب یا منکر نمی‌کند
+        let write_history = |summary: &PipelineSummary| {
+            let Some(history) = &io.history else { return };
+            let record = history_input_from_summary(summary, history, io.auto_mode);
+            match crate::history::record_run(history.dir, &record) {
+                Ok(()) => crate::logging::info(
+                    "history",
+                    &format!(
+                        "{} رکورد تاریخچه ثبت شد (run {})",
+                        record.items.len(),
+                        summary.run_id
+                    ),
+                ),
+                Err(err) => {
+                    crate::logging::warn("history", &format!("ثبت تاریخچه ناموفق بود: {err}"))
+                }
+            }
+        };
         match run_pipeline_body(state, control, input, sink, io) {
             Ok(mut summary) => {
                 // ۱) موفق
                 if let Some(warning) = write_report(&summary) {
                     summary.warnings.push(warning);
                 }
+                write_history(&summary);
                 summary
             }
             Err(PipelineError::Cancelled) => {
@@ -110,6 +140,7 @@ pub(crate) fn run_worker(
                 if let Some(warning) = write_report(&summary) {
                     summary.warnings.push(warning);
                 }
+                write_history(&summary);
                 summary
             }
             Err(PipelineError::Fatal(reason)) => {
@@ -120,6 +151,7 @@ pub(crate) fn run_worker(
                 if let Some(warning) = write_report(&summary) {
                     summary.warnings.push(warning);
                 }
+                write_history(&summary);
                 summary
             }
         }
@@ -145,6 +177,16 @@ pub(crate) fn run_worker(
                 PipelineStatus::Failed,
                 "panic در اجرای pipeline — خلاصهٔ ناقص",
             );
+            // تاریخچه در مسیر panic هم ثبت می‌شود — آیتم‌های بدون نتیجهٔ نهایی
+            // صادقانه Failed با همان دلیل ثبت می‌شوند (شکست ثبت هرگز panic نمی‌کند)
+            if let Some(history) = io.history.as_ref() {
+                let record = history_input_from_summary(&summary, history, io.auto_mode);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Err(err) = crate::history::record_run(history.dir, &record) {
+                        crate::logging::warn("history", &format!("ثبت تاریخچه ناموفق بود: {err}"));
+                    }
+                }));
+            }
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 super::emit_to(
                     sink,
@@ -195,6 +237,114 @@ impl WithMessage for PipelineSummary {
         self.warnings.push(message);
         self
     }
+}
+
+/// نگاشت خلاصهٔ run به ورودی ثبت تاریخچه — ۱:۱ از outcome واقعی هر آیتم؛
+/// هیچ طبقه‌بندی یا موفقیتی ساختگی نمی‌شود. آیتم بدون نتیجهٔ نهایی (فقط در
+/// مسیر panic رخ می‌دهد) صادقانه Failed با همان پیام run ثبت می‌شود.
+fn history_input_from_summary(
+    summary: &PipelineSummary,
+    history: &HistoryIo<'_>,
+    auto_mode: bool,
+) -> crate::history::RecordRunInput {
+    let items = summary
+        .items
+        .iter()
+        .map(|item| {
+            let (status, reason, output_path) = match &item.outcome {
+                Some(ItemOutcome::AlreadySynced) => (HistoryStatus::Success, None, None),
+                Some(ItemOutcome::Synced { output_path }) => {
+                    (HistoryStatus::Success, None, Some(output_path.clone()))
+                }
+                Some(ItemOutcome::SoftSubbed { video_path }) => (
+                    HistoryStatus::Success,
+                    None,
+                    Some(video_path.clone()),
+                ),
+                Some(ItemOutcome::Hardsubbed) => (HistoryStatus::Success, None, None),
+                Some(ItemOutcome::OutputConflict { preserved_path }) => (
+                    HistoryStatus::Conflict,
+                    Some(format!("فایل تعارض حفظ شد: {preserved_path}")),
+                    None,
+                ),
+                Some(ItemOutcome::UnchangedLowQuality { reason }) => {
+                    (HistoryStatus::Unchanged, reason.clone(), None)
+                }
+                Some(ItemOutcome::NeedsReview { reason }) => {
+                    (HistoryStatus::NeedsReview, Some(reason.clone()), None)
+                }
+                Some(ItemOutcome::NeedsApiKey) => (
+                    HistoryStatus::Failed,
+                    Some("برای دانلود به API key نیاز است — کلید را در تنظیمات وارد کنید.".into()),
+                    None,
+                ),
+                Some(ItemOutcome::KeyStoreUnavailable { reason }) => (
+                    HistoryStatus::Failed,
+                    Some(format!("مخزن کلید در دسترس نیست: {reason}")),
+                    None,
+                ),
+                Some(ItemOutcome::Skipped { reason }) => {
+                    (HistoryStatus::Skipped, Some(reason.clone()), None)
+                }
+                Some(ItemOutcome::Failed { reason }) => {
+                    (HistoryStatus::Failed, Some(reason.clone()), None)
+                }
+                Some(ItemOutcome::Cancelled) => (HistoryStatus::Cancelled, None, None),
+                None => (
+                    HistoryStatus::Failed,
+                    Some("run بدون نتیجهٔ نهایی برای این آیتم پایان یافت (panic) — پردازش ناتمام ماند.".into()),
+                    None,
+                ),
+            };
+            crate::history::RecordItemInput {
+                video_path: item.video_path.clone(),
+                video_file_name: item.video_file_name.clone(),
+                status,
+                reason,
+                output_path,
+                offset_seconds: item.artifacts.offset_seconds,
+                sync_strategy: item.artifacts.sync_strategy.clone(),
+                failure_stage: Some(serde_plain_stage(item.stage)),
+            }
+        })
+        .collect();
+    crate::history::RecordRunInput {
+        run_id: summary.run_id.clone(),
+        auto_mode,
+        retry_of: history.retry_of.clone(),
+        profile_id: summary.profile_id.clone(),
+        profile_name: summary.profile_name.clone(),
+        completed_at_ms: now_epoch_ms(),
+        duration_ms: summary.duration_ms,
+        items,
+    }
+}
+
+/// برچسب مرحله به‌صورت variant name (مثل "syncing") — خوانا با نقشهٔ برچسب فرانت.
+fn serde_plain_stage(stage: PipelineStage) -> String {
+    match stage {
+        PipelineStage::Validating => "validating",
+        PipelineStage::Scanning => "scanning",
+        PipelineStage::EvaluatingExisting => "evaluatingExisting",
+        PipelineStage::Analyzing => "analyzing",
+        PipelineStage::Extracting => "extracting",
+        PipelineStage::Downloading => "downloading",
+        PipelineStage::PlanningArchives => "planningArchives",
+        PipelineStage::ExtractingArchives => "extractingArchives",
+        PipelineStage::ProviderSearch => "providerSearch",
+        PipelineStage::SelectingSyncInput => "selectingSyncInput",
+        PipelineStage::Syncing => "syncing",
+        PipelineStage::Finalizing => "finalizing",
+        PipelineStage::Done => "done",
+    }
+    .into()
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------

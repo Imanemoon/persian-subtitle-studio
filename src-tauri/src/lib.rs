@@ -2,6 +2,7 @@
 // لایه command را با mock-runtime تست کنند.
 pub mod commands;
 pub mod hardsub;
+pub mod history;
 pub mod logging;
 pub mod media;
 pub mod models;
@@ -169,6 +170,10 @@ pub fn run() {
             commands::pipeline::is_pipeline_active,
             commands::pipeline::play_video,
             commands::pipeline::reveal_in_explorer,
+            commands::history::get_history,
+            commands::history::check_history_precheck,
+            commands::history::validate_history_retry,
+            commands::history::retry_history_entry,
             commands::hardsub::plan_hardsub,
             commands::hardsub::start_hardsub,
             commands::hardsub::cancel_hardsub,

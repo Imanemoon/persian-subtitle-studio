@@ -300,7 +300,7 @@ export interface Settings {
   setupCompleted: boolean;
 }
 
-export type PageId = "home" | "setup" | "settings" | "editor";
+export type PageId = "home" | "setup" | "settings" | "editor" | "history";
 
 /** انتخاب کاربر در صفحهٔ خانه — پوشه یا چند فایل، هر دو با هم نه */
 export type HomeSelection =

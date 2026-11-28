@@ -21,6 +21,7 @@ import type {
 } from "../types";
 import type { PipelineItemSnapshot, PipelineSnapshot } from "../types/pipeline";
 import type { HardsubPlan, HardsubSnapshot } from "../types/hardsub";
+import type { HistoryEntry, HistoryPrecheckMatch, HistoryRetryValidation } from "../types/history";
 
 /** وضعیت یک ابزار در معاونت راه‌اندازی — قرینه SetupToolStatus بک‌اند. */
 export interface SetupToolStatus {
@@ -173,6 +174,17 @@ export const api = {
   getPipelineItems: () =>
     invoke<PipelineItemSnapshot[]>("get_pipeline_items"),
   isPipelineActive: () => invoke<boolean>("is_pipeline_active"),
+
+  // ---- تاریخچهٔ پردازش — ماندگار زیر دادهٔ ProgramData؛ بک‌اند مالک ثبت/تلاش دوباره ----
+  getHistory: () => invoke<HistoryEntry[]>("get_history"),
+  /** هشدار مشاوره‌ای «قبلاً پردازش‌شده» — فقط خواندنی؛ هیچ چیز را نمی‌بندد */
+  checkHistoryPrecheck: (paths: string[]) =>
+    invoke<HistoryPrecheckMatch[]>("check_history_precheck", { videoPaths: paths }),
+  validateHistoryRetry: (entryId: string) =>
+    invoke<HistoryRetryValidation>("validate_history_retry", { entryId }),
+  /** تلاش دوبارهٔ رکورد ناموفق — همان pipeline موجود با رکورد جدید لینک‌شده */
+  retryHistoryEntry: (entryId: string) =>
+    invoke<PipelineSnapshot>("retry_history_entry", { entryId }),
 
   // ---- هاردساب — عملیات اختیاری پس از سینک؛ خروجی فایل جدید کنار ویدیو ----
   planHardsub: (paths: string[]) =>

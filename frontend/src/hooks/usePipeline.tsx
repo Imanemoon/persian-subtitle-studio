@@ -30,6 +30,8 @@ interface PipelineState {
   /** خطای کنش‌ها (شروع، resolve، لغو) — جدا از رندر run */
   actionError: string | null;
   startPipeline: (paths: string[]) => Promise<boolean>;
+  /** تلاش دوبارهٔ رکورد ناموفق تاریخچه — همان pipeline با رکورد جدید لینک‌شده */
+  retryPipeline: (entryId: string) => Promise<boolean>;
   resolveDecision: (optionId: string) => Promise<void>;
   cancelPipeline: () => Promise<void>;
   /** پاک‌سازی نمایش خلاصهٔ پایان — بک‌اند control را خودش حذف کرده است */
@@ -171,6 +173,26 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     }
   }, [applySnapshot]);
 
+  const retryPipeline = useCallback(
+    async (entryId: string): Promise<boolean> => {
+      setActionError(null);
+      setBusy(true);
+      try {
+        // admission/اعتبارسنجی در بک‌اند؛ snapshot اولیه همین‌جا می‌آید و
+        // بقیهٔ وضعیت از رویدادها می‌آید — دقیقاً مثل startPipeline
+        const initial = await api.retryHistoryEntry(entryId);
+        applySnapshot(initial);
+        return true;
+      } catch (e) {
+        setActionError(String(e));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applySnapshot],
+  );
+
   const resolveDecision = useCallback(
     async (optionId: string) => {
       const current = decision;
@@ -236,6 +258,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     busy,
     actionError,
     startPipeline,
+    retryPipeline,
     resolveDecision,
     cancelPipeline,
     dismissSummary,
