@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::types::{
     SyncConfig, SyncRequest, CAPTURE_CAP_BYTES, LOG_TAIL_LIMIT_BYTES, LOW_QUALITY_MARKER,
@@ -250,6 +250,17 @@ pub(crate) fn bounded_tail(text: &str, max_chars: usize) -> String {
     text.chars().skip(count - max_chars).collect()
 }
 
+/// نمایش کوتاه و صادقانهٔ مدت timeout برای پیام‌های کاربر — مقدار واقعیِ
+/// اعمال‌شده را نشان می‌دهد (نه ثابت پیش‌فرض)، چون override تستی ممکن است.
+pub(crate) fn format_duration_short(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs.is_multiple_of(60) {
+        format!("{} دقیقه", secs / 60)
+    } else {
+        format!("{} ثانیه", secs)
+    }
+}
+
 // ---------------------------------------------------------------------
 // ثبت خروجی با سقف حافظه
 // ---------------------------------------------------------------------
@@ -357,22 +368,27 @@ pub(crate) fn terminate_process_tree(child: &mut Child) -> Vec<String> {
 pub(crate) struct ProcessRun {
     pub exit_code: Option<i32>,
     pub cancelled: bool,
+    /// فرایند به دلیل عبور از timeout خاتمه داده شد (متمایز از لغو دستی).
+    pub timed_out: bool,
     /// stdout + stderr (باسقف) + محتوای فایل لاگ ffsubsync.log (در صورت وجود).
     pub logs: String,
     pub termination_notes: Vec<String>,
 }
 
-/// اجرای ffs بدون shell با پشتیبانی لغو. خطای برگشتی = spawn/pipe؛ لغو در خود نتیجه است.
+/// اجرای ffs بدون shell با پشتیبانی لغو و timeout. خطای برگشتی = spawn/pipe؛
+/// لغو و timeout در خود نتیجه است (نه Err) — فراخواننده تصمیم می‌گیرد.
 pub(crate) fn run_process(
     exe: &Path,
     args: &[OsString],
     log_dir: &Path,
     cancel: &AtomicBool,
+    timeout: Duration,
 ) -> Result<ProcessRun, String> {
     if cancel.load(Ordering::Relaxed) {
         return Ok(ProcessRun {
             exit_code: None,
             cancelled: true,
+            timed_out: false,
             logs: String::new(),
             termination_notes: vec!["عملیات پیش از شروع فرایند لغو شد.".into()],
         });
@@ -400,6 +416,7 @@ pub(crate) fn run_process(
         return Ok(ProcessRun {
             exit_code: None,
             cancelled: true,
+            timed_out: false,
             logs: String::new(),
             termination_notes,
         });
@@ -425,14 +442,27 @@ pub(crate) fn run_process(
         move || drain_pipe(stderr_pipe, capture)
     });
 
-    // انتظار با polling — لغو هر لحظه ممکن است و هرگز منتظر درصد نیستیم
+    // انتظار با polling — لغو و timeout هر لحظه ممکن است و هرگز منتظر درصد نیستیم
+    let started = Instant::now();
     let mut cancelled = false;
+    let mut timed_out = false;
     let mut termination_notes: Vec<String> = Vec::new();
     let exit_code;
     loop {
         if cancel.load(Ordering::Relaxed) {
             termination_notes = terminate_process_tree(&mut child);
             cancelled = true;
+            exit_code = None;
+            break;
+        }
+        // timeout — قبل از try_wait چون elapsed check ارزان‌تر از syscall است
+        if started.elapsed() >= timeout {
+            termination_notes = terminate_process_tree(&mut child);
+            termination_notes.push(format!(
+                "فرایند ffsubsync به دلیل timeout پس از {} خاتمه داده شد.",
+                format_duration_short(timeout)
+            ));
+            timed_out = true;
             exit_code = None;
             break;
         }
@@ -451,15 +481,15 @@ pub(crate) fn run_process(
     }
 
     // پس از خروج طبیعی، pipeها بسته شده‌اند و readerها سریع به EOF می‌رسند؛
-    // در مسیر لغو readerها detach می‌شوند تا لغو هرگز روی join بلاک نشود
+    // در مسیر لغو/timeout readerها detach می‌شوند تا join بلاک نشود
     // (بافرها Arc هستند و پس از EOF خودشان آزاد می‌شوند).
-    if !cancelled {
+    if !cancelled && !timed_out {
         let _ = stdout_thread.join();
         let _ = stderr_thread.join();
     }
 
     let mut logs = String::new();
-    if !cancelled {
+    if !cancelled && !timed_out {
         let stdout_text = stdout_capture.text();
         if !stdout_text.trim().is_empty() {
             logs.push_str("[stdout]\n");
@@ -485,6 +515,7 @@ pub(crate) fn run_process(
     Ok(ProcessRun {
         exit_code,
         cancelled,
+        timed_out,
         logs,
         termination_notes,
     })
@@ -546,6 +577,7 @@ mod tests {
             attempt: None,
             select_best: false,
             max_strategies: None,
+            timeout_override: None,
         }
     }
 

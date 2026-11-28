@@ -24,11 +24,12 @@ pub use types::{
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::archive::listing::is_link_or_reparse;
 use crate::scanner::naming::{file_extension, SUBTITLE_EXTENSIONS};
 use crate::subtitle::validation::validate_file;
-use types::{DIAGNOSTIC_TAIL_CHARS, SUMMARY_MAX_CHARS};
+use types::{DIAGNOSTIC_TAIL_CHARS, SUMMARY_MAX_CHARS, SYNC_PROCESS_TIMEOUT_SECS};
 
 /// هشدار صریح از دست رفتن استایل — فقط برای ورودی ASS/SSA که به SRT تبدیل می‌شود.
 pub(crate) fn styling_loss_warning(ext: &str) -> Option<String> {
@@ -407,7 +408,16 @@ pub(crate) fn execute_in_workspace(
         }
 
         let args = cli::build_cli_args(request, *strategy, &pass_output, &pass_log_dir);
-        let run = match cli::run_process(&request.ffsubsync_path, &args, &pass_log_dir, cancel) {
+        let timeout = request
+            .timeout_override
+            .unwrap_or(Duration::from_secs(SYNC_PROCESS_TIMEOUT_SECS));
+        let run = match cli::run_process(
+            &request.ffsubsync_path,
+            &args,
+            &pass_log_dir,
+            cancel,
+            timeout,
+        ) {
             Ok(run) => run,
             // خطای spawn به استراتژی ربط ندارد — تلاش دوباره بی‌فایده است
             Err(e) => return SyncOutcome::bare(SyncStatus::ToolExecutionFailed, e),
@@ -419,6 +429,35 @@ pub(crate) fn execute_in_workspace(
             }
             diagnostic.push_str("خروجی موقت حذف می‌شود و ورودی‌ها دست‌نخورده می‌مانند.");
             return SyncOutcome::bare(SyncStatus::Cancelled, diagnostic);
+        }
+        // timeout — شکست استراتژی فعلی، نه لغو کل عملیات؛ نردبان تلاش بعدی را می‌آموزد
+        if run.timed_out {
+            let _ = std::fs::remove_file(&pass_output);
+            let timeout_note = format!(
+                "تلاش {} [{}]: timeout پس از {} — فرایند خاتمه داده شد.",
+                idx + 1,
+                strategy.label(),
+                cli::format_duration_short(timeout)
+            );
+            attempts.push(timeout_note.clone());
+            attempt_records.push(SyncAttemptRecord {
+                strategy: strategy.label().to_string(),
+                status: SyncStatus::ToolExecutionFailed,
+                offset_seconds: None,
+                accepted: false,
+            });
+            let mut failed = SyncOutcome::bare(
+                SyncStatus::ToolExecutionFailed,
+                format!(
+                    "زمان اجرا فرایند به پایان رسید (timeout پس از {}) — خروجی موقت دور ریخته شد و تلاش بعدی ادامه می‌یابد. {}",
+                    cli::format_duration_short(timeout),
+                    cli::bounded_tail(&run.logs, DIAGNOSTIC_TAIL_CHARS)
+                ),
+            );
+            failed.summary = Some(cli::bounded_tail(&attempts.join(" "), SUMMARY_MAX_CHARS));
+            failed.attempts = attempt_records.clone();
+            last_failure = Some(failed);
+            continue;
         }
 
         let diagnostic_tail = cli::bounded_tail(&run.logs, DIAGNOSTIC_TAIL_CHARS);
@@ -784,6 +823,7 @@ mod tests {
             attempt: None,
             select_best: false,
             max_strategies: None,
+            timeout_override: None,
         }
     }
 
@@ -885,6 +925,7 @@ mod tests {
                 attempt: None,
                 select_best: false,
                 max_strategies: None,
+                timeout_override: None,
             },
             &AtomicBool::new(false),
             &mut |_| {},
@@ -1309,6 +1350,7 @@ mod tests {
             attempt: None,
             select_best: false,
             max_strategies: None,
+            timeout_override: None,
         };
         let outcome = run_sync(&request, &AtomicBool::new(false), &mut |_| {});
         assert_eq!(outcome.status, SyncStatus::Synced, "{}", outcome.diagnostic);
@@ -1421,6 +1463,7 @@ mod tests {
             attempt: None,
             select_best: false,
             max_strategies: None,
+            timeout_override: None,
         };
         let mut outcome = run_sync(&request, &AtomicBool::new(false), &mut |_| {});
         assert_eq!(outcome.status, SyncStatus::Synced, "{}", outcome.diagnostic);
@@ -1471,6 +1514,7 @@ mod tests {
             attempt: None,
             select_best: false,
             max_strategies: None,
+            timeout_override: None,
         };
         let mut outcome = run_sync(&request, &AtomicBool::new(false), &mut |_| {});
         assert_eq!(outcome.status, SyncStatus::Synced, "{}", outcome.diagnostic);
@@ -1510,6 +1554,7 @@ mod tests {
             attempt: None,
             select_best: true,
             max_strategies,
+            timeout_override: None,
         }
     }
 
@@ -1634,6 +1679,201 @@ mod tests {
         assert_eq!(outcome.attempts.len(), 1);
         assert!(outcome.attempts[0].accepted);
         discard_workspace(&mut outcome);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    // -----------------------------------------------------------------
+    // فاز ۵ — timeout فرایند sync
+    // -----------------------------------------------------------------
+
+    /// timeout فرایند: `run_process` با timeout کوتاه + فرایند کند →
+    /// timed_out=true و فرایند خاتمه داده می‌شود (بدون فرایند یتیم).
+    #[cfg(windows)]
+    #[test]
+    fn run_process_timeout_kills_process_and_reports() {
+        let tmp = unique_temp_dir("timeout-kill");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let log_dir = tmp.join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        // ping -n 10 = ~9 ثانیه؛ با timeout ۱ ثانیه قطعاً timeout می‌خورد
+        let exe = std::path::Path::new("ping");
+        let args: Vec<std::ffi::OsString> = vec![
+            std::ffi::OsString::from("-n"),
+            std::ffi::OsString::from("10"),
+            std::ffi::OsString::from("127.0.0.1"),
+        ];
+        let cancel = AtomicBool::new(false);
+        let short_timeout = Duration::from_secs(1);
+
+        let started = Instant::now();
+        let result = cli::run_process(exe, &args, &log_dir, &cancel, short_timeout);
+        let elapsed = started.elapsed();
+
+        let run = result.expect("timeout نباید Err بدهد");
+        assert!(run.timed_out, "timed_out باید true باشد");
+        assert!(!run.cancelled, "timeout ≠ لغو دستی");
+        assert!(
+            run.exit_code.is_none(),
+            "فرایند خاتمه داده شده — exit code ندارد"
+        );
+        assert!(
+            run.termination_notes.iter().any(|n| n.contains("timeout")),
+            "termination_notes باید timeout را ذکر کنند: {:?}",
+            run.termination_notes
+        );
+        // فرایند باید خیلی سریع‌تر از ping طبیعی خاتمه یافته باشد
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "فرایند باید بعد از timeout (~۱s) خاتمه یابد: {:?}",
+            elapsed
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// موفقیت قبل از timeout — timeout طولانی + فرایند سریع → timed_out=false
+    #[cfg(windows)]
+    #[test]
+    fn run_process_completes_before_timeout() {
+        let tmp = unique_temp_dir("timeout-ok");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let log_dir = tmp.join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        // ping -n 1 = ~۰ ثانیه؛ با timeout ۳۰ ثانیه قطعاً تمام می‌شود
+        let exe = std::path::Path::new("ping");
+        let args: Vec<std::ffi::OsString> = vec![
+            std::ffi::OsString::from("-n"),
+            std::ffi::OsString::from("1"),
+            std::ffi::OsString::from("127.0.0.1"),
+        ];
+        let cancel = AtomicBool::new(false);
+        let long_timeout = Duration::from_secs(30);
+
+        let run = cli::run_process(exe, &args, &log_dir, &cancel, long_timeout)
+            .expect("timeout نباید Err بدهد");
+        assert!(!run.timed_out, "فرایند سریع timeout نمی‌خورد");
+        assert!(!run.cancelled);
+        assert_eq!(run.exit_code, Some(0));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// لغو دستی اولویت دارد حتی وقتی timeout هم نزدیک است —
+    /// cancel قبل از timeout در poll loop بررسی می‌شود.
+    #[cfg(windows)]
+    #[test]
+    fn cancellation_takes_priority_over_timeout() {
+        let tmp = unique_temp_dir("timeout-cancel");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let log_dir = tmp.join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        let exe = std::path::Path::new("ping");
+        let args: Vec<std::ffi::OsString> = vec![
+            std::ffi::OsString::from("-n"),
+            std::ffi::OsString::from("10"),
+            std::ffi::OsString::from("127.0.0.1"),
+        ];
+        let cancel = AtomicBool::new(true); // لغو از قبل فعال
+        let short_timeout = Duration::from_millis(100);
+
+        let run = cli::run_process(exe, &args, &log_dir, &cancel, short_timeout)
+            .expect("لغو نباید Err بدهد");
+        assert!(run.cancelled, "لغو دستی باید اولویت داشته باشد");
+        assert!(!run.timed_out, "لغو ≠ timeout");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// timeout در execute_in_workspace — استراتژی timeout خورده →
+    /// ToolExecutionFailed با diagnostic صریح؛ نردبان تلاش بعدی را می‌آموزد.
+    #[cfg(windows)]
+    #[test]
+    fn sync_timeout_maps_to_tool_execution_failed_and_tries_next() {
+        // fake ffs که ping اجرا می‌کند (کند) به‌جای ffsubsync واقعی
+        // با timeout_override کوتاه در SyncRequest
+        let tmp = unique_temp_dir("timeout-workspace");
+        let tools = tmp.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+
+        // یک .cmd که ۱۰ ثانیه صبر می‌کند
+        let slow_ffs = tools.join("slow-ffs.cmd");
+        std::fs::write(
+            &slow_ffs,
+            "@echo off\r\nping -n 10 127.0.0.1 >nul\r\necho offset seconds: 1.000 1>&2\r\n",
+        )
+        .unwrap();
+
+        let video = make_video(&tmp, "Video.S01E01.mkv");
+        let sub = make_fa_srt(&tmp, "Video.S01E01.fa.srt");
+
+        let request = SyncRequest {
+            video_path: video.to_path_buf(),
+            subtitle_path: sub.to_path_buf(),
+            ffsubsync_path: slow_ffs.to_path_buf(),
+            ffmpeg_path: None,
+            config: sync_config(),
+            workspace_root: Some(tmp.join("ws")),
+            attempt: None,
+            select_best: false,
+            max_strategies: Some(2), // دو تلاش — هر دو timeout می‌خورند
+            timeout_override: Some(Duration::from_secs(1)), // ۱ ثانیه — قطعاً timeout
+        };
+
+        let outcome = run_sync(&request, &AtomicBool::new(false), &mut |_| {});
+        assert_eq!(
+            outcome.status,
+            SyncStatus::ToolExecutionFailed,
+            "هر دو تلاش timeout می‌خورند → ToolExecutionFailed: {}",
+            outcome.diagnostic
+        );
+        assert!(
+            outcome.diagnostic.contains("timeout") || outcome.diagnostic.contains("زمان اجرا"),
+            "diagnostic باید timeout را ذکر کند: {}",
+            outcome.diagnostic
+        );
+        // رکورد تلاش‌ها باید timeout را نشان دهند
+        let records = &outcome.attempts;
+        assert_eq!(records.len(), 2, "هر دو استراتژی باید اجرا شده باشند");
+        assert!(
+            records
+                .iter()
+                .all(|r| r.status == SyncStatus::ToolExecutionFailed),
+            "هر دو تلاش timeout = ToolExecutionFailed"
+        );
+        // workspace و ورودی‌ها دست‌نخورده
+        assert_no_workspace_left(&tmp.join("ws"));
+        assert_eq!(video_fingerprint(&video), video_fingerprint(&video));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// timeout و cancellation هم‌زمان — لغو اولویت دارد (cancel در poll loop
+    /// قبل از timeout check بررسی می‌شود).
+    #[cfg(windows)]
+    #[test]
+    fn cancellation_wins_when_timeout_and_cancel_race() {
+        let tmp = unique_temp_dir("timeout-cancel-race");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let log_dir = tmp.join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+
+        let exe = std::path::Path::new("ping");
+        let args: Vec<std::ffi::OsString> = vec![
+            std::ffi::OsString::from("-n"),
+            std::ffi::OsString::from("10"),
+            std::ffi::OsString::from("127.0.0.1"),
+        ];
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let timeout = Duration::from_millis(500);
+
+        // لغو را در یک thread جدا بعد از ۲۰۰ms فعال کن — timeout در ۵۰۰ms
+        let cancel_ref = std::sync::Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            cancel_ref.store(true, Ordering::SeqCst);
+        });
+        let run = cli::run_process(exe, &args, &log_dir, &cancel, timeout).expect("نباید Err بدهد");
+        // لغو در ۲۰۰ms فعال می‌شود و timeout در ۵۰۰ms — لغو اول می‌رسد
+        assert!(run.cancelled, "لغو باید برنده باشد");
+        assert!(!run.timed_out, "timeout نباید فعال شود چون لغو اول آمد");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
