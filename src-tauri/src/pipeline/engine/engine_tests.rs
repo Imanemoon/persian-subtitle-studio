@@ -113,6 +113,7 @@ fn pipeline_without_key_fails_download_honestly() {
         report_dir: None,
         auto_mode: false,
         provider_search: None,
+        history: None,
     };
 
     let summary = run_pipeline_body(&state, &control, input, &sink, &io).unwrap();
@@ -175,6 +176,7 @@ fn cancelled_pipeline_returns_cancelled_error() {
         report_dir: None,
         auto_mode: false,
         provider_search: None,
+        history: None,
     };
     let err = run_pipeline_body(&state, &control, input, &sink, &io).unwrap_err();
     assert!(matches!(err, PipelineError::Cancelled));
@@ -254,6 +256,7 @@ fn live_pipeline_extracts_syncs_and_places_tagged_track() {
         report_dir: None,
         auto_mode: false,
         provider_search: None,
+        history: None,
     };
     let summary = run_pipeline_body(&state, &control, input, &sink, &io).unwrap();
 

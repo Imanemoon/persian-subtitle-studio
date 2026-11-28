@@ -26,6 +26,8 @@ import {
 import { api } from "../lib/api";
 import { faNum } from "../lib/format";
 import type { AutomationMode, PageId, ScanSummary, VideoEntry } from "../types";
+import type { HistoryPrecheckMatch } from "../types/history";
+import { PrecheckModal } from "../components/history/PrecheckModal";
 import metropolisBg from "../assets/bg/metropolis.svg";
 import projectorBg from "../assets/bg/projector.svg";
 import noirBg from "../assets/bg/noir.svg";
@@ -114,6 +116,11 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
   const { focus, setFocus } = useTaskFocus();
   const hardsub = useHardsub();
   const [notice, setNotice] = useState<string | null>(null);
+  /** هشدار «قبلاً پردازش‌شده» در انتظار تصمیم کاربر — مشاوره‌ای، نه مانع */
+  const [precheck, setPrecheck] = useState<{
+    paths: string[];
+    matches: HistoryPrecheckMatch[];
+  } | null>(null);
   /** ریشهٔ اسکنی که همین صفحه برای شناسایی شروع کرده — برای تفکیک از اسکن دیگر */
   const [detectingRoot, setDetectingRoot] = useState<string | null>(null);
 
@@ -213,16 +220,41 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
   const handleStartSync = () => {
     setNotice(null);
     if (selection?.kind === "files") {
-      void startPipeline(selection.paths).then((ok) => {
-        if (ok) setFocus("pipeline");
-      });
+      void beginPipeline(selection.paths);
       return;
     }
     if (folderDetection.status === "done" && folderDetection.paths.length > 0) {
-      void startPipeline(folderDetection.paths).then((ok) => {
-        if (ok) setFocus("pipeline");
-      });
+      void beginPipeline(folderDetection.paths);
     }
+  };
+
+  /**
+   * هشدار مشاوره‌ای «قبلاً پردازش‌شده» قبل از شروع — بک‌اند مسیر+حجم را
+   * تطبیق می‌دهد؛ تطبیق → مودال، ادامه صریح کاربر؛ شکست precheck هرگز
+   * پردازش را نمی‌بندد (مشاوره است، نه مانع).
+   */
+  const beginPipeline = async (paths: string[]) => {
+    try {
+      const matches = await api.checkHistoryPrecheck(paths);
+      if (matches.length > 0) {
+        setPrecheck({ paths, matches });
+        return;
+      }
+    } catch {
+      // precheck مشاوره‌ای است — خطای آن پردازش را مانع نمی‌شود
+    }
+    void startPipeline(paths).then((ok) => {
+      if (ok) setFocus("pipeline");
+    });
+  };
+
+  const confirmPrecheck = () => {
+    if (!precheck) return;
+    const { paths } = precheck;
+    setPrecheck(null);
+    void startPipeline(paths).then((ok) => {
+      if (ok) setFocus("pipeline");
+    });
   };
 
   // حالت پردازش — بک‌اند در شروعِ هر run از settings می‌خواند؛ فرانت فقط فرمان می‌دهد
@@ -451,6 +483,15 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
           </button>
         </div>
       </div>
+
+      {/* هشدار مشاوره‌ای «قبلاً پردازش‌شده» — ادامه فقط با تصمیم صریح کاربر */}
+      <PrecheckModal
+        open={precheck !== null}
+        matches={precheck?.matches ?? []}
+        busy={busy}
+        onContinue={confirmPrecheck}
+        onClose={() => setPrecheck(null)}
+      />
     </div>
   );
 }

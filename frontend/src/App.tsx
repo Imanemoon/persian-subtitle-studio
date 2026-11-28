@@ -9,6 +9,7 @@ import { Header } from "./components/Header";
 import { Home } from "./pages/Home";
 import { SettingsPage } from "./pages/SettingsPage";
 import { EditorPage } from "./pages/EditorPage";
+import { HistoryPage } from "./pages/HistoryPage";
 import { SetupPage } from "./pages/SetupPage";
 import { api } from "./lib/api";
 import type { PageId } from "./types";
@@ -78,6 +79,7 @@ function Shell() {
         {page === "home" && <Home onNavigate={setPage} />}
         {page === "settings" && <SettingsPage />}
         {page === "editor" && <EditorPage />}
+        {page === "history" && <HistoryPage onNavigate={setPage} />}
       </main>
     </div>
   );

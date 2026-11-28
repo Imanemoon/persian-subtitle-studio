@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::engine::{run_worker, PipelineIo};
+use super::engine::{run_worker, HistoryIo, PipelineIo};
 use super::types::{
     ItemArtifacts, ItemOutcome, PendingDecision, PipelineEvent, PipelineInput,
     PipelineItemSnapshot, PipelineSnapshot, PipelineStage, PipelineStatus, PipelineSummary,
@@ -373,10 +373,12 @@ fn run_pipeline(
     key: KeyChoice,
     staging_base: Option<PathBuf>,
 ) -> Run {
-    run_pipeline_core(state, paths, resolver, key, staging_base, false, None)
+    run_pipeline_core(state, paths, resolver, key, staging_base, false, None, None)
 }
 
 /// نسخهٔ کامل — حالت خودکار و مقصد گزارش batch برای سناریوهای فاز اتوماسیون.
+/// هارنس تست است؛ تعداد آرگومان‌ها عمداً صریح نگه داشته می‌شود.
+#[allow(clippy::too_many_arguments)]
 fn run_pipeline_core(
     state: Arc<AppState>,
     paths: Vec<String>,
@@ -385,6 +387,7 @@ fn run_pipeline_core(
     staging_base: Option<PathBuf>,
     auto_mode: bool,
     report_dir: Option<PathBuf>,
+    history: Option<(PathBuf, Option<String>)>,
 ) -> Run {
     // admission اتمیک — همان مسیر start_pipeline
     let guard = acquire_batch_op(&state.ops).expect("admission باید موفق باشد");
@@ -441,6 +444,10 @@ fn run_pipeline_core(
             report_dir: report_dir.as_deref(),
             auto_mode,
             provider_search: None,
+            history: history.as_ref().map(|(dir, retry_of)| HistoryIo {
+                dir,
+                retry_of: retry_of.clone(),
+            }),
         };
         let cleanup = WorkerCleanup::new(&state_for_worker, run_id, guard);
         run_worker(&state_for_worker, &control, cleanup, input, &sink, &io);
@@ -1957,6 +1964,7 @@ fn run_auto(
         staging,
         true,
         report_dir,
+        None,
     )
 }
 
@@ -2224,6 +2232,7 @@ fn run_sidecar_named(h: &Harness, video: &Path, template: &str) -> Run {
         None,
         false,
         None,
+        None,
     )
 }
 
@@ -2472,6 +2481,7 @@ fn run_pipeline_with_provider(
             report_dir: None,
             auto_mode: false,
             provider_search,
+            history: None,
         };
         let cleanup = WorkerCleanup::new(&state_for_worker, run_id, guard);
         run_worker(&state_for_worker, &control, cleanup, input, &sink, &io);
@@ -2695,4 +2705,44 @@ fn provider_without_key_is_reported_not_fatal() {
         .expect("گزارش OpenSubtitles");
     assert!(os.error.is_some());
     assert!(run.decisions.is_empty(), "مانع تصمیمی اضافه نمی‌شود");
+}
+
+/// فاز ۶ — hook ثبت تاریخچه: run واقعیِ worker با io تاریخچه‌دار، رکوردهای
+/// صادقانه روی دیسک می‌نویسد؛ retry_of هم انتقال می‌یابد. ویدیوی ناموجود =
+/// نتیجهٔ Failed واقعی بدون هیچ ابزار خارجی.
+#[test]
+fn history_records_written_for_completed_run_with_retry_link() {
+    let h = Harness::new("history-hook");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("mux-fail");
+    let video = h.video("Show.S01E05.mkv");
+    h.probe_json(&video, JSON_ONE_FA);
+    let history_dir = h.dir.join("history");
+
+    let run = run_pipeline_core(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        None,
+        false,
+        None,
+        Some((history_dir.clone(), Some("orig-entry-1".into()))),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    // آیتم واقعاً Failed شده (mux جعلی شکست می‌خورد) — رکورد تاریخچه باید
+    // همان وضعیت صادقانه + لینک retry را روی دیسک ثبت کرده باشد
+    assert!(matches!(run.outcome(&video), ItemOutcome::Failed { .. }));
+    let entries = crate::history::load_entries(&history_dir);
+    assert_eq!(entries.len(), 1, "یک رکورد برای یک آیتم");
+    let entry = &entries[0];
+    assert_eq!(entry.video_file_name, "Show.S01E05.mkv");
+    assert_eq!(entry.status, crate::history::HistoryStatus::Failed);
+    assert!(entry.reason.is_some(), "دلیل صادقانه باید ثبت شود");
+    assert_eq!(entry.retry_of.as_deref(), Some("orig-entry-1"));
+    assert_eq!(entry.run_id, run.summary.run_id);
+    assert_eq!(entry.profile_id, run.summary.profile_id);
+    // حجم فایل موجود ثبت می‌شود — پایهٔ تطبیق precheck
+    assert!(entry.video_size.is_some());
 }

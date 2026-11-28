@@ -227,6 +227,7 @@ fn run_real_pipeline(
             report_dir: None,
             auto_mode: false,
             provider_search: None,
+            history: None,
         };
         let cleanup = WorkerCleanup::new(&state_for_worker, run_id, guard);
         run_worker(&state_for_worker, &control, cleanup, input, &sink, &io);
