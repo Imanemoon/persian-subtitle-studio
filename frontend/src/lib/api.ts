@@ -23,6 +23,7 @@ import type { PipelineItemSnapshot, PipelineSnapshot } from "../types/pipeline";
 import type { HardsubPlan, HardsubSnapshot } from "../types/hardsub";
 import type { HistoryEntry, HistoryPrecheckMatch, HistoryRetryValidation } from "../types/history";
 import type { UpdateState } from "../types/update";
+import type { WatchStatus } from "../types/watch";
 
 /** وضعیت یک ابزار در معاونت راه‌اندازی — قرینه SetupToolStatus بک‌اند. */
 export interface SetupToolStatus {
@@ -194,6 +195,16 @@ export const api = {
   checkForUpdates: () => invoke<UpdateState>("check_for_updates"),
   /** باز کردن صفحهٔ انتشار — URL در بک‌اند دوباره اعتبارسنجی می‌شود */
   openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),
+
+  // ---- Watch Folder — polling پوشهٔ انتخابی و ارسال خودکار به pipeline موجود ----
+  getWatchFolderStatus: () => invoke<WatchStatus>("get_watch_folder_status"),
+  /** ذخیرهٔ پیکربندی + شروع/توقف حلقه؛ بک‌اند نویسندهٔ واحد پیکربندی است */
+  setWatchFolderConfig: (config: { enabled: boolean; folder?: string | null; pollIntervalSecs?: number }) =>
+    invoke<WatchStatus>("set_watch_folder_config", {
+      enabled: config.enabled,
+      folder: config.folder ?? null,
+      pollIntervalSecs: config.pollIntervalSecs,
+    }),
 
   // ---- هاردساب — عملیات اختیاری پس از سینک؛ خروجی فایل جدید کنار ویدیو ----
   planHardsub: (paths: string[]) =>

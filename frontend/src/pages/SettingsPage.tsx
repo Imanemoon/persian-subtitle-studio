@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { AlertTriangle, Bell, Check, ExternalLink, FileText, Film, FolderOpen, KeyRound, Layers, Plus, RefreshCw, Save, Settings as SettingsIcon, Trash2, Type, Wrench, X, Zap } from "lucide-react";
+import { AlertTriangle, Bell, Check, ExternalLink, FileText, Film, FolderOpen, FolderSync, KeyRound, Layers, Plus, RefreshCw, Save, Settings as SettingsIcon, Trash2, Type, Wrench, X, Zap } from "lucide-react";
 import { useAppData } from "../hooks/useAppData";
 import { useUpdater } from "../hooks/useUpdater";
-import { formatTimestamp } from "../lib/format";
+import { faNum, formatTimestamp } from "../lib/format";
+import type { WatchStatus } from "../types/watch";
 import { Badge, Button, Card, SectionTitle, Toggle } from "../components/ui";
 import { api } from "../lib/api";
 import type {
@@ -964,8 +965,11 @@ export function SettingsPage() {
 
       <UpdateSection />
 
+      <WatchSection />
+
       <Card className="p-5">
-        <SectionTitle icon={Bell} title="اعلان‌ها" />        <div className="space-y-3">
+        <SectionTitle icon={Bell} title="اعلان‌ها" />
+        <div className="space-y-3">
           <p className="text-xs leading-6 text-ink-3">
             وقتی یک تسک طولانی تمام می‌شود (سینک، هاردساب، افزودن زیرنویس چسبیده)
             یک اعلان سیستمی ویندوز می‌آید — حتی وقتی پنجره مینیمایز است.
@@ -1320,6 +1324,218 @@ function UpdateSection() {
             </Button>
           )}
         </div>
+      </div>
+    </Card>
+  );
+}
+
+/** برچسب فارسی وضعیت هر فایل ردیابی‌شده — قرینهٔ WatchedFileState بک‌اند */
+const WATCH_FILE_STATE_LABELS: Record<string, string> = {
+  waiting: "در انتظار پایداری",
+  ready: "آمادهٔ ارسال",
+  submitted: "ارسال‌شده",
+  alreadyProcessed: "قبلاً پردازش‌شده",
+  inaccessible: "در دسترس نیست",
+};
+
+const WATCH_INTERVAL_OPTIONS = [
+  { value: 15, label: "۱۵ ثانیه" },
+  { value: 30, label: "۳۰ ثانیه" },
+  { value: 60, label: "۱ دقیقه" },
+  { value: 300, label: "۵ دقیقه" },
+  { value: 900, label: "۱۵ دقیقه" },
+  { value: 1800, label: "۳۰ دقیقه" },
+];
+
+/**
+ * کارت Watch Folder — مستقل از draft تنظیمات (نویسندهٔ واحد بک‌اند است).
+ * نظارت فقط با انتخاب صریح کاربر فعال می‌شود؛ وضعیت هر ۵ ثانیه از بک‌اند
+ * می‌آید: فعال/غیرفعال، آخرین scan، خطا و فایل‌های ردیابی‌شده با وضعیت.
+ */
+function WatchSection() {
+  const [status, setStatus] = useState<WatchStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [pickedFolder, setPickedFolder] = useState<string | null>(null);
+  const [interval, setIntervalSecs] = useState(60);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const configLoadedRef = useRef(false);
+
+  // پایش وضعیت — هر ۵ ثانیه؛ شکست هرگز صفحه را نمی‌شکند
+  useEffect(() => {
+    let disposed = false;
+    const load = async () => {
+      try {
+        const next = await api.getWatchFolderStatus();
+        if (disposed) return;
+        setStatus(next);
+        setLoadError(null);
+        // پیکربندی فقط یک‌بار از بک‌اند seed می‌شود؛ انتخاب کاربر بازنویسی نمی‌شود
+        if (!configLoadedRef.current) {
+          configLoadedRef.current = true;
+          setPickedFolder(next.folder ?? null);
+          setIntervalSecs(next.pollIntervalSecs || 60);
+        }
+      } catch (e) {
+        if (!disposed) setLoadError(String(e));
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 5000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const pickFolder = async () => {
+    setSaveError(null);
+    setSaveMessage(null);
+    const picked = await api.pickFolder();
+    if (picked) setPickedFolder(picked);
+  };
+
+  const save = async (enabled: boolean) => {
+    setSaveError(null);
+    setSaveMessage(null);
+    if (enabled && !pickedFolder) {
+      setSaveError("فعال‌سازی نظارت بدون انتخاب پوشه ممکن نیست.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const next = await api.setWatchFolderConfig({
+        enabled,
+        folder: pickedFolder,
+        pollIntervalSecs: interval,
+      });
+      setStatus(next);
+      setSaveMessage(
+        enabled ? "نظارت فعال شد." : "نظارت خاموش شد.",
+      );
+    } catch (e) {
+      setSaveError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const watching = status?.active ?? false;
+  const enabled = status?.enabled ?? false;
+
+  return (
+    <Card className="p-5">
+      <SectionTitle icon={FolderSync} title="پوشهٔ نظارت (Watch Folder)" />
+      <div className="space-y-3">
+        <p className="text-xs leading-6 text-ink-3">
+          پوشهٔ انتخابی به‌صورت دوره‌ای (فقط سطح بالا) بررسی می‌شود؛ فایل ویدیویی
+          جدید پس از ثابت‌ماندن اندازه و زمان تغییر در چند بررسی پشت‌سرهم
+          (پایان کپی) به‌طور خودکار به همان pipeline اصلی سپرده می‌شود. فایل‌های
+          پردازش‌شدهٔ تاریخچه دوباره ارسال نمی‌شوند و هیچ چیز خودبه‌خود دانلود یا
+          بازنویسی نمی‌شود.
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="w-40 shrink-0 text-sm text-ink-2">پوشهٔ نظارت</span>
+          <span
+            dir="ltr"
+            className="min-w-0 flex-1 truncate rounded-lg border border-line bg-surface-2 px-3 py-2 text-start font-mono text-xs text-ink-2"
+            title={pickedFolder ?? undefined}
+          >
+            {pickedFolder ?? "انتخاب نشده"}
+          </span>
+          <Button onClick={() => void pickFolder()} disabled={saving}>
+            <FolderOpen className="size-4" />
+            انتخاب پوشه
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="w-40 shrink-0 text-sm text-ink-2">فاصلهٔ بررسی</span>
+          <select
+            value={interval}
+            onChange={(e) => setIntervalSecs(Number(e.target.value))}
+            disabled={saving}
+            className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-surface-2 px-3 text-xs text-ink-1 outline-none focus:border-accent"
+          >
+            {WATCH_INTERVAL_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="primary"
+            loading={saving}
+            disabled={saving || enabled === true}
+            onClick={() => void save(true)}
+          >
+            فعال‌سازی نظارت
+          </Button>
+          <Button
+            variant="ghost"
+            disabled={saving || enabled === false}
+            onClick={() => void save(false)}
+          >
+            توقف نظارت
+          </Button>
+          <Badge tone={watching ? "success" : "neutral"}>
+            {watching ? "در حال نظارت" : "غیرفعال"}
+          </Badge>
+          {saveMessage && <span className="text-xs text-emerald-300">{saveMessage}</span>}
+        </div>
+
+        {(saveError || loadError) && (
+          <p className="flex items-start gap-1.5 text-xs leading-5 text-red-300">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            {saveError ?? loadError}
+          </p>
+        )}
+        {status?.lastError && (
+          <p className="flex items-start gap-1.5 text-xs leading-5 text-amber-300">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            {status.lastError}
+          </p>
+        )}
+
+        {status?.active && (
+          <div className="space-y-2 rounded-lg border border-line bg-surface-2/60 px-3 py-2">
+            <div className="flex flex-wrap gap-x-6 gap-y-1 text-[11px] leading-5 text-ink-2">
+              {status.lastScanMs !== undefined && (
+                <span>آخرین بررسی: {formatTimestamp(status.lastScanMs)}</span>
+              )}
+              <span>ارسال‌شده در این اجرا: {faNum(status.submittedCount)}</span>
+            </div>
+            {status.files.length > 0 && (
+              <div className="max-h-40 space-y-1 overflow-y-auto">
+                {status.files.map((file) => (
+                  <div key={file.path} className="flex items-center justify-between gap-2">
+                    <span dir="ltr" className="truncate font-mono text-[11px] text-ink-1" title={file.path}>
+                      {file.name}
+                    </span>
+                    <Badge
+                      tone={
+                        file.state === "submitted"
+                          ? "success"
+                          : file.state === "ready"
+                            ? "info"
+                            : file.state === "alreadyProcessed" || file.state === "inaccessible"
+                              ? "warn"
+                              : "neutral"
+                      }
+                    >
+                      {WATCH_FILE_STATE_LABELS[file.state] ?? file.state}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </Card>
   );

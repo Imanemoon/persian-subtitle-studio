@@ -99,6 +99,10 @@ fn make_test_state(fake_exe: &Path, library: Vec<VideoEntry>) -> AppState {
         ),
         setup_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         sync_attempts: Mutex::new(std::collections::HashMap::new()),
+        watch_status: std::sync::Arc::new(std::sync::Mutex::new(
+            subsync_studio_lib::watch::WatchStatus::default(),
+        )),
+        watch_handle: std::sync::Mutex::new(None),
     }
 }
 

@@ -1634,6 +1634,8 @@ mod tests {
             ),
             setup_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             sync_attempts: Mutex::new(std::collections::HashMap::new()),
+            watch_status: Arc::new(Mutex::new(crate::watch::WatchStatus::default())),
+            watch_handle: Mutex::new(None),
         }
     }
 

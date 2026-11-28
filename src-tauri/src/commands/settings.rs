@@ -17,7 +17,15 @@ pub fn save_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<Settings, String> {
-    let clean = settings.sanitized();
+    // بخش‌های server-owned از وضعیت ذخیره‌شده حفظ می‌شوند — draft فرانت ممکن
+    // است کهنه باشد و نباید cooldown/وضعیت بک‌اند را بازنویسی کند
+    let mut clean = settings.sanitized();
+    clean.update_check = state
+        .settings
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .update_check
+        .clone();
 
     if let Some(root) = &clean.root_folder {
         if !std::path::Path::new(root).is_dir() {
