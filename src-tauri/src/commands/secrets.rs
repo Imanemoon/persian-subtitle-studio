@@ -134,3 +134,64 @@ mod tests {
         assert!(!lowered.contains("api_key"), "{json}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// OpenSubtitles API key — همان الگوی امنیتی SubSource (Credential Manager)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn set_opensubtitles_api_key(api_key: String) -> Result<(), String> {
+    set_key_core_opensubtitles(&api_key)
+}
+
+pub(crate) fn set_key_core_opensubtitles(api_key: &str) -> Result<(), String> {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return Err("مقدار API key خالی است.".into());
+    }
+    let result = crate::providers::opensubtitles::store_api_key(trimmed);
+    match &result {
+        Ok(()) => crate::logging::info(
+            "secrets",
+            "کلید OpenSubtitles در Credential Manager ذخیره شد",
+        ),
+        Err(err) => crate::logging::error(
+            "secrets",
+            &format!("ذخیرهٔ کلید OpenSubtitles ناموفق بود: {err}"),
+        ),
+    }
+    result
+}
+
+#[tauri::command]
+pub fn has_opensubtitles_api_key() -> bool {
+    has_key_core_opensubtitles()
+}
+
+pub(crate) fn has_key_core_opensubtitles() -> bool {
+    // خطای خواندن → false صادقانه نیست؛ ولی wire بولی است — خطا لاگ می‌شود
+    match crate::providers::opensubtitles::retrieve_api_key() {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(err) => {
+            crate::logging::error(
+                "secrets",
+                &format!("خواندن وضعیت کلید OpenSubtitles ناموفق بود: {err}"),
+            );
+            false
+        }
+    }
+}
+
+#[tauri::command]
+pub fn delete_opensubtitles_api_key() -> Result<(), String> {
+    let result = crate::providers::opensubtitles::delete_api_key();
+    match &result {
+        Ok(()) => crate::logging::info("secrets", "کلید OpenSubtitles حذف شد"),
+        Err(err) => crate::logging::error(
+            "secrets",
+            &format!("حذف کلید OpenSubtitles ناموفق بود: {err}"),
+        ),
+    }
+    result
+}

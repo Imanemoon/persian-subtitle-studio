@@ -57,6 +57,13 @@ SubSync Studio یک برنامهٔ دسکتاپ ویندوزی است که کل 
 - پلن آرشیو دو مرحله‌ای: بازرسی امن همهٔ اعضا → استخراج → تطبیق اپیزود → جانمایی؛
   تعارض = هر دو فایل حفظ می‌شوند
 
+### منبع جایگزین OpenSubtitles (فاز ۴)
+- کلید API رایگان از opensubtitles.com — فقط در Credential Manager؛ بدون کلید، این منبع غیرفعال است و SubSource مستقل کار می‌کند
+- وقتی SubSource نتوانست زیرنویسی بیابد، مرحلهٔ «جست‌وجوی منبع جایگزین» به‌صورت خودکار OpenSubtitles را با همان زبان/فصل/قسمت جست‌وجو می‌کند
+- نتایج هر دو منبع با امتیازدهی مشترک (فصل/قسمت + عنوان + کیفیت + اعتبار) مقایسه و بهترین انتخاب می‌شود — زیر آستانه → «نیازمند بررسی»
+- منبع انتخاب‌شده، تعداد نتایج هر Provider و دلیل انتخاب در گزارش اجرا قابل مشاهده است
+- شکست یک Provider نتیجهٔ منبع دیگر را از بین نمی‌برد؛ timeout و محدودیت درخواست صادقانه گزارش می‌شوند
+
 ### همگام‌سازی با ffsubsync
 - فراخوانی multi-segment با skip-intro-outro و محافظت کیفیت پایین (`--skip-sync-on-low-quality`)
 - کد خروج 0 همیشه «موفق» نیست — طبقه‌بندی fail-closed روی marker آفست؛ آفست اعتبارسنجی‌شده در UI نمایش داده می‌شود
@@ -263,6 +270,13 @@ subtitles for your entire video library:
   through libass `force_style` with strict save-time validation (dangerous font-name
   characters rejected so the ffmpeg filter can never break). RTL/bidi/shaping is done by
   libass inside ffmpeg — no manual text reversal. Off by default: exact previous behavior
+- **Multi-provider subtitle search** — when SubSource can't find a subtitle, the pipeline
+  automatically searches OpenSubtitles (official REST API, free key stored in Credential
+  Manager) with the same language/season/episode criteria. Results from both providers
+  are normalized, deduped, scored against the video's metadata (episode match, title
+  containment, quality tier), and the best confident result is downloaded and validated
+  through the existing pipeline. Provider failures are reported per-source without
+  affecting other providers. Below the confidence threshold → NeedsReview
 - **Place `<name>.fa.synced.srt` next to each video** — strict no-overwrite policy
 - **First-run setup wizard** auto-installs all prerequisites (ffmpeg, Python, ffsubsync —
   version-pinned, SHA256-verified, per-user, no admin required)

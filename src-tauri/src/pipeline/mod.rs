@@ -414,11 +414,20 @@ pub(crate) fn enter_worker(
         .automation
         .mode
         == crate::settings::AutomationMode::Auto;
+    // کلید OpenSubtitles از Credential Manager — خالی/خطا = Provider غیرفعال
+    let os_key = crate::providers::opensubtitles::retrieve_api_key()
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let io = engine::PipelineIo {
         key_provider: &crate::subsource::retrieve_api_key,
         staging_base: None,
         report_dir: report_dir.as_deref(),
         auto_mode,
+        provider_search: Some(engine::ProviderSearchIo {
+            api_key: os_key,
+            fetch: crate::providers::opensubtitles::FetchKind::Production,
+        }),
     };
     engine::run_worker(state, &control, cleanup, input, &sink, &io);
 }

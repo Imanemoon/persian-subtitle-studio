@@ -12,6 +12,7 @@ export type PipelineStage =
   | "downloading"
   | "planningArchives"
   | "extractingArchives"
+  | "providerSearch"
   | "selectingSyncInput"
   | "syncing"
   | "finalizing"
@@ -65,7 +66,26 @@ export interface SyncAttemptRecord {
   accepted: boolean;
 }
 
+/** گزارش جست‌وجوی چندمنبعه — قرینه ProviderSearchArtifact */
+export interface ProviderSearchArtifact {
+  reports: { provider: string; resultsCount: number; error?: string }[];
+  chosenProvider?: string;
+  chosenRelease?: string;
+  chosenScore?: number;
+  resultCount: number;
+  reason: string;
+}
+
 /** تصمیم خودکار سیاست در حالت Auto — قرینه pipeline::AutoDecisionRecord */
+export interface ProviderSearchArtifact {
+  reports: { provider: string; resultsCount: number; error?: string }[];
+  chosenProvider?: string;
+  chosenRelease?: string;
+  chosenScore?: number;
+  resultCount: number;
+  reason: string;
+}
+
 export interface AutoDecisionRecord {
   kind: DecisionKind;
   chosen: string;
@@ -87,6 +107,8 @@ export interface ItemArtifacts {
   preSelection?: { archiveFileName: string; memberPath: string };
   /** تصمیم خودکار سیاست در حالت Auto — چه انتخابی و چرا */
   autoDecision?: AutoDecisionRecord;
+  /** جست‌وجوی چندمنبعهٔ جایگزین — گزارش Providerها و دلیل انتخاب */
+  providerSearch?: ProviderSearchArtifact;
   /** رکورد تلاش‌های سینک — هر استراتژی با وضعیت و آفستش */
   syncAttempts?: SyncAttemptRecord[];
 }
@@ -112,6 +134,7 @@ export interface PipelineCounts {
   unchangedLowQuality: number;
   /** مواردی که سیاست خودکار تصمیم‌نگرفت — نیازمند بررسی کاربر */
   needsReview: number;
+  providerDownloaded: number;
   alreadySynced: number;
   conflicts: number;
   needsApiKey: number;

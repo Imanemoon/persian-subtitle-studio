@@ -1116,6 +1116,26 @@ function ItemRow({
             ))}
           </div>
         )}
+        {item.providerSearch && (
+          <div>
+            {item.providerSearch.reports.map((report, i) => (
+              <div key={i} className="text-ink-3">
+                {report.provider}: {report.error ?? `${report.resultsCount} نتیجه`}
+              </div>
+            ))}
+            {item.providerSearch.chosenProvider && (
+              <div className="text-sky-300">
+                منبع جایگزین: {item.providerSearch.chosenProvider}
+                {item.providerSearch.chosenRelease && (
+                  <span dir="ltr" className="font-mono">
+                    {" "}— {item.providerSearch.chosenRelease}
+                  </span>
+                )}
+              </div>
+            )}
+            <div className="text-ink-3">{item.providerSearch.reason}</div>
+          </div>
+        )}
         {item.sidecarConflicts?.map((conflict, index) => (
           <div key={index}>
             تعارض حفظ‌شده: {fileBaseName(conflict.path)} — {conflict.reason}
