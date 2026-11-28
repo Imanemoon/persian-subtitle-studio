@@ -46,6 +46,18 @@ pub(crate) const CAPTURE_CAP_BYTES: usize = 128 * 1024;
 /// سقف خواندن tail فایل لاگ ffsubsync — فایل کامل هرگز به حافظه کشیده نمی‌شود.
 pub(crate) const LOG_TAIL_LIMIT_BYTES: u64 = 128 * 1024;
 
+/// timeout هر فرایند ffsubsync (ثانیه) — روی هر تلاش استراتژی اعمال می‌شود.
+///
+/// ۳۰ دقیقه: یک اپیزود ۴۵ دقیقه‌ای با استراتژی مرجع کامل ۱–۵ دقیقه طول
+/// می‌کشد؛ AudioOnly با VAD روی فایل بزرگ ۱۰–۲۰ دقیقه؛ MultiSegment روی
+/// فایل طولانی هم زیر ۳۰ دقیقه. برای فایل‌های ۴K و دیسک کند، ۳۰ دقیقه
+/// هنوز generous است ولی از hang بی‌نهایت جلوگیری می‌کند.
+///
+/// روی timeout: درخت فرایند با taskkill خاتمه داده می‌شود (همان مسیر لغو)؛
+/// خروجی طبقه‌بندی ToolExecutionFailed با پیام صریح timeout — تلاش بعدیِ
+/// نردبان استراتژی‌ها از قبل اجرا می‌شود (رفتار retry موجود حفظ می‌شود).
+pub(crate) const SYNC_PROCESS_TIMEOUT_SECS: u64 = 1800;
+
 /// تنظیمات اجرای سینک — قرینهٔ `ProcessingSettings`.
 /// (`sync_workers` در این سطح معنا ندارد؛ تعداد فرایندهای موازی را
 /// pipeline آینده کنترل می‌کند و هر فرایند همیشه `--parallel-workers 1` می‌گیرد.)
@@ -104,6 +116,10 @@ pub struct SyncRequest {
     /// سقف (رفتار تعاملی فعلی: هر دو استراتژی اولیه).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_strategies: Option<usize>,
+    /// override timeout per-attempt برای تست‌ها — None = ثابت
+    /// `SYNC_PROCESS_TIMEOUT_SECS` (الگوی BurnRequest.timeout_override).
+    #[serde(skip)]
+    pub timeout_override: Option<std::time::Duration>,
 }
 
 /// رکورد یک تلاش سینک (استراتژی) — شفافیت کامل تلاش‌ها برای UI و گزارش batch.
