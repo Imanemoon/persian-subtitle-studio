@@ -1,18 +1,28 @@
 import { useState } from "react";
 import { Clapperboard, FileText, History, Settings, ArrowUpCircle } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import type { PageId } from "../types";
 import { useUpdater } from "../hooks/useUpdater";
 import { UpdateModal } from "./update/UpdateModal";
 
+const NAV_ITEMS: Array<{ id: PageId; title: string; icon: LucideIcon }> = [
+  { id: "history", title: "تاریخچهٔ پردازش", icon: History },
+  { id: "editor", title: "ویرایشگر زیرنویس", icon: FileText },
+  { id: "settings", title: "تنظیمات", icon: Settings },
+];
+
 /**
  * هدر مینیمال — لوگو (کلیک = خانه) + تاریخچهٔ پردازش + ویرایشگر زیرنویس + تنظیمات.
+ * آیتم صفحهٔ فعال هایلایت می‌شود تا کاربر همیشه بداند کجاست.
  * ناوبری تسک‌ها از جعبهٔ شناور تسک‌ها انجام می‌شود نه از هدر.
  * آیکن به‌روزرسانی فقط وقتی نسخهٔ stable جدیدتری موجود باشد ظاهر می‌شود.
  */
 export function Header({
   onNavigate,
+  page,
 }: {
   onNavigate: (page: PageId) => void;
+  page: PageId;
 }) {
   const { state, checking, actionError, manualCheck, openReleasePage } = useUpdater();
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -41,27 +51,24 @@ export function Header({
             <span className="absolute end-1 top-1 size-1.5 rounded-full bg-amber-400" />
           </button>
         )}
-        <button
-          title="تاریخچهٔ پردازش"
-          onClick={() => onNavigate("history")}
-          className="flex size-9 items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink-1"
-        >
-          <History className="size-4.5" />
-        </button>
-        <button
-          title="ویرایشگر زیرنویس"
-          onClick={() => onNavigate("editor")}
-          className="flex size-9 items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink-1"
-        >
-          <FileText className="size-4.5" />
-        </button>
-        <button
-          title="تنظیمات"
-          onClick={() => onNavigate("settings")}
-          className="flex size-9 items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink-1"
-        >
-          <Settings className="size-4.5" />
-        </button>
+        {NAV_ITEMS.map(({ id, title, icon: Icon }) => {
+          const active = page === id;
+          return (
+            <button
+              key={id}
+              title={title}
+              aria-current={active ? "page" : undefined}
+              onClick={() => onNavigate(id)}
+              className={`flex size-9 items-center justify-center rounded-lg transition-colors ${
+                active
+                  ? "bg-surface-2 text-ink-1"
+                  : "text-ink-2 hover:bg-surface-2 hover:text-ink-1"
+              }`}
+            >
+              <Icon className="size-4.5" />
+            </button>
+          );
+        })}
       </div>
 
       <UpdateModal

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
   Check,
@@ -76,7 +77,12 @@ function TimeInput({
   );
 }
 
-export function EditorPage() {
+export function EditorPage({
+  onDirtyChange,
+}: {
+  /** گزارش «تغییرات ذخیره‌نشده» به پوسته — تا تغییر صفحه کار را دور نریزد */
+  onDirtyChange?: (dirty: boolean) => void;
+} = {}) {
   const [path, setPath] = useState<string | null>(null);
   const [cues, setCues] = useState<SubtitleCue[] | null>(null);
   const [encoding, setEncoding] = useState<SubtitleEncodingReport | null>(null);
@@ -89,7 +95,19 @@ export function EditorPage() {
   const [saving, setSaving] = useState(false);
   const [converting, setConverting] = useState(false);
 
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
   const pickAndLoad = async () => {
+    // ویرایش ذخیره‌نشده با بازکردن فایل جدید دور نمی‌ریزد — تصمیم با کاربر است
+    if (dirty) {
+      const ok = await ask(
+        "تغییرات ذخیره‌نشده دارید. با بازکردن فایل دیگر از بین می‌روند.\n\nادامه می‌دهید؟",
+        { title: "تغییرات ذخیره‌نشده", kind: "warning" },
+      );
+      if (!ok) return;
+    }
     setError(null);
     setNotice(null);
     const picked = await api.pickSubtitle();

@@ -43,7 +43,6 @@ import type {
 import type { HardsubPlan } from "../../types/hardsub";
 import type { OpsProgress, PageId } from "../../types";
 
-/** آیتم‌هایی که منبع زیرنویس آماده دارند و می‌توانند هاردساب شوند. */
 /** آیتم‌هایی که زیرنویس‌شان داخل تصویر حک شده — کاندید افزودن زیرنویس چسبیده */
 function isHardsubbed(item: PipelineItemSnapshot): boolean {
   return item.outcome?.kind === "hardsubbed";

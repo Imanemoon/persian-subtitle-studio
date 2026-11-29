@@ -1,15 +1,19 @@
+import { useEffect } from "react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 export function Card({
   children,
   className = "",
+  id,
 }: {
   children: ReactNode;
   className?: string;
+  id?: string;
 }) {
   return (
-    <div className={`rounded-xl border border-line bg-surface-1 ${className}`}>
+    <div id={id} className={`rounded-xl border border-line bg-surface-1 scroll-mt-24 ${className}`}>
       {children}
     </div>
   );
@@ -117,17 +121,20 @@ export function Toggle({
   onChange,
   label,
   hint,
+  disabled = false,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
   hint?: string;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={() => onChange(!checked)}
-      className="flex w-full items-center justify-between gap-4 rounded-lg border border-line bg-surface-2 px-4 py-3 text-right transition-colors hover:bg-zinc-800/60"
+      disabled={disabled}
+      className="flex w-full items-center justify-between gap-4 rounded-lg border border-line bg-surface-2 px-4 py-3 text-right transition-colors hover:bg-zinc-800/60 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-surface-2"
     >
       <span>
         <span className="block text-sm text-ink-1">{label}</span>
@@ -215,11 +222,24 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
 }) {
+  // بستن با Escape — هم‌سو با کلیک روی پس‌زمینه؛ hook پیش از early return
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onClick={onClose}>
       <div
         dir="rtl"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className={`flex max-h-[85vh] w-full flex-col rounded-xl border border-line bg-surface-1 shadow-2xl ${
           wide ? "max-w-3xl" : "max-w-xl"
         }`}
@@ -227,8 +247,13 @@ export function Modal({
       >
         <div className="flex items-center justify-between border-b border-line px-5 py-4">
           <h3 className="text-sm font-bold text-ink-1">{title}</h3>
-          <button onClick={onClose} className="rounded-md p-1 text-ink-3 hover:bg-surface-2 hover:text-ink-1">
-            ✕
+          <button
+            onClick={onClose}
+            aria-label="بستن"
+            title="بستن (Esc)"
+            className="rounded-md p-1.5 text-ink-3 hover:bg-surface-2 hover:text-ink-1"
+          >
+            <X className="size-4" />
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>

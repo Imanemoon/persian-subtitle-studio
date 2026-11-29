@@ -82,3 +82,12 @@ textarea,
 button {
   font-family: inherit;
 }
+
+/* فوکوس کیبورد همیشه دیدنی باشد — ناوبری با Tab قابل فهم بماند */
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
