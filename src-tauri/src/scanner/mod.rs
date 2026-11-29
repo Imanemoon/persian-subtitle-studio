@@ -95,10 +95,10 @@ pub struct ScanOutput {
     pub issues: Vec<SelectionIssue>,
 }
 
-/// آیا نام پوشه در فهرست مستثناهای پیکربندی‌شدهٔ کاربر است؟
-pub fn is_user_excluded(name: &str, excluded: &[String]) -> bool {
-    let lower = name.to_lowercase();
-    excluded.iter().any(|e| e.trim().to_lowercase() == lower)
+/// آیا نام پوشه باید از اسکن مستثنا شود؟ — فقط ممنوعیت‌های داخلی: پوشه‌های
+/// مخفی (نقطه‌دار)، پوشه‌های کاری staging و پوشه‌های سیستمی محافظت‌شده.
+pub fn is_excluded_dir_name(name: &str) -> bool {
+    builtin_exclusion_reason(name).is_some()
 }
 
 /// دلیل ممنوعیتِ داخلیِ یک نام پوشه — مخفی، staging یا سیستمی محافظت‌شده.
@@ -122,27 +122,9 @@ fn builtin_exclusion_reason(name: &str) -> Option<&'static str> {
     None
 }
 
-/// آیا نام پوشه باید از اسکن مستثنا شود؟
-pub fn is_excluded_dir_name(name: &str, excluded: &[String]) -> bool {
-    builtin_exclusion_reason(name).is_some() || is_user_excluded(name, excluded)
-}
-
-/// اگر مسیر ریشه (یا والدین آن) درون یکی از پوشه‌های مستثنا باشد، نام آن را برمی‌گرداند.
-pub fn root_contains_excluded(root: &Path, excluded: &[String]) -> Option<String> {
-    for anc in root.ancestors() {
-        if let Some(name) = anc.file_name() {
-            if is_excluded_dir_name(&name.to_string_lossy(), excluded) {
-                return Some(name.to_string_lossy().to_string());
-            }
-        }
-    }
-    None
-}
-
 /// اسکن بازگشتی یک پوشه با گزارش پیشرفت و پشتیبانی از لغو.
 pub fn scan_folder<F: FnMut(ScanProgress)>(
     root: &Path,
-    excluded: &[String],
     cancel: &AtomicBool,
     on_progress: &mut F,
 ) -> ScanOutput {
@@ -180,7 +162,7 @@ pub fn scan_folder<F: FnMut(ScanProgress)>(
 
         if entry.file_type().is_dir() {
             let name = entry.file_name().to_string_lossy();
-            if is_excluded_dir_name(&name, excluded) {
+            if is_excluded_dir_name(&name) {
                 summary.excluded_dir_hits += 1;
                 it.skip_current_dir();
                 continue;
@@ -341,14 +323,12 @@ fn selected_scan_progress(summary: &ScanSummary, current: &str) -> ScanProgress 
 /// و هیچ ویدیوی دیگری وارد نتیجه نمی‌شود.
 ///
 /// مسیرهای نامعتبر تک‌به‌تک در `warnings` گزارش می‌شوند (دور انداخته نمی‌شوند).
-/// پوشه‌های مستثنای پیکربندی‌شدهٔ کاربر برای انتخاب صریح پذیرفته می‌شوند (فقط در
-/// `summary.excluded_dir_hits` شمرده می‌شوند)، اما ممنوعیت‌های داخلی — پوشه‌های
-/// مخفی (نقطه‌دار)، staging (`_subsource_*`) و پوشه‌های سیستمی محافظت‌شده — در
-/// هر عمقی رد می‌شوند. نام خود فایل نقطه‌دار باشد، ربطی به این ممنوعیت ندارد.
+/// ممنوعیت‌های داخلی — پوشه‌های مخفی (نقطه‌دار)، staging (`_subsource_*`) و
+/// پوشه‌های سیستمی محافظت‌شده — در هر عمقی رد می‌شوند. نام خود فایل نقطه‌دار
+/// باشد، ربطی به این ممنوعیت ندارد.
 /// هیچ تغییری روی دیسک داده نمی‌شود؛ فقط خواندن متادیتا.
 pub fn scan_selected_files<F: FnMut(ScanProgress)>(
     paths: &[String],
-    excluded: &[String],
     cancel: &AtomicBool,
     on_progress: &mut F,
 ) -> ScanOutput {
@@ -397,11 +377,6 @@ pub fn scan_selected_files<F: FnMut(ScanProgress)>(
             );
             on_progress(selected_scan_progress(&summary, path_text));
             continue;
-        }
-
-        // انتخاب صریح داخل پوشهٔ مستثنای کاربر پذیرفته می‌شود؛ فقط شمرده می‌شود.
-        if path_in_user_excluded(path, excluded) {
-            summary.excluded_dir_hits += 1;
         }
 
         let file_name = path
@@ -517,14 +492,6 @@ fn selected_path_key(path_text: &str) -> String {
     } else {
         path_text.to_string()
     }
-}
-
-/// آیا یکی از پوشه‌های والد مسیر در فهرست مستثناهای کاربر است؟
-fn path_in_user_excluded(path: &Path, excluded: &[String]) -> bool {
-    path.ancestors()
-        .skip(1)
-        .filter_map(|anc| anc.file_name())
-        .any(|name| is_user_excluded(&name.to_string_lossy(), excluded))
 }
 
 /// تشخیص نام سریال/فصل/قسمت با کمک ساختار پوشه‌ها.
@@ -672,19 +639,18 @@ mod tests {
     }
 
     #[test]
-    fn scans_nested_tree_and_respects_exclusions() {
+    fn scans_nested_tree_and_respects_builtin_exclusions() {
         let root = unique_temp_dir("scan");
         make_tree(&root);
         let cancel = AtomicBool::new(false);
-        let excluded = vec!["Ted Lasso".to_string(), "Better Call Saul".to_string()];
         let mut no_progress = |_p: ScanProgress| {};
 
-        let out = scan_folder(&root, &excluded, &cancel, &mut no_progress);
+        let out = scan_folder(&root, &cancel, &mut no_progress);
 
-        // ویدیوها: Dexter، Other.Show، Movie، Show.S01E01 (چهار مورد)
-        assert_eq!(out.summary.video_count, 4, "{:?}", out.entries);
-        // پوشه‌های مستثنا: Ted Lasso، _SubSource_Batch_abc، .hidden
-        assert_eq!(out.summary.excluded_dir_hits, 3);
+        // ویدیوها: Dexter، Ted Lasso، Other.Show، Movie، Show.S01E01 (پنج مورد)
+        assert_eq!(out.summary.video_count, 5, "{:?}", out.entries);
+        // پوشه‌های مستثنای داخلی: _SubSource_Batch_abc، .hidden
+        assert_eq!(out.summary.excluded_dir_hits, 2);
         assert_eq!(out.summary.parse_failed, 1); // Movie.2023
                                                  // اسکن پوشه هرگز selection issue نمی‌سازد
         assert!(out.issues.is_empty());
@@ -748,10 +714,9 @@ mod tests {
         touch(&root, "a.mkv", "");
         touch(&root, "b.mkv", "");
         let cancel = AtomicBool::new(true); // از قبل لغو شده
-        let excluded: Vec<String> = vec![];
         let mut no_progress = |_p: ScanProgress| {};
 
-        let out = scan_folder(&root, &excluded, &cancel, &mut no_progress);
+        let out = scan_folder(&root, &cancel, &mut no_progress);
         assert!(out.summary.cancelled);
         assert_eq!(out.summary.video_count, 0);
 
@@ -759,30 +724,12 @@ mod tests {
     }
 
     #[test]
-    fn root_inside_excluded_folder_is_detected() {
-        let excluded = vec!["Ted Lasso".to_string()];
-        let p = Path::new("D:/Media/Ted Lasso/Season 01");
-        assert_eq!(
-            root_contains_excluded(p, &excluded),
-            Some("Ted Lasso".to_string())
-        );
-        assert_eq!(
-            root_contains_excluded(Path::new("D:/Media"), &excluded),
-            None
-        );
-    }
-
-    #[test]
     fn always_excluded_dirs() {
-        assert!(is_excluded_dir_name("$RECYCLE.BIN", &[]));
-        assert!(is_excluded_dir_name("System Volume Information", &[]));
-        assert!(is_excluded_dir_name("_SubSource_Batch_123", &[]));
-        assert!(is_excluded_dir_name(".git", &[]));
-        assert!(is_excluded_dir_name(
-            "ted lasso",
-            &["Ted Lasso".to_string()]
-        ));
-        assert!(!is_excluded_dir_name("Dexter", &["Ted Lasso".to_string()]));
+        assert!(is_excluded_dir_name("$RECYCLE.BIN"));
+        assert!(is_excluded_dir_name("System Volume Information"));
+        assert!(is_excluded_dir_name("_SubSource_Batch_123"));
+        assert!(is_excluded_dir_name(".git"));
+        assert!(!is_excluded_dir_name("Dexter"));
     }
 
     // ------------------------------------------------------------------
@@ -804,7 +751,7 @@ mod tests {
     fn run_selected(paths: &[String]) -> ScanOutput {
         let cancel = AtomicBool::new(false);
         let mut no_progress = |_p: ScanProgress| {};
-        scan_selected_files(paths, &[], &cancel, &mut no_progress)
+        scan_selected_files(paths, &cancel, &mut no_progress)
     }
 
     #[test]
@@ -859,19 +806,12 @@ mod tests {
     fn selected_video_in_user_excluded_folder_is_accepted() {
         let root = unique_temp_dir("sel-excluded");
         let video = mkv(&root.join("Ted Lasso"), "Ted.Lasso.S01E01.mkv");
-        let excluded = vec!["Ted Lasso".to_string()];
 
         let cancel = AtomicBool::new(false);
         let mut no_progress = |_p: ScanProgress| {};
-        let out = scan_selected_files(&sel(&[video]), &excluded, &cancel, &mut no_progress);
+        let out = scan_selected_files(&sel(&[video]), &cancel, &mut no_progress);
         assert_eq!(out.entries.len(), 1, "{:?}", out.warnings);
-        assert_eq!(out.summary.excluded_dir_hits, 1);
-        assert!(out.issues.is_empty()); // انتخاب داخل مستثنای کاربر، issue نیست
-
-        // همان مسیر در اسکن پوشه همچنان مستثنا می‌ماند — رفتار پوشه دست‌نخورده
-        let folder_out = scan_folder(&root, &excluded, &cancel, &mut no_progress);
-        assert_eq!(folder_out.summary.video_count, 0);
-        assert!(folder_out.issues.is_empty()); // اسکن پوشه هرگز selection issue نمی‌سازد
+        assert!(out.issues.is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1053,7 +993,7 @@ mod tests {
                 cancel.store(true, Ordering::Relaxed); // پس از پردازش اولین مسیر
             }
         };
-        let out = scan_selected_files(&paths, &[], &cancel, &mut on_progress);
+        let out = scan_selected_files(&paths, &cancel, &mut on_progress);
 
         assert!(out.summary.cancelled);
         assert_eq!(out.summary.files_seen, 1);
@@ -1114,7 +1054,7 @@ mod tests {
         // همان پوشه در اسکن پوشه نیز مستثنا می‌شود — رفتار پوشه دست‌نخورده
         let cancel = AtomicBool::new(false);
         let mut no_progress = |_p: ScanProgress| {};
-        let folder_out = scan_folder(&root, &[], &cancel, &mut no_progress);
+        let folder_out = scan_folder(&root, &cancel, &mut no_progress);
         assert_eq!(folder_out.summary.video_count, 0);
         assert_eq!(folder_out.summary.excluded_dir_hits, 1);
 
@@ -1135,7 +1075,7 @@ mod tests {
         // در اسکن پوشه هم فایل نقطه‌دار (برخلاف پوشهٔ نقطه‌دار) وارد نتیجه می‌شود
         let cancel = AtomicBool::new(false);
         let mut no_progress = |_p: ScanProgress| {};
-        let folder_out = scan_folder(&root, &[], &cancel, &mut no_progress);
+        let folder_out = scan_folder(&root, &cancel, &mut no_progress);
         assert_eq!(folder_out.summary.video_count, 1);
         assert_eq!(folder_out.entries[0].file_name, ".video.mkv");
 
@@ -1240,10 +1180,9 @@ mod tests {
         let root = unique_temp_dir("sel-parity");
         make_tree(&root);
         let cancel = AtomicBool::new(false);
-        let excluded = vec!["Ted Lasso".to_string()];
         let mut no_progress = |_p: ScanProgress| {};
 
-        let folder = scan_folder(&root, &excluded, &cancel, &mut no_progress);
+        let folder = scan_folder(&root, &cancel, &mut no_progress);
         let dexter = root.join("Dexter.S04E01.720p.mkv");
         let other = root.join("Other Show").join("Season 02").join("S02E05.mkv");
         let movie = root.join("Movies").join("Movie.2023.1080p.mkv");
@@ -1255,7 +1194,6 @@ mod tests {
                 movie.clone(),
                 guarded.clone(),
             ]),
-            &excluded,
             &cancel,
             &mut no_progress,
         );
@@ -1304,7 +1242,7 @@ mod tests {
             }
         };
 
-        let out = scan_selected_files(&paths, &[], &cancel, &mut on_progress);
+        let out = scan_selected_files(&paths, &cancel, &mut on_progress);
 
         assert!(out.summary.cancelled);
         assert_eq!(out.entries.len(), 1);

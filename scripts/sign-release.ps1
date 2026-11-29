@@ -11,9 +11,11 @@
 
 $ErrorActionPreference = "Stop"
 
+# نسخه از tauri.conf.json — بدون هاردکد کهنسال
+$conf = Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
 $targets = @(
     "src-tauri\target\release\persian-subtitle-studio.exe",
-    "src-tauri\target\release\bundle\nsis\SubSync Studio_0.1.0_x64-setup.exe"
+    "src-tauri\target\release\bundle\nsis\SubSync Studio_$($conf.version)_x64-setup.exe"
 )
 
 # ---- یافتن signtool (Windows SDK) ----

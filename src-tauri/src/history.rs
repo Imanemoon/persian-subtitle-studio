@@ -80,12 +80,10 @@ pub struct HistoryEntry {
     /// برچسب مرحلهٔ pipeline هنگام ثبت نتیجه — با نقشهٔ برچسب فرانت خوانا می‌شود
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_stage: Option<String>,
-    /// حالت خودکار در لحظهٔ اجرا
+    /// سیاست پردازش در لحظهٔ اجرا — همیشه true (سیاست خودکارِ یکتا)؛
+    /// برای رکوردهای قدیمی حفظ شد تا JSON قدیمی بی‌صدا بارگذاری شود
+    #[serde(default)]
     pub auto_mode: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile_name: Option<String>,
     /// حجم ویدیو هنگام ثبت — پایهٔ تطبیق «قبلاً پردازش‌شده»؛ فایل غایب = None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_size: Option<u64>,
@@ -106,8 +104,6 @@ pub struct RecordRunInput {
     pub auto_mode: bool,
     /// لینک زنجیرهٔ retry — پر می‌شود فقط برای اجرای «تلاش دوباره»
     pub retry_of: Option<String>,
-    pub profile_id: Option<String>,
-    pub profile_name: Option<String>,
     pub completed_at_ms: u64,
     pub duration_ms: u64,
     pub items: Vec<RecordItemInput>,
@@ -251,8 +247,6 @@ pub fn record_run(dir: &Path, input: &RecordRunInput) -> Result<(), String> {
             sync_strategy: item.sync_strategy.clone(),
             failure_stage: item.failure_stage.clone(),
             auto_mode: input.auto_mode,
-            profile_id: input.profile_id.clone(),
-            profile_name: input.profile_name.clone(),
             video_size,
         });
     }
@@ -337,14 +331,9 @@ pub struct RetryValidation {
 /// اعتبارسنجی retry — fail-closed با دلیل صریح؛ هیچ پیکربندی منسوخی
 /// بی‌صدا استفاده نمی‌شود. بررسی‌ها:
 /// ۱) رکورد موجود باشد ۲) وضعیت Failed باشد ۳) فایل ویدیو روی دیسک موجود و
-/// قابل دسترسی باشد ۴) پروفایل ضبط‌شده همان پروفایل فعال فعلی باشد ۵) حالت
-/// خودکار/تعاملی همان باشد — هر مغایرت = رد با توضیح (نه حدس بی‌صدا).
-pub fn validate_retry(
-    entries: &[HistoryEntry],
-    entry_id: &str,
-    active_profile_id: Option<&str>,
-    active_auto_mode: bool,
-) -> RetryValidation {
+/// قابل دسترسی باشد — هر مغایرت = رد با توضیح (نه حدس بی‌صدا). چک پروفایل و
+/// حالت اتوماسیون با حذف پروفایل‌ها و یکتاشدن سیاست خودکار برداشته شده‌اند.
+pub fn validate_retry(entries: &[HistoryEntry], entry_id: &str) -> RetryValidation {
     let reject = |error: String| RetryValidation {
         ok: false,
         error: Some(error),
@@ -365,29 +354,6 @@ pub fn validate_retry(
             "فایل ویدیوی اصلی دیگر روی دیسک نیست: {} — ابتدا آن را بازگردانید یا مسیر جدید را پردازش کنید.",
             entry.video_path
         ));
-    }
-    let profile_matches = match (&entry.profile_id, active_profile_id) {
-        (Some(recorded), Some(active)) => recorded == active,
-        (Some(_), None) | (None, Some(_)) => false,
-        (None, None) => true,
-    };
-    if !profile_matches {
-        return reject(format!(
-            "پروفایل این اجرا ({}) با پروفایل فعال فعلی ({}) یکسان نیست — ابتدا همان پروفایل را فعال کنید تا تلاش دوباره با همان تنظیمات انجام شود.",
-            entry.profile_name.as_deref().unwrap_or("نامشخص"),
-            if active_profile_id.is_some() {
-                "فعلی"
-            } else {
-                "پیش‌فرض ساختی"
-            }
-        ));
-    }
-    if entry.auto_mode != active_auto_mode {
-        return reject(if entry.auto_mode {
-            "این اجرا در حالت خودکار انجام شده بود ولی حالت فعلی تعاملی است — ابتدا حالت «پردازش کامل خودکار» را فعال کنید.".into()
-        } else {
-            "این اجرا در حالت تعاملی انجام شده بود ولی حالت فعلی خودکار است — ابتدا حالت تعاملی را انتخاب کنید.".into()
-        });
     }
     RetryValidation {
         ok: true,
@@ -439,8 +405,6 @@ mod tests {
             run_id: "run-1".into(),
             auto_mode: true,
             retry_of: None,
-            profile_id: Some("builtin-default".into()),
-            profile_name: Some("پیش‌فرض".into()),
             completed_at_ms: 10_000,
             duration_ms: 4_000,
             items,
@@ -461,7 +425,6 @@ mod tests {
         assert_eq!(e.output_path.as_deref(), Some("D:/Media/S01E01.fa.srt"));
         assert_eq!(e.started_at_ms, 6_000); // 10000 - 4000
         assert!(e.auto_mode);
-        assert_eq!(e.profile_id.as_deref(), Some("builtin-default"));
         assert!(e.retry_of.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -612,7 +575,7 @@ mod tests {
         let entry_id = entries[0].id.clone();
 
         // id ناشناخته
-        let v = validate_retry(&entries, "h-nope", Some("builtin-default"), true);
+        let v = validate_retry(&entries, "h-nope");
         assert!(!v.ok);
         assert!(v.error.unwrap().contains("پیدا نشد"));
 
@@ -626,7 +589,7 @@ mod tests {
             .iter()
             .find(|e| e.status == HistoryStatus::Success)
             .unwrap();
-        let v = validate_retry(&entries, &success_entry.id, Some("builtin-default"), true);
+        let v = validate_retry(&entries, &success_entry.id);
         assert!(!v.ok);
         assert!(v.error.unwrap().contains("ناموفق"));
 
@@ -636,28 +599,13 @@ mod tests {
         ghost_input.items[0].video_path = ghost_dir.join("gone.mkv").to_string_lossy().into_owned();
         record_run(&ghost_dir, &ghost_input).unwrap();
         let ghost_entries = load_entries(&ghost_dir);
-        let v = validate_retry(
-            &ghost_entries,
-            &ghost_entries[0].id,
-            Some("builtin-default"),
-            true,
-        );
+        let v = validate_retry(&ghost_entries, &ghost_entries[0].id);
         assert!(!v.ok);
         assert!(v.error.unwrap().contains("دیسک"));
         let _ = std::fs::remove_dir_all(&ghost_dir);
 
-        // پروفایل ناهم‌خوان
-        let v = validate_retry(&entries, &entry_id, Some("custom-profile"), true);
-        assert!(!v.ok);
-        assert!(v.error.unwrap().contains("پروفایل"));
-
-        // حالت ناهم‌خوان
-        let v = validate_retry(&entries, &entry_id, Some("builtin-default"), false);
-        assert!(!v.ok);
-        assert!(v.error.unwrap().contains("حالت"));
-
         // همه‌چیز درست → ok
-        let v = validate_retry(&entries, &entry_id, Some("builtin-default"), true);
+        let v = validate_retry(&entries, &entry_id);
         assert!(v.ok, "{:?}", v.error);
         assert_eq!(v.entry.as_ref().unwrap().id, entry_id);
         let _ = std::fs::remove_dir_all(&dir);

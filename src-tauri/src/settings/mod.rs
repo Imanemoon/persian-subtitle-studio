@@ -4,9 +4,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
-mod profile_tests;
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ToolPathOverrides {
@@ -239,124 +236,6 @@ impl Default for NotificationSettings {
     }
 }
 
-/// حالت اتوماسیون pipeline.
-///
-/// - `Interactive` (پیش‌فرض): رفتار فعلی — هر ابهام با مانع تصمیم از کاربر پرسیده می‌شود.
-/// - `Auto`: سیاست بک‌اند تصمیم‌های امنِ بااطمینان را خودش می‌گیرد (با ثبت دلیل)
-///   و موارد نامطمئن به `NeedsReview` می‌رود — هرگز حدس نامطمئن نمی‌زند.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum AutomationMode {
-    #[default]
-    Interactive,
-    Auto,
-}
-
-/// تنظیمات اتوماسیون — حداقلِ لازم برای حالت خودکار.
-///
-/// آستانه‌های امتیازدهی Track عمداً اینجا نیستند: امتیاز ۰..۱ کالیبره نیست
-/// (فقط برای ترتیب‌دهی) و عدد بی‌معنی برای کاربر فقط تنظیمات را پیچیده می‌کند؛
-/// ثابت‌های آن در `subtitle/scoring.rs` مستند شده‌اند.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AutomationSettings {
-    pub mode: AutomationMode,
-    /// حداکثر تلاش سینک خودکار per ویدیو در یک اجرا — سقف بُردهٔ نردبان
-    /// استراتژی‌ها در حالت Auto (در sanitized به ۱..=۴ کلامپ می‌شود).
-    pub max_sync_attempts: u32,
-}
-
-impl Default for AutomationSettings {
-    fn default() -> Self {
-        Self {
-            mode: AutomationMode::Interactive,
-            max_sync_attempts: 2,
-        }
-    }
-}
-
-/// تنظیمات نام‌گذاری خروجی‌ها.
-///
-/// قالب فقط **بخش پایهٔ نام** خروجی sidecar سینک‌شده را می‌سازد؛ پسوند
-/// قراردادی `.fa.synced.srt` همیشه حفظ می‌شود تا تشخیص فارسی/سینک‌شده در
-/// اجراهای بعدی (`inspect_persian_sidecars` + `is_synced_name`) کار کند.
-/// پلاسهولدرهای مجاز، رفتار متادیتای گم‌شده و قواعد امنیتی در
-/// `output_naming.rs` مستندند. SoftSub در-جاست و قالب نام نمی‌گیرد.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct NamingSettings {
-    /// قالب پایهٔ نام خروجی sidecar سینک‌شده — پیش‌فرض `{name}` (هم‌نام ویدیو).
-    pub synced_sidecar_base: String,
-}
-
-impl Default for NamingSettings {
-    fn default() -> Self {
-        Self {
-            synced_sidecar_base: crate::output_naming::DEFAULT_BASE_TEMPLATE.into(),
-        }
-    }
-}
-
-/// شناسهٔ قطعی پروفایل پیش‌فرض ساختی — هرگز تغییر نمی‌کند و نام نیست.
-pub const BUILTIN_DEFAULT_PROFILE_ID: &str = "builtin-default";
-
-/// پروفایل پردازش — مجموعهٔ نام‌گذاری‌شده از انتخاب‌های pipeline.
-///
-/// کدام تنظیمات داخل پروفایل‌اند و کدام سراسری:
-/// - **داخل پروفایل**: `processing` (استراتژی/workerها/محل خروجی زیرنویس)،
-///   `automation` (حالت تعاملی/خودکار + سقف تلاش) و `naming` (قالب نام خروجی) —
-///   دقیقاً همان‌هایی که pipeline در شروع هر run از snapshot می‌خواند.
-/// - **همیشه سراسری**: پوشهٔ ریشه، پوشه‌های مستثنا، مسیر ابزارها، هاردساب،
-///   اعلان‌ها، تنظیمات SubSource، رفتار بازنویسی و مسیر لاگ — هیچ تنظیم
-///   امنیتی/زیرساختی داخل پروفایل تکرار نمی‌شود.
-///
-/// `id` backend-owned و پایدار است؛ نام فقط برای نمایش است و در save یکتا می‌شود.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ProcessingProfile {
-    pub id: String,
-    pub name: String,
-    /// پروفایل پیش‌فرض ساختی — فقط backend این فلگ را ست می‌کند و حذفش رد می‌شود.
-    pub built_in: bool,
-    pub processing: ProcessingSettings,
-    pub automation: AutomationSettings,
-    pub naming: NamingSettings,
-    /// تایپوگرافی هاردساب — انتخاب پردازشِ خروجی سخت‌زیرنویس.
-    pub hardsub_typography: HardsubTypography,
-}
-
-impl ProcessingProfile {
-    /// پروفایل پیش‌فرض ساختی — از مقادیر مؤثر فعلی snapshot می‌گیرد تا
-    /// مهاجرت کاربر موجود هیچ رفتاری را عوض نکند.
-    pub fn builtin_default(
-        processing: ProcessingSettings,
-        automation: AutomationSettings,
-        naming: NamingSettings,
-        hardsub_typography: HardsubTypography,
-    ) -> Self {
-        ProcessingProfile {
-            id: BUILTIN_DEFAULT_PROFILE_ID.into(),
-            name: "پیش‌فرض".into(),
-            built_in: true,
-            processing,
-            automation,
-            naming,
-            hardsub_typography,
-        }
-    }
-}
-
-impl Default for ProcessingProfile {
-    fn default() -> Self {
-        ProcessingProfile::builtin_default(
-            ProcessingSettings::default(),
-            AutomationSettings::default(),
-            NamingSettings::default(),
-            HardsubTypography::default(),
-        )
-    }
-}
-
 /// تنظیمات SubSource API و دانلود
 ///
 /// API key عمداً در این ساختار قرار ندارد؛ فقط در Credential Manager سیستم
@@ -404,11 +283,23 @@ pub enum ExistingFileBehavior {
     NeverOverwrite,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// تنظیمات برنامه — فقط کنترل‌های واقعاً کاربر-محور.
+///
+/// فلسفهٔ محصول: برنامه خودش تصمیم‌های امن را می‌گیرد (سیاست پردازش خودکارِ
+/// یکتا در `pipeline/policy.rs`) و پیش‌نیازها/مسیرها/نام‌گذاری خروجی را
+/// داخلی مدیریت می‌کند؛ کاربر نباید جزئیات پیاده‌سازی را پیکربندی کند.
+///
+/// سازگاری قدیمی: فیلدهای حذف‌شدهٔ settings.json قدیمی (rootFolder،
+/// excludedFolders، automation، naming، profiles، activeProfileId، logsDir)
+/// توسط serde نادیده گرفته می‌شوند — مقدار مؤثر آن‌ها یا در فیلدهای باقی‌مانده
+/// بود (مثل تایپوگرافی/پردازشِ پروفایل فعال) یا عمداً به رفتار ثابت جدید
+/// مهاجرت می‌کند (نام‌گذاری = هم‌نام ویدیو؛ سیاست = پردازش خودکار).
+/// هیچ داده‌ای خراب نمی‌شود؛ کلیدهای API در Credential Manager دست‌نخورده‌اند.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    pub root_folder: Option<String>,
-    pub excluded_folders: Vec<String>,
+    /// مسیر override ابزارها — سطح داخلی؛ نصب/تعمیر پیش‌نیازها اینجا ثبت
+    /// می‌کنند و رابط کاربری مدیریت مسیر ندارد.
     pub tool_paths: ToolPathOverrides,
     pub processing: ProcessingSettings,
     /// تنظیمات هاردساب (burn-in) — پس از سینک، اختیاری توسط کاربر اجرا می‌شود.
@@ -417,22 +308,8 @@ pub struct Settings {
     pub notifications: NotificationSettings,
     pub subsource: SubSourceSettings,
     pub existing_file_behavior: ExistingFileBehavior,
-    /// اتوماسیون pipeline — حالت تعاملی/خودکار + سقف تلاش سینک خودکار.
-    pub automation: AutomationSettings,
-    /// تایپوگرافی هاردساب — مقادیر مؤثر (اعمال‌شده از پروفایل فعال یا آزاد).
+    /// تایپوگرافی هاردساب — مقادیر مؤثر خروجی سخت‌زیرنویس.
     pub hardsub_typography: HardsubTypography,
-    /// نام‌گذاری خروجی‌ها — مقادیر مؤثر (اعمال‌شده از پروفایل فعال یا آزاد).
-    pub naming: NamingSettings,
-    /// پروفایل‌های پردازش — پروفایل پیش‌فرض ساختی همیشه در فهرست هست
-    /// (مهاجرت یک‌بارهٔ load برای تنظیمات قدیمی، بدون تغییر رفتار).
-    #[serde(default)]
-    pub profiles: Vec<ProcessingProfile>,
-    /// پروفایل فعال — مقادیر مؤثر processing/automation/naming هنگام «اعمال»
-    /// از آن کپی شده‌اند؛ None = مقادیر آزاد بدون پروفایل.
-    #[serde(default)]
-    pub active_profile_id: Option<String>,
-    /// اگر خالی باشد از پوشه لاگ پیش‌فرض سیستم استفاده می‌شود.
-    pub logs_dir: Option<String>,
     /// معاونت راه‌اندازی (نصب خودکار پیش‌نیازها) یک‌بار دیده شده/پشت زده شده است —
     /// پس از true شدن، صفحهٔ setup دوباره اجباری نمی‌شود.
     #[serde(default)]
@@ -444,44 +321,12 @@ pub struct Settings {
     pub update_check: crate::update::UpdateCheckSettings,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            root_folder: None,
-            excluded_folders: vec!["Ted Lasso".to_string(), "Better Call Saul".to_string()],
-            tool_paths: ToolPathOverrides::default(),
-            processing: ProcessingSettings::default(),
-            hardsub: HardsubSettings::default(),
-            notifications: NotificationSettings::default(),
-            subsource: SubSourceSettings::default(),
-            existing_file_behavior: ExistingFileBehavior::default(),
-            automation: AutomationSettings::default(),
-            hardsub_typography: HardsubTypography::default(),
-            naming: NamingSettings::default(),
-            profiles: vec![ProcessingProfile::default()],
-            active_profile_id: Some(BUILTIN_DEFAULT_PROFILE_ID.into()),
-            logs_dir: None,
-            setup_completed: false,
-            update_check: crate::update::UpdateCheckSettings::default(),
-        }
-    }
-}
-
 impl Settings {
     /// اعتبارسنجی و پاک‌سازی مقادیر ورودی کاربر.
     pub fn sanitized(mut self) -> Self {
         self.processing.sync_workers = self.processing.sync_workers.clamp(1, 16);
         self.processing.segment_count = self.processing.segment_count.clamp(1, 12);
         self.hardsub.workers = self.hardsub.workers.clamp(1, 4);
-        self.automation.max_sync_attempts = self.automation.max_sync_attempts.clamp(1, 4);
-
-        let mut seen = std::collections::HashSet::new();
-        self.excluded_folders = self
-            .excluded_folders
-            .iter()
-            .map(|f| f.trim().to_string())
-            .filter(|t| !t.is_empty() && seen.insert(t.to_lowercase()))
-            .collect();
 
         let clean = |p: &Option<String>| -> Option<String> {
             p.as_deref()
@@ -489,171 +334,19 @@ impl Settings {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string)
         };
-        self.root_folder = clean(&self.root_folder);
-        self.logs_dir = clean(&self.logs_dir);
         self.tool_paths.ffmpeg = clean(&self.tool_paths.ffmpeg);
         self.tool_paths.ffprobe = clean(&self.tool_paths.ffprobe);
         self.tool_paths.subsource = clean(&self.tool_paths.subsource);
         self.tool_paths.seven_zip = clean(&self.tool_paths.seven_zip);
         self.tool_paths.ffsubsync = clean(&self.tool_paths.ffsubsync);
-        self.naming.synced_sidecar_base =
-            crate::output_naming::sanitize_template_lenient(&self.naming.synced_sidecar_base);
         self.hardsub_typography.sanitized_in_place();
-        self.sanitize_profiles();
         self
     }
 
-    /// اعتبارسنجی سخت همهٔ تایپوگرافی‌ها (مؤثر + پروفایل‌ها) — در مرز save.
+    /// اعتبارسنجی سخت تایپوگرافی مؤثر — در مرز save.
     pub fn validate_hardsub_typographies(&self) -> Result<(), String> {
-        validate_hardsub_typography(&self.hardsub_typography)?;
-        for profile in &self.profiles {
-            validate_hardsub_typography(&profile.hardsub_typography)
-                .map_err(|e| format!("پروفایل «{}»: {e}", profile.name))?;
-        }
-        Ok(())
+        validate_hardsub_typography(&self.hardsub_typography)
     }
-
-    /// پروفایل‌ها: clamp مقادیر تو در تو، پاک‌سازی نام، بازگردانی پروفایل
-    /// پیش‌فرض ساختی، و بی‌اعتبرکردن انتخاب فعالِ بدون پروفایل — قطعی و idempotent.
-    fn sanitize_profiles(&mut self) {
-        for profile in &mut self.profiles {
-            profile.name = profile.name.trim().to_string();
-            profile.processing.sync_workers = profile.processing.sync_workers.clamp(1, 16);
-            profile.processing.segment_count = profile.processing.segment_count.clamp(1, 12);
-            profile.automation.max_sync_attempts = profile.automation.max_sync_attempts.clamp(1, 4);
-            profile.naming.synced_sidecar_base = crate::output_naming::sanitize_template_lenient(
-                &profile.naming.synced_sidecar_base,
-            );
-            profile.hardsub_typography.sanitized_in_place();
-        }
-        // پروفایل پیش‌فرض ساختی هرگز نباید از فهرست غایب باشد — در save حذفش
-        // رد می‌شود؛ اینجا گارانتی آخرِ بارگذاری/پیش‌فرض است
-        if self.profiles.is_empty() {
-            // مهاجرت کاربر قدیمی: snapshot از مقادیر مؤثر فعلی — هیچ رفتاری
-            // عوض نمی‌شود؛ فعال‌شدن فقط نمایشی است
-            let builtin = ProcessingProfile::builtin_default(
-                self.processing.clone(),
-                self.automation.clone(),
-                self.naming.clone(),
-                self.hardsub_typography.clone(),
-            );
-            self.profiles.push(builtin);
-            self.active_profile_id = Some(BUILTIN_DEFAULT_PROFILE_ID.into());
-        } else if !self
-            .profiles
-            .iter()
-            .any(|p| p.id == BUILTIN_DEFAULT_PROFILE_ID)
-        {
-            // مسیر خرابی/دست‌کاری — بازگردانی با پیش‌فرض‌ها؛ انتخاب فعال فعلی
-            // دست‌نخورده می‌ماند (ممکن است به پروفایل دیگری اشاره کند)
-            let builtin = ProcessingProfile::builtin_default(
-                ProcessingSettings::default(),
-                AutomationSettings::default(),
-                NamingSettings::default(),
-                HardsubTypography::default(),
-            );
-            self.profiles.push(builtin);
-        }
-        // انتخاب فعال بدون پروفایل معتبر = مقادیر آزاد (رفتار فعلی حفظ می‌شود)
-        if let Some(id) = &self.active_profile_id {
-            if !self.profiles.iter().any(|p| &p.id == id) {
-                self.active_profile_id = None;
-            }
-        }
-    }
-
-    /// اعمال پروفایل روی مقادیر مؤثر — `None` یعنی فقط جداسازی انتخاب (مقادیر
-    /// فعلی دست‌نخورده می‌مانند). شناسهٔ نامعتبر → Err صریح، نه سکوت.
-    pub fn apply_profile_core(&mut self, profile_id: Option<&str>) -> Result<(), String> {
-        match profile_id {
-            None => {
-                self.active_profile_id = None;
-                Ok(())
-            }
-            Some(id) => {
-                let profile = self
-                    .profiles
-                    .iter()
-                    .find(|p| p.id == id)
-                    .cloned()
-                    .ok_or_else(|| {
-                        format!("پروفایل با شناسه «{id}» یافت نشد — فهرست را دوباره بگیرید.")
-                    })?;
-                self.processing = profile.processing;
-                self.automation = profile.automation;
-                self.naming = profile.naming;
-                self.hardsub_typography = profile.hardsub_typography;
-                self.active_profile_id = Some(profile.id);
-                Ok(())
-            }
-        }
-    }
-}
-
-/// شناسهٔ قطعی برای پروفایل جدید — توکن یکتا؛ نام هرگز شناسه نیست.
-pub fn new_profile_id() -> String {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("profile-{:x}-{:x}", nanos, counter)
-}
-
-/// نرمال‌سازی/اعتبارسنجی فهرست پروفایل‌های ورودی از فرانت:
-/// نام trim + یکتا (بدون حساسیت به بزرگی/کوچکی)، شناسه تکراری ممنوع،
-/// شناسهٔ خالی = پروفایل جدید (backend توکن می‌سازد)، فلگ built_in فقط برای
-/// پروفایل پیش‌فرض ساختی معنا دارد (ورودی فرانت نادیده گرفته می‌شود)،
-/// قالب‌های نام باید valid باشند (خطا به کاربر برمی‌گردد، نه sanitize بی‌صدا).
-pub fn normalize_profiles(
-    profiles: Vec<ProcessingProfile>,
-) -> Result<Vec<ProcessingProfile>, String> {
-    let mut normalized: Vec<ProcessingProfile> = Vec::with_capacity(profiles.len());
-    let mut ids = std::collections::HashSet::new();
-    let mut names = std::collections::HashSet::new();
-    for mut profile in profiles {
-        profile.name = profile.name.trim().to_string();
-        if profile.name.is_empty() {
-            return Err("نام پروفایل نمی‌تواند خالی باشد.".into());
-        }
-        if profile.name.chars().count() > 60 {
-            return Err("نام پروفایل بیش از حد طولانی است (حداکثر ۶۰ کاراکتر).".into());
-        }
-        // قالب نام — خطای واقعی به کاربر، نه sanitize بی‌صدا
-        crate::output_naming::validate_template(&profile.naming.synced_sidecar_base)?;
-        // تایپوگرافی هاردساب — فونت/رنگ/محدوده‌ها
-        validate_hardsub_typography(&profile.hardsub_typography)?;
-        // فلگ ساختی فقط با شناسهٔ رسمی معنا دارد — ورودی فرانت هرگز نمی‌تواند
-        // خودش پروفایل «ساختی» بسازد یا پیش‌فرض را غیرساختی کند
-        profile.built_in = profile.id == BUILTIN_DEFAULT_PROFILE_ID;
-        if profile.id.is_empty() {
-            profile.id = new_profile_id();
-        } else if !ids.insert(profile.id.clone()) {
-            return Err(format!(
-                "شناسهٔ پروفایل تکراری است ({}) — هر پروفایل شناسهٔ یکتا لازم دارد.",
-                profile.id
-            ));
-        }
-        let name_key = profile.name.to_lowercase();
-        if !names.insert(name_key) {
-            return Err(format!(
-                "نام پروفایل «{}» تکراری است — نام هر پروفایل یکتا باید باشد.",
-                profile.name
-            ));
-        }
-        normalized.push(profile);
-    }
-    // پروفایل پیش‌فرض ساختی قابل حذف نیست — گارانتی پیکربندی قابل استفاده
-    if !normalized
-        .iter()
-        .any(|p| p.id == BUILTIN_DEFAULT_PROFILE_ID)
-    {
-        return Err(
-            "پروفایل پیش‌فرض «پیش‌فرض» قابل حذف نیست — برنامه همیشه باید یک پیکربندی قابل استفاده داشته باشد.".into(),
-        );
-    }
-    Ok(normalized)
 }
 
 pub fn config_file_path(config_dir: &Path) -> PathBuf {
@@ -913,8 +606,6 @@ mod tests {
     fn roundtrip_save_and_load() {
         let dir = unique_temp_dir("rt");
         let s = Settings {
-            root_folder: Some("D:\\Series".to_string()),
-            excluded_folders: vec!["Ted Lasso".into(), "  X  ".into(), "ted lasso".into()],
             processing: ProcessingSettings {
                 sync_workers: 4,
                 ..Default::default()
@@ -924,12 +615,6 @@ mod tests {
 
         save(&dir, &s).expect("save");
         let loaded = load(&dir);
-        assert_eq!(loaded.root_folder.as_deref(), Some("D:\\Series"));
-        // موارد تکراری و خالی حذف شده‌اند
-        assert_eq!(
-            loaded.excluded_folders,
-            vec!["Ted Lasso".to_string(), "X".to_string()]
-        );
         assert_eq!(loaded.processing.sync_workers, 4);
         // فایل موقت باقی نمانده باشد
         assert!(!dir.join("settings.json.tmp").exists());
@@ -937,15 +622,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// فیلدهای حذف‌شده از schema در فایل قدیمی نادیده گرفته می‌شوند و مقدار
+    /// مؤثر باقی‌مانده (پردازش/تایپوگرافی) دست‌نخورده حفظ می‌شود — مهاجرت
+    /// بی‌صدا و بدون خرابکاری؛ در save مجدد فیلدهای کهنه حذف می‌شوند.
     #[test]
-    fn load_missing_returns_default() {
-        let dir = unique_temp_dir("missing");
-        let s = load(&dir);
-        assert_eq!(s, Settings::default());
+    fn legacy_settings_with_removed_fields_load_and_resave_cleanly() {
+        let dir = unique_temp_dir("removed-fields-migration");
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = serde_json::json!({
+            "rootFolder": "D:\\Series",
+            "excludedFolders": ["Ted Lasso", "Better Call Saul"],
+            "logsDir": "C:\\Logs",
+            "automation": { "mode": "interactive", "maxSyncAttempts": 2 },
+            "naming": { "syncedSidecarBase": "{show} - S{season}E{episode}" },
+            "activeProfileId": "builtin-default",
+            "profiles": [
+                {
+                    "id": "builtin-default",
+                    "name": "پیش‌فرض",
+                    "builtIn": true,
+                    "processing": { "syncWorkers": 4, "subtitleOutputMode": "sidecar" },
+                    "automation": { "mode": "interactive", "maxSyncAttempts": 2 },
+                    "naming": { "syncedSidecarBase": "{name}" },
+                    "hardsubTypography": { "enabled": false }
+                }
+            ],
+            // مقادیر مؤثرِ پروفایل فعال — این‌ها باید حفظ شوند
+            "processing": { "syncWorkers": 4, "subtitleOutputMode": "sidecar" },
+            "hardsubTypography": {
+                "enabled": true,
+                "fontName": "Vazirmatn",
+                "fontSize": 32,
+                "primaryColor": "&H00FFFFFF",
+                "outlineColor": "&H00000000",
+                "outline": 2,
+                "shadow": 0,
+                "marginV": 30
+            }
+        });
+        std::fs::write(
+            config_file_path(&dir),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load(&dir);
+        // مقادیر مؤثر حفظ شده‌اند
+        assert_eq!(loaded.processing.sync_workers, 4);
         assert_eq!(
-            s.excluded_folders,
-            vec!["Ted Lasso".to_string(), "Better Call Saul".to_string()]
+            loaded.processing.subtitle_output_mode,
+            SubtitleOutputMode::Sidecar
         );
+        assert!(loaded.hardsub_typography.enabled);
+        assert_eq!(loaded.hardsub_typography.font_size, 32);
+        assert_eq!(loaded.hardsub_typography.font_name, "Vazirmatn");
+
+        // ذخیرهٔ مجدد فیلدهای منسوخ‌شده را حذف می‌کند و مقادیر باقی را می‌نویسد
+        save(&dir, &loaded).expect("save");
+        let text = std::fs::read_to_string(config_file_path(&dir)).unwrap();
+        for removed in [
+            "rootFolder",
+            "excludedFolders",
+            "logsDir",
+            "automation",
+            "naming",
+            "profiles",
+            "activeProfileId",
+        ] {
+            assert!(
+                !text.contains(removed),
+                "فیلد کهنه «{removed}» باید حذف شود"
+            );
+        }
+        let reloaded = load(&dir);
+        assert_eq!(reloaded, loaded);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1091,13 +841,11 @@ mod tests {
                 segment_count: 0,
                 ..Default::default()
             },
-            excluded_folders: vec!["  ".into()],
             ..Default::default()
         };
         let s = s.sanitized();
         assert_eq!(s.processing.sync_workers, 16);
         assert_eq!(s.processing.segment_count, 1);
-        assert!(s.excluded_folders.is_empty());
     }
 
     #[test]
@@ -1107,7 +855,6 @@ mod tests {
         // فایل قدیمی ممکن است حاوی فیلدهای ناشناخته مانند connectionMode باشد —
         // این فیلدها هنگام بارگذاری نادیده گرفته می‌شوند (serde default).
         let legacy = serde_json::json!({
-            "rootFolder": "D:\\Series",
             "subsource": {
                 "apiKey": "legacy-secret-key",
                 "connectionMode": "manual",
@@ -1133,7 +880,6 @@ mod tests {
             *stored.lock().unwrap(),
             Some("legacy-secret-key".to_string())
         );
-        assert_eq!(loaded.root_folder.as_deref(), Some("D:\\Series"));
         assert!(!loaded.subsource.clean_ads);
 
         let text = std::fs::read_to_string(config_file_path(&dir)).unwrap();
@@ -1142,7 +888,6 @@ mod tests {
         assert!(!text.contains("api_key"));
 
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(json["rootFolder"].as_str(), Some("D:\\Series"));
         assert_eq!(json["futureField"]["keep"].as_bool(), Some(true));
         assert!(!dir.join("settings.json.tmp").exists());
 
@@ -1166,8 +911,10 @@ mod tests {
 
         let loaded = load_with_store(&dir, |_| Err("credential manager unavailable".into()));
 
-        assert_eq!(loaded.root_folder.as_deref(), Some("D:\\Keep"));
-        assert_eq!(loaded.excluded_folders, vec!["Keep Me".to_string()]);
+        assert!(
+            loaded.subsource.clean_ads,
+            "بدون cleanAds صریح، پیش‌فرض true"
+        );
 
         let after = std::fs::read_to_string(config_file_path(&dir)).unwrap();
         assert_eq!(after, original_text);
@@ -1205,7 +952,6 @@ mod tests {
         let dir = unique_temp_dir("legacy-compat");
         std::fs::create_dir_all(&dir).unwrap();
         let legacy = serde_json::json!({
-            "rootFolder": "D:\\LegacyData",
             "subsource": {
                 "connectionMode": "manual",
                 "proxy": "http://127.0.0.1:8080",
@@ -1222,7 +968,6 @@ mod tests {
 
         // 1. بارگذاری بدون خطا انجام می‌شود و فیلدهای معتبر خوانده می‌شوند
         let loaded = load(&dir);
-        assert_eq!(loaded.root_folder.as_deref(), Some("D:\\LegacyData"));
         assert!(loaded.subsource.clean_ads);
         assert!(!loaded.subsource.skip_existing);
 
@@ -1242,10 +987,7 @@ mod tests {
     #[test]
     fn saved_settings_never_contain_api_key() {
         let dir = unique_temp_dir("no-api-key");
-        let s = Settings {
-            root_folder: Some("D:\\Series".to_string()),
-            ..Default::default()
-        };
+        let s = Settings::default();
 
         save(&dir, &s).expect("save");
         let text = std::fs::read_to_string(config_file_path(&dir)).unwrap();
@@ -1274,7 +1016,10 @@ mod tests {
 
         // ذخیره با mock store که ناموفق است
         let new_settings = Settings {
-            root_folder: Some("D:\\NewFolder".to_string()),
+            hardsub: HardsubSettings {
+                workers: 3,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let result = save_with_store(&dir, &new_settings, |_| {
@@ -1290,10 +1035,6 @@ mod tests {
         assert!(
             after.contains("old-secret-key"),
             "apiKey باید در فایل بماند"
-        );
-        assert!(
-            after.contains("D:\\\\Existing"),
-            "rootFolder قدیمی باید حفظ شود"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1323,7 +1064,10 @@ mod tests {
 
         // ذخیره با mock store که موفق است
         let new_settings = Settings {
-            root_folder: Some("D:\\NewFolder".to_string()),
+            hardsub: HardsubSettings {
+                workers: 3,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let result = save_with_store(&dir, &new_settings, move |key| {
@@ -1350,9 +1094,9 @@ mod tests {
         // تنظیمات جدید باید ذخیره شده باشند
         let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
-            saved["rootFolder"].as_str(),
-            Some("D:\\NewFolder"),
-            "rootFolder جدید باید ذخیره شده باشد"
+            saved["hardsub"]["workers"].as_u64(),
+            Some(3),
+            "مقدار جدید باید ذخیره شده باشد"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1514,7 +1258,11 @@ mod tests {
             panic!("در صورت تضاد کلیدها، مهاجرت نباید اجرا شود");
         });
 
-        assert_eq!(loaded.root_folder.as_deref(), Some("D:\\OriginalFolder"));
+        assert_eq!(
+            loaded,
+            Settings::default(),
+            "هیچ مقداری از فایلِ تضاد خوانده نشده که در تنظیمات بارگذاری‌شده بنشیند"
+        );
 
         // فایل روی دیسک کاملاً دست‌نخورده باقی مانده است
         let text_after = std::fs::read_to_string(config_file_path(&dir)).unwrap();
@@ -1540,10 +1288,7 @@ mod tests {
         let original_text = serde_json::to_string_pretty(&original).unwrap();
         std::fs::write(config_file_path(&dir), &original_text).unwrap();
 
-        let new_settings = Settings {
-            root_folder: Some("D:\\OverwrittenAttempt".to_string()),
-            ..Default::default()
-        };
+        let new_settings = Settings::default();
 
         // تلاش برای ذخیره با mock store که نباید صدا زده شود
         let save_result = save_with_store(&dir, &new_settings, |_| {

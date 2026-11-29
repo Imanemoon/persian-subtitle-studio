@@ -169,7 +169,6 @@ impl Harness {
         fs::create_dir_all(dir.join("lib")).unwrap();
 
         let mut settings = Settings::default();
-        settings.excluded_folders.clear();
 
         // ffprobe جعلی per-video + ffmpeg جعلی
         let probe = tools.join("fake-ffprobe.cmd");
@@ -819,10 +818,10 @@ fn softsub_with_existing_sidecar_preserves_user_file_and_replaces_embedded_track
     );
 }
 
-/// چند Track داخلی فارسی + sidecar موجود: انتخاب Track جایگزین‌شدنی تصمیم صریح
-/// کاربر است؛ Track انتخابی حذف و نسخهٔ سینک‌شده جایگزین می‌شود و sidecar حفظ می‌شود.
+/// چند Track داخلی فارسی هم‌امتیاز + sidecar موجود: سیاست خودکار حدس نمی‌زند —
+/// آیتم صادقانه «نیازمند بررسی» می‌شود؛ ویدیو و sidecar دست‌نخورده می‌مانند.
 #[test]
-fn softsub_with_ambiguous_embedded_tracks_asks_which_track_to_replace() {
+fn softsub_with_ambiguous_embedded_tracks_becomes_needs_review() {
     let h = Harness::new("softsub-ambiguous");
     h.set_ffs("success");
     h.set_ffmpeg_mode("success");
@@ -831,100 +830,67 @@ fn softsub_with_ambiguous_embedded_tracks_asks_which_track_to_replace() {
     let sub = h.sidecar(&video, ".fa.srt", SRT_FA_A);
     let before = h.video_bytes(&video);
 
-    let st = Arc::clone(&h.state);
-    let resolver: Resolver = Arc::new(move |decision: &PendingDecision| {
-        assert_eq!(decision.kind, crate::pipeline::DecisionKind::EmbeddedTrack);
-        assert_eq!(
-            decision.options.len(),
-            2,
-            "دو Track فارسی باید دو گزینه بدهند"
-        );
-        // کاربر Track دوم (index 3) را برای جایگزینی انتخاب می‌کند
-        let chosen = decision
-            .options
-            .iter()
-            .find(|o| {
-                matches!(
-                    &o.payload,
-                    crate::pipeline::DecisionOptionPayload::EmbeddedTrack {
-                        stream_index: 3,
-                        ..
-                    }
-                )
-            })
-            .expect("گزینهٔ Track دوم باید موجود باشد");
-        resolve_decision_core(&st, &decision.decision_id, &chosen.option_id).expect("resolve");
-    });
-
     let run = run_pipeline(
         Arc::clone(&h.state),
         vec![video.to_string_lossy().into_owned()],
-        Some(resolver),
+        None,
         KeyChoice::Missing,
         None,
     );
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
-    assert_eq!(run.decisions.len(), 1);
+    assert!(run.decisions.is_empty(), "سیاست خودکار مانع تصمیم نمی‌سازد");
     assert!(matches!(
         run.outcome(&video),
-        ItemOutcome::SoftSubbed { .. }
+        ItemOutcome::NeedsReview { .. }
     ));
     assert_eq!(
         fs::read(&sub).unwrap(),
         SRT_FA_A.as_bytes(),
         "sidecar کاربر حفظ شود"
     );
-    assert_ne!(
+    assert_eq!(
         h.video_bytes(&video),
         before,
-        "ویدیو باید با نسخهٔ remux جایگزین شود"
+        "ویدیو بدون انتخاب قطعی دست‌نخورده می‌ماند"
     );
-    // فقط Track انتخاب‌شدهٔ کاربر (index 3) حذف می‌شود
-    let args = h.mux_args().expect("mux جعلی باید فراخوانی شود");
     assert!(
-        args.contains("-0:3"),
-        "فقط Track انتخابی باید حذف شود: {args}"
+        h.mux_args().is_none(),
+        "بدون انتخاب قطعی mux نباید اجرا شود"
     );
-    assert_eq!(run.summary.counts.softsubbed, 1);
+    assert_eq!(run.summary.counts.needs_review, 1);
 }
 
-/// SoftSub برای Track بدون تگ فارسی که با review محتوا تأیید شده — نسخهٔ سینک‌شده
-/// جایگزین همان Track می‌شود (regression: probe تازه فارسی‌بودنِ تأییدشده با
-/// محتوا را نمی‌داند و نباید mux را رد کند).
+/// SoftSub برای Track بدون تگ با محتوای فارسی قطعی — سیاست خودکار همان Track را
+/// با امتیازدهی محتوا انتخاب و جایگزین می‌کند (تنها کاندیدای با شواهد فارسی).
 #[test]
-fn softsub_review_confirmed_untagged_track_is_replaced_not_rejected() {
+fn softsub_untagged_track_with_persian_content_is_auto_picked() {
     let h = Harness::new("softsub-untagged");
     h.set_ffs("success");
-    h.set_ffmpeg_mode("success");
+    // محتوای استخراج باید cue کافی برای گیت کیفیت امتیازدهی داشته باشد
+    h.set_ffmpeg_mode("dialogue");
     let video = h.video("Show.S01E07.mkv");
     h.probe_json(&video, JSON_UNTAGGED);
-
-    let st = Arc::clone(&h.state);
-    let resolver: Resolver = Arc::new(move |decision: &PendingDecision| {
-        assert_eq!(decision.kind, crate::pipeline::DecisionKind::ReviewTrack);
-        resolve_decision_core(&st, &decision.decision_id, &decision.options[0].option_id)
-            .expect("resolve باید موفق باشد");
-    });
 
     let run = run_pipeline(
         Arc::clone(&h.state),
         vec![video.to_string_lossy().into_owned()],
-        Some(resolver),
+        None,
         KeyChoice::Missing,
         None,
     );
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(run.decisions.is_empty(), "انتخاب قطعی بدون مانع تصمیم");
     assert!(matches!(
         run.outcome(&video),
         ItemOutcome::SoftSubbed { .. }
     ));
-    // Track بدون تگ (index 2) که با review تأیید شد جایگزین می‌شود
+    // Track بدون تگ (index 2) به‌صورت خودکار جایگزین می‌شود
     let args = h.mux_args().expect("mux جعلی باید فراخوانی شود");
     assert!(
         args.contains("-0:2"),
-        "Track تأییدشده با review باید جایگزین شود: {args}"
+        "Track با محتوای فارسی تأییدشده باید جایگزین شود: {args}"
     );
     // فایل استخراجِ موقتِ همین اجرا پس از mux موفق پاک می‌شود
     assert!(!extracted_path(&video).exists());
@@ -979,41 +945,37 @@ fn embedded_valid_persian_track_is_extracted_synced_and_placed() {
     assert!(run.decisions.is_empty(), "سناریوی تک‌تراک نباید تصمیم بگیرد");
 }
 
-/// سناریو ۲: Track مشکوک/بدون نشانه → تصمیم review صریح → تأیید → سینک.
+/// سناریو ۲: Track بدون نشانه با محتوای فارسی → امتیازدهی محتوا، انتخاب خودکار.
 #[test]
-fn untagged_track_requires_explicit_review_decision() {
+fn untagged_track_with_persian_content_is_auto_selected() {
     let h = Harness::sidecar_mode("untagged-review");
     h.set_ffs("success");
-    h.set_ffmpeg_mode("success");
+    // محتوای استخراج باید cue کافی برای گیت کیفیت امتیازدهی داشته باشد
+    h.set_ffmpeg_mode("dialogue");
     let video = h.video("Show.S01E02.mkv");
     h.probe_json(&video, JSON_UNTAGGED);
     let before = h.video_bytes(&video);
 
-    let st = Arc::clone(&h.state);
-    let resolver: Resolver = Arc::new(move |decision: &PendingDecision| {
-        assert_eq!(decision.kind, crate::pipeline::DecisionKind::ReviewTrack);
-        assert_eq!(decision.options.len(), 1);
-        resolve_decision_core(&st, &decision.decision_id, &decision.options[0].option_id)
-            .expect("resolve باید موفق باشد");
-    });
-
     let run = run_pipeline(
         Arc::clone(&h.state),
         vec![video.to_string_lossy().into_owned()],
-        Some(resolver),
+        None,
         KeyChoice::Missing,
         None,
     );
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
-    assert_eq!(run.decisions.len(), 1, "دقیقاً یک تصمیم review");
+    assert!(run.decisions.is_empty(), "انتخاب قطعی بدون مانع تصمیم");
     assert!(matches!(run.outcome(&video), ItemOutcome::Synced { .. }));
-    // فایل ارتقایافته به .fa.srt — مبنای سینک
+    // فایل ارتقایافته به .fa.srt — مبنای سینک با محتوای استخراج‌شده
     assert_eq!(
         fs::read(extracted_path(&video)).unwrap(),
-        SRT_FA_A.as_bytes()
+        SRT_DIALOGUE.as_bytes()
     );
-    assert_eq!(fs::read(placed_path(&video)).unwrap(), SRT_FA_A.as_bytes());
+    assert_eq!(
+        fs::read(placed_path(&video)).unwrap(),
+        SRT_DIALOGUE.as_bytes()
+    );
     assert_eq!(h.video_bytes(&video), before);
 }
 
@@ -1054,50 +1016,36 @@ fn single_valid_sidecar_syncs_without_any_decision() {
 
 /// سناریو ۴: دو sidecar معتبر → تصمیم صریح؛ انتخاب کاربر سینک می‌شود.
 #[test]
-fn multiple_sidecars_require_explicit_user_choice() {
+fn multiple_equal_sidecars_become_needs_review() {
     let h = Harness::sidecar_mode("multi-sidecar");
     h.set_ffs("success");
     h.set_ffmpeg_mode("success");
     let video = h.video("Show.S01E04.mkv");
     h.probe_json(&video, JSON_NONE);
-    h.sidecar(&video, ".fa.srt", SRT_FA_A);
+    let first = h.sidecar(&video, ".fa.srt", SRT_FA_A);
     let second = h.sidecar(&video, ".fa.1.srt", SRT_FA_B);
     let before = h.video_bytes(&video);
-
-    let second_path = second.to_string_lossy().into_owned();
-    let st = Arc::clone(&h.state);
-    let resolver: Resolver = Arc::new(move |decision: &PendingDecision| {
-        assert_eq!(decision.kind, crate::pipeline::DecisionKind::SyncSidecar);
-        assert_eq!(decision.options.len(), 2, "دو کاندیدا باید دو گزینه بدهند");
-        // کاربر نسخهٔ دوم را انتخاب می‌کند — نه پیش‌فرض
-        let chosen = decision
-            .options
-            .iter()
-            .find(|o| {
-                matches!(
-                    &o.payload,
-                    crate::pipeline::DecisionOptionPayload::SidecarPath { path }
-                        if path.to_string_lossy() == second_path
-                )
-            })
-            .expect("گزینهٔ دوم باید جزو گزینه‌ها باشد");
-        resolve_decision_core(&st, &decision.decision_id, &chosen.option_id).expect("resolve");
-    });
 
     let run = run_pipeline(
         Arc::clone(&h.state),
         vec![video.to_string_lossy().into_owned()],
-        Some(resolver),
+        None,
         KeyChoice::Missing,
         None,
     );
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
-    assert_eq!(run.decisions.len(), 1);
-    assert!(matches!(run.outcome(&video), ItemOutcome::Synced { .. }));
-    // محتوای جانمایی‌شده = انتخاب کاربر (نه پیش‌فرض)
-    assert_eq!(fs::read(placed_path(&video)).unwrap(), SRT_FA_B.as_bytes());
+    assert!(run.decisions.is_empty(), "سیاست خودکار مانع تصمیم نمی‌سازد");
+    assert!(matches!(
+        run.outcome(&video),
+        ItemOutcome::NeedsReview { .. }
+    ));
+    // دو کاندیدای هم‌امتیاز → هیچ‌کدام استفاده و هیچ‌کدام بازنویسی نمی‌شوند
+    assert_eq!(fs::read(&first).unwrap(), SRT_FA_A.as_bytes());
+    assert_eq!(fs::read(&second).unwrap(), SRT_FA_B.as_bytes());
+    assert!(!placed_path(&video).exists());
     assert_eq!(h.video_bytes(&video), before);
+    assert_eq!(run.summary.counts.needs_review, 1);
 }
 
 /// سناریو ۵: sidecar خراب → تعارض تایپ‌شده؛ هرگز استفاده و هرگز بازنویسی نمی‌شود.
@@ -1314,7 +1262,7 @@ fn download_failure_is_typed_not_masked() {
 
 /// سناریو ۱۰: آرشیو با ابهام → تصمیم صریح کاربر → عضو انتخابی سینک می‌شود.
 #[test]
-fn ambiguous_archive_requires_explicit_user_choice() {
+fn ambiguous_archive_tier_tie_becomes_needs_review() {
     let h = Harness::sidecar_mode("archive-ambiguous");
     h.set_ffs("success");
     h.set_subsource_tool("write-manifest-archives-ambiguous");
@@ -1323,39 +1271,24 @@ fn ambiguous_archive_requires_explicit_user_choice() {
     h.probe_json(&video, JSON_NONE);
     let before = h.video_bytes(&video);
 
-    let st = Arc::clone(&h.state);
-    let resolver: Resolver = Arc::new(move |decision: &PendingDecision| {
-        assert_eq!(
-            decision.kind,
-            crate::pipeline::DecisionKind::ArchiveCandidate
-        );
-        assert_eq!(
-            decision.options.len(),
-            2,
-            "دو عضو منطبق باید دو گزینه بدهند"
-        );
-        // گزینهٔ دوم (fa.2.srt) انتخاب می‌شود
-        resolve_decision_core(&st, &decision.decision_id, &decision.options[1].option_id)
-            .expect("resolve");
-    });
-
     let run = run_pipeline(
         Arc::clone(&h.state),
         vec![video.to_string_lossy().into_owned()],
-        Some(resolver),
+        None,
         KeyChoice::Present("k-test"),
         Some(h.dir.clone()),
     );
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
-    assert_eq!(run.decisions.len(), 1);
-    assert!(matches!(run.outcome(&video), ItemOutcome::Synced { .. }));
-    // عضو انتخابی (fa.2.srt) — همان محتوای اعضای آرشیو
-    assert_eq!(
-        fs::read(placed_path(&video)).unwrap(),
-        ARCHIVE_MEMBER_FA.as_bytes()
-    );
+    assert!(run.decisions.is_empty(), "سیاست خودکار مانع تصمیم نمی‌سازد");
+    // دو عضو هم‌سطح کیفیت → انتخاب خودکار معنا ندارد؛ هیچ عضوی استفاده نمی‌شود
+    match run.outcome(&video) {
+        ItemOutcome::NeedsReview { .. } => {}
+        other => panic!("انتظار NeedsReview، دریافت: {other:?}"),
+    }
+    assert!(!placed_path(&video).exists());
     assert_eq!(h.video_bytes(&video), before);
+    assert_eq!(run.summary.counts.needs_review, 1);
 }
 
 /// سناریو ۱۱: آرشیو خراب/غیرقابل‌فهم → نتیجهٔ صادقانهٔ پایانی (طبق قرارداد
@@ -1496,24 +1429,27 @@ fn output_collision_preserves_both_files_and_recovers_workspace() {
 /// ویدیوی دیگر به کار خود ادامه می‌دهد.
 #[test]
 fn missing_source_midrun_fails_only_that_video() {
-    let h = Harness::sidecar_mode("missing-midrun");
-    h.set_ffs("success");
+    let h = Harness::new("missing-midrun");
+    // سینک کند → پنجرهٔ قطعی برای حذف Beta در میانهٔ اجرا (پیش از mux)
+    h.set_ffs("slow");
     h.set_ffmpeg_mode("success");
-    // Alpha: دو تراک فارسی → تصمیم (قلاب هم‌زمان‌بندی‌شده برای حذف Beta)
     let alpha = h.video("Alpha.S01E01.mkv");
-    h.probe_json(&alpha, JSON_TWO_FA);
-    // Beta: sidecar معتبر → سینک
+    h.probe_json(&alpha, JSON_ONE_FA);
     let beta = h.video("Beta.S01E01.mkv");
-    h.probe_json(&beta, JSON_NONE);
-    h.sidecar(&beta, ".fa.srt", SRT_FA_A);
+    h.probe_json(&beta, JSON_ONE_FA);
 
     let beta_path = beta.to_string_lossy().into_owned();
     let st = Arc::clone(&h.state);
-    let resolver: Resolver = Arc::new(move |decision: &PendingDecision| {
-        // در لحظهٔ انتظار تصمیم، ویدیوی Beta حذف می‌شود (شبیه‌سازی حذف در میانهٔ اجرا)
+    let watcher = std::thread::spawn(move || {
+        // وقتی هر دو آیتم وارد سینک شدند، ویدیوی Beta حذف می‌شود —
+        // mux پس از سینک برای Beta شکست می‌خورد، Alpha سالم می‌ماند
+        assert!(
+            wait_for_snapshot(&st, Duration::from_secs(60), |snap| {
+                snap.stage == PipelineStage::Syncing && snap.active >= 2
+            }),
+            "هر دو ویدیو باید وارد سینک شوند"
+        );
         let _ = fs::remove_file(&beta_path);
-        resolve_decision_core(&st, &decision.decision_id, &decision.options[0].option_id)
-            .expect("resolve");
     });
 
     let run = run_pipeline(
@@ -1522,25 +1458,32 @@ fn missing_source_midrun_fails_only_that_video() {
             alpha.to_string_lossy().into_owned(),
             beta.to_string_lossy().into_owned(),
         ],
-        Some(resolver),
+        None,
         KeyChoice::Missing,
         None,
     );
+    watcher.join().expect("watcher نباید panic کند");
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
-    // Alpha با وجود خطای همزمان، کامل سینک و جانمایی می‌شود
-    assert!(matches!(run.outcome(&alpha), ItemOutcome::Synced { .. }));
-    assert_eq!(fs::read(placed_path(&alpha)).unwrap(), SRT_FA_A.as_bytes());
-    // Beta شکست تایپ‌شده می‌گیرد — نه Synced، نه حذف بی‌صدا
+    // Alpha با وجود خطای همزمان، کامل SoftSub می‌شود
+    assert!(matches!(
+        run.outcome(&alpha),
+        ItemOutcome::SoftSubbed { .. }
+    ));
+    assert!(
+        String::from_utf8_lossy(&fs::read(&alpha).unwrap()).contains("SOFTSUB-REMUX-MARKER"),
+        "Alpha باید با نسخهٔ remux جایگزین شده باشد"
+    );
+    // Beta شکست تایپ‌شده می‌گیرد — نه موفقیت بی‌صدا
     match run.outcome(&beta) {
-        ItemOutcome::Failed { reason } => assert!(!reason.is_empty()),
+        ItemOutcome::Failed { reason } => {
+            assert!(!reason.is_empty());
+            assert!(reason.contains("SoftSub"), "{reason}");
+        }
         other => panic!("انتظار Failed برای ویدیوی حذف‌شده، دریافت: {other:?}"),
     }
-    assert!(!placed_path(&beta).exists());
-    assert_eq!(
-        h.video_bytes(&alpha),
-        b"FAKE-VIDEO-BYTES-DO-NOT-TOUCH".to_vec()
-    );
+    assert_eq!(run.summary.counts.softsubbed, 1);
+    assert_eq!(run.summary.counts.failed, 1);
 }
 
 /// تضمین: مسیرهای تکراری در ورودی → یک آیتم (یک job سینک به ازای هر ویدیو).
@@ -1565,19 +1508,25 @@ fn duplicate_input_paths_collapse_to_one_item() {
     assert!(matches!(run.outcome(&video), ItemOutcome::Synced { .. }));
 }
 
-/// تضمین ۲۱: snapshot در میانهٔ اجرا (شبیه‌سازی reconnect فرانت)؛ تصمیم باز
-/// در snapshot هم می‌آید؛ پس از پایان control حذف شده و resolve تصمیم کهنه
-/// خطا می‌دهد.
+/// تضمین ۲۱: snapshot در میانهٔ اجرا (شبیه‌سازی reconnect فرانت) — control
+/// منتشرشده وضعیت زنده و فایل جاری را می‌دهد؛ پس از پایان control حذف شده و
+/// resolve هر تصمیمِ کهنه/ناشناس خطا می‌دهد.
 #[test]
 fn snapshot_midrun_supports_reconnect_and_stale_decision_is_rejected() {
     let h = Harness::sidecar_mode("reconnect");
-    h.set_ffs("success");
+    h.set_ffs("slow");
     let video = h.video("Show.S01E16.mkv");
-    h.probe_json(&video, JSON_TWO_FA); // → تصمیم
+    h.probe_json(&video, JSON_NONE);
+    h.sidecar(&video, ".fa.srt", SRT_FA_A);
 
     let state_for_snapshot = Arc::clone(&h.state);
-    let st = Arc::clone(&h.state);
-    let resolver: Resolver = Arc::new(move |decision: &PendingDecision| {
+    let watcher = std::thread::spawn(move || {
+        assert!(
+            wait_for_snapshot(&state_for_snapshot, Duration::from_secs(60), |snap| {
+                snap.stage == PipelineStage::Syncing && snap.active > 0
+            }),
+            "سینک کند باید شروع شود"
+        );
         // شبیه‌سازی اتصال مجدد فرانت: snapshot از control منتشرشده
         let snap = state_for_snapshot
             .pipeline
@@ -1585,36 +1534,28 @@ fn snapshot_midrun_supports_reconnect_and_stale_decision_is_rejected() {
             .unwrap()
             .as_ref()
             .map(|c| c.snapshot())
-            .expect("control باید در میانهٔ تصمیم منتشر باشد");
-        assert_eq!(snap.status, PipelineStatus::AwaitingDecision);
+            .expect("control باید در میانهٔ اجرا منتشر باشد");
+        assert_eq!(snap.status, PipelineStatus::Running);
         assert_eq!(snap.total, 1);
-        assert_eq!(snap.counts.decisions_pending, 1);
-        // تصمیم باز در snapshot قابل بازیابی است (بدون آن UI راهی برای پاسخ ندارد)
-        let pending = snap
-            .pending_decision
-            .expect("تصمیم باز باید در snapshot باشد");
-        assert_eq!(pending.decision_id, decision.decision_id);
-        assert_eq!(pending.options.len(), decision.options.len());
-        resolve_decision_core(&st, &decision.decision_id, &decision.options[0].option_id)
-            .expect("resolve");
+        assert_eq!(snap.current_file.as_deref(), Some("Show.S01E16.mkv"));
     });
 
     let run = run_pipeline(
         Arc::clone(&h.state),
         vec![video.to_string_lossy().into_owned()],
-        Some(resolver),
+        None,
         KeyChoice::Missing,
         None,
     );
+    watcher.join().expect("watcher نباید panic کند");
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
     assert!(matches!(run.outcome(&video), ItemOutcome::Synced { .. }));
     // پس از پایان: control حذف شده (حالت پس از restart)
     assert!(h.state.pipeline.lock().unwrap().is_none());
-    // تصمیم کهنه دیگر قابل resolve نیست
-    let stale = &run.decisions[0];
+    // تصمیمِ کهنه/ناشناس دیگر قابل resolve نیست — control ای برای آن نیست
     assert!(
-        resolve_decision_core(&h.state, &stale.decision_id, &stale.options[0].option_id).is_err(),
+        resolve_decision_core(&h.state, "stale-decision-id", "stale-opt-0").is_err(),
         "resolve تصمیم کهنه باید خطا بدهد"
     );
 }
@@ -1710,26 +1651,26 @@ fn cancel_during_download_preserves_state() {
     assert_eq!(h.video_bytes(&video), before);
 }
 
-/// سناریو ۱۶: لغو در انتظار تصمیم — waiter بیدار می‌شود؛ هیچ استخراجی رخ
-/// نداده؛ resolve تصمیم کهنه پس از پایان خطا می‌دهد.
+/// سناریو ۱۶: لغو در میانهٔ سینک — پرچم لغو به فرایند ffsubsync جعلی می‌رسد؛
+/// هیچ جانمایی رخ نمی‌دهد؛ وضعیت Pending صفر می‌ماند و resolve تصمیم کهنه
+/// پس از پایان خطا می‌دهد.
 #[test]
-fn cancel_while_awaiting_decision_cleans_pending_state() {
+fn cancel_while_syncing_cleans_state_and_stale_decision_is_rejected() {
     let h = Harness::new("cancel-decision");
-    h.set_ffs("success");
+    h.set_ffs("slow");
     let video = h.video("Show.S01E19.mkv");
-    h.probe_json(&video, JSON_TWO_FA);
+    h.probe_json(&video, JSON_NONE);
+    h.sidecar(&video, ".fa.srt", SRT_FA_A);
     let before = h.video_bytes(&video);
 
-    let stale: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
     let st = Arc::clone(&h.state);
-    let stale_for_resolver = Arc::clone(&stale);
-    let resolver: Resolver = Arc::new(move |decision: &PendingDecision| {
-        // decision را ثبت می‌کنیم برای تست تصمیم کهنه پس از پایان
-        *stale_for_resolver.lock().unwrap() = Some((
-            decision.decision_id.clone(),
-            decision.options[0].option_id.clone(),
-        ));
-        // لغو بلافاصله پس از ثبت تصمیم — بدون resolve
+    let watcher = std::thread::spawn(move || {
+        assert!(
+            wait_for_snapshot(&st, Duration::from_secs(60), |snap| {
+                snap.stage == PipelineStage::Syncing && snap.active > 0
+            }),
+            "سینک کند باید شروع شود"
+        );
         let cancelled = cancel_active_pipeline(&st).expect("لغو");
         assert!(cancelled);
     });
@@ -1737,22 +1678,21 @@ fn cancel_while_awaiting_decision_cleans_pending_state() {
     let run = run_pipeline(
         Arc::clone(&h.state),
         vec![video.to_string_lossy().into_owned()],
-        Some(resolver),
+        None,
         KeyChoice::Missing,
         None,
     );
+    watcher.join().expect("watcher نباید panic کند");
 
     assert_eq!(run.summary.status, PipelineStatus::Cancelled);
     assert!(matches!(run.outcome(&video), ItemOutcome::Cancelled));
     assert_eq!(run.summary.counts.decisions_pending, 0);
-    // هیچ استخراج/سینکی رخ نداده
-    assert!(!extracted_path(&video).exists());
+    // هیچ جانمایی رخ نداده و ویدیو دست‌نخورده است
     assert!(!placed_path(&video).exists());
     assert_eq!(h.video_bytes(&video), before);
-    // تصمیم کهنه پس از پایان run قابل resolve نیست
-    let stale_pair = stale.lock().unwrap().take().expect("تصمیم ثبت شده");
+    // تصمیم کهنه/ناشناس پس از پایان run قابل resolve نیست
     assert!(
-        resolve_decision_core(&h.state, &stale_pair.0, &stale_pair.1).is_err(),
+        resolve_decision_core(&h.state, "stale-decision-id", "stale-opt-0").is_err(),
         "resolve تصمیم کهنه باید خطا بدهد"
     );
 }
@@ -1954,9 +1894,7 @@ fn run_auto(
     staging: Option<PathBuf>,
     report_dir: Option<PathBuf>,
 ) -> Run {
-    // موتور حالت را از settings می‌خواند؛ پرچم report فقط برای گزارش batch است —
-    // هر دو باید هم‌راستا باشند وگرنه مسیر تعاملی روی تصمیم معلق می‌ماند
-    h.state.settings.lock().unwrap().automation.mode = crate::settings::AutomationMode::Auto;
+    // سیاست پردازش در موتور همیشه خودکار است؛ پرچم report فقط برای گزارش batch
     run_pipeline_core(
         Arc::clone(&h.state),
         videos
@@ -2218,15 +2156,11 @@ fn auto_mode_equal_sidecars_become_needs_review() {
 // فاز ۲ — پروفایل‌ها و قالب نام خروجی
 // ---------------------------------------------------------------------------
 
-/// قالب سفارشی برای تست‌های نام‌گذاری — متادیتای اپیزود را مصرف می‌کند.
-const CUSTOM_TEMPLATE: &str = "{show} S{season}E{episode}";
-
-/// اجرای pipeline در حالت sidecar با تنظیمات پروفایل/نام‌گذاری داده‌شده.
-fn run_sidecar_named(h: &Harness, video: &Path, template: &str) -> Run {
+/// اجرای pipeline در حالت sidecar — نام خروجی قرارداد ثابت دارد (هم‌نام ویدیو).
+fn run_sidecar(h: &Harness, video: &Path) -> Run {
     {
         let mut settings = h.state.settings.lock().unwrap();
         settings.processing.subtitle_output_mode = crate::settings::SubtitleOutputMode::Sidecar;
-        settings.naming.synced_sidecar_base = template.into();
     }
     run_pipeline_core(
         Arc::clone(&h.state),
@@ -2240,90 +2174,76 @@ fn run_sidecar_named(h: &Harness, video: &Path, template: &str) -> Run {
     )
 }
 
-/// قالب سفارشی با متادیتای اپیزود → خروجی sidecar با نام رندرشده از قالب؛
-/// پروفایل فعال و قالب مؤثر در خلاصهٔ run ثبت می‌شوند.
+/// خروجی sidecar همیشه هم‌نام خود ویدیوست (قرارداد ثابت بدون قالب کاربر) —
+/// برای اپیزود هم همان نام کامل فایل ویدیو است.
 #[test]
-fn sidecar_mode_renders_custom_naming_template_for_episodes() {
-    let h = Harness::new("naming-custom-episode");
+fn sidecar_output_always_uses_video_name() {
+    let h = Harness::new("naming-video-name");
     h.set_ffs("success");
     h.set_ffmpeg_mode("success");
     let video = h.video("Show.S01E05.1080p.mkv");
     h.probe_json(&video, JSON_NONE);
     h.sidecar(&video, ".fa.srt", SRT_FA_A);
 
-    let run = run_sidecar_named(&h, &video, CUSTOM_TEMPLATE);
+    let run = run_sidecar(&h, &video);
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
     match run.outcome(&video) {
         ItemOutcome::Synced { output_path } => {
             let name = output_path.rsplit(['\\', '/']).next().unwrap_or_default();
-            assert_eq!(name, "Show S01E05.fa.synced.srt", "output={output_path}");
+            assert_eq!(
+                name, "Show.S01E05.1080p.fa.synced.srt",
+                "output={output_path}"
+            );
         }
         other => panic!("انتظار Synced، دریافت: {other:?}"),
     }
-    let custom_target = video.parent().unwrap().join("Show S01E05.fa.synced.srt");
-    assert!(
-        custom_target.is_file(),
-        "فایل با نام قالبی باید جانمایی شده باشد"
-    );
-    // رکورد پروفایل/قالب در خلاصه — از snapshot S0
-    assert_eq!(run.summary.profile_id.as_deref(), Some("builtin-default"));
-    assert_eq!(run.summary.profile_name.as_deref(), Some("پیش‌فرض"));
-    assert_eq!(run.summary.naming_template, CUSTOM_TEMPLATE);
+    let target = video
+        .parent()
+        .unwrap()
+        .join("Show.S01E05.1080p.fa.synced.srt");
+    assert!(target.is_file(), "فایل هم‌نام ویدیو باید جانمایی شده باشد");
     assert_eq!(run.summary.counts.synced, 1);
 }
 
-/// فیلم بدون متادیتای فصل/قسمت → قالب اپیزوددار قابل رندر نیست و
-/// قطعی به پیش‌فرض هم‌نام ویدیو برمی‌گردد — هیچ براکت خامی در نام نمی‌نشیند.
+/// فایل موجود در مقصد → تعارض با حفظ هر دو فایل (policy no-overwrite دقیقاً
+/// مثل قبل روی نام ثابت برقرار است). فایل مقصد بعد از بازبینی sidecarها و در
+/// میانهٔ سینک تزریق می‌شود — مثل هم‌زمانی دو اجرا یا ساخت فایل خارجی.
 #[test]
-fn movie_without_episode_metadata_falls_back_to_default_name() {
-    let h = Harness::new("naming-movie-fallback");
-    h.set_ffs("success");
-    h.set_ffmpeg_mode("success");
-    let video = h.video("Movie.2023.1080p.mkv");
+fn fixed_name_output_collision_preserves_existing_file() {
+    let h = Harness::sidecar_mode("naming-fixed-conflict");
+    h.set_ffs("slow");
+    let video = h.video("Show.S01E05.mkv");
     h.probe_json(&video, JSON_NONE);
     h.sidecar(&video, ".fa.srt", SRT_FA_A);
 
-    let run = run_sidecar_named(&h, &video, CUSTOM_TEMPLATE);
+    let conflict_target = video.parent().unwrap().join("Show.S01E05.fa.synced.srt");
+    let st = Arc::clone(&h.state);
+    let inject_target = conflict_target.clone();
+    let watcher = std::thread::spawn(move || {
+        assert!(
+            wait_for_snapshot(&st, Duration::from_secs(60), |snap| {
+                snap.stage == PipelineStage::Syncing && snap.active > 0
+            }),
+            "سینک کند باید شروع شود"
+        );
+        fs::write(&inject_target, GARBAGE).unwrap();
+    });
 
-    assert_eq!(run.summary.status, PipelineStatus::Completed);
-    match run.outcome(&video) {
-        ItemOutcome::Synced { output_path } => {
-            // fallback قطعی = هم‌نام ویدیو (stem کامل) — نه براکت خام، نه نام قالبی ناقص
-            assert!(
-                output_path.ends_with("Movie.2023.1080p.fa.synced.srt"),
-                "fallback باید هم‌نام ویدیو باشد: {output_path}"
-            );
-            assert!(
-                !output_path.contains('{') && !output_path.contains('}'),
-                "هیچ براکت خامی در نام نهایی مجاز نیست: {output_path}"
-            );
-        }
-        other => panic!("انتظار Synced، دریافت: {other:?}"),
-    }
-}
-
-/// فایل موجود در مسیر قالبی → تعارض با حفظ هر دو فایل (policy no-overwrite
-/// روی نام‌های قالبی هم دقیقاً مثل نام پیش‌فرض برقرار است).
-#[test]
-fn custom_named_output_collision_preserves_existing_file() {
-    let h = Harness::new("naming-custom-conflict");
-    h.set_ffs("success");
-    h.set_ffmpeg_mode("success");
-    let video = h.video("Show.S01E05.mkv");
-    h.probe_json(&video, JSON_ONE_FA);
-    // فایل نامعتبر در مقصد قالبی — قبل از run
-    let conflict_target = video.parent().unwrap().join("Show S01E05.fa.synced.srt");
-    fs::write(&conflict_target, GARBAGE).unwrap();
-    let conflict_before = fs::read(&conflict_target).unwrap();
-
-    let run = run_sidecar_named(&h, &video, CUSTOM_TEMPLATE);
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    watcher.join().expect("watcher نباید panic کند");
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
     match run.outcome(&video) {
         ItemOutcome::OutputConflict { preserved_path } => {
             assert!(
-                preserved_path.ends_with("Show S01E05.fa.synced.srt"),
+                preserved_path.ends_with("Show.S01E05.fa.synced.srt"),
                 "preserved={preserved_path}"
             );
         }
@@ -2331,39 +2251,24 @@ fn custom_named_output_collision_preserves_existing_file() {
     }
     assert_eq!(
         fs::read(&conflict_target).unwrap(),
-        conflict_before,
+        GARBAGE,
         "فایل موجود باید بیت‌به‌بیت حفظ شده باشد"
     );
     assert_eq!(run.summary.counts.conflicts, 1);
-    assert!(
-        !placed_path(&video).exists(),
-        "نام پیش‌فرض نباید ساخته شود — تعارض فقط روی نام قالبی است"
+    // هیچ کپی موازی با پسوند دیگری ساخته نشده — فقط تعارض حفظ شده
+    let siblings: Vec<String> = fs::read_dir(video.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        siblings
+            .iter()
+            .filter(|n| n.contains(".fa.synced.srt"))
+            .count(),
+        1,
+        "فقط فایل حفظ‌شده باید وجود داشته باشد: {siblings:?}"
     );
-}
-
-/// حالت تعاملی با قالب پیش‌فرض: نام خروجی همان رفتار قبلی است — رگرسیون.
-#[test]
-fn default_template_keeps_legacy_sidecar_name() {
-    let h = Harness::new("naming-default-legacy");
-    h.set_ffs("success");
-    h.set_ffmpeg_mode("success");
-    let video = h.video("Show.S01E05.mkv");
-    h.probe_json(&video, JSON_NONE);
-    h.sidecar(&video, ".fa.srt", SRT_FA_A);
-
-    let run = run_sidecar_named(&h, &video, crate::output_naming::DEFAULT_BASE_TEMPLATE);
-
-    assert_eq!(run.summary.status, PipelineStatus::Completed);
-    match run.outcome(&video) {
-        ItemOutcome::Synced { output_path } => {
-            assert!(
-                output_path.ends_with("Show.S01E05.fa.synced.srt"),
-                "{output_path}"
-            );
-        }
-        other => panic!("انتظار Synced، دریافت: {other:?}"),
-    }
-    assert!(placed_path(&video).is_file());
 }
 
 // ---------------------------------------------------------------------------
@@ -2403,6 +2308,10 @@ fn run_pipeline_with_provider(
     key: KeyChoice,
     provider: Option<ProviderFixture>,
 ) -> Run {
+    // staging زیر پوشهٔ هارنس — تا fake_subsource فایل .fake_mode را پیدا کند
+    let staging_base: Option<PathBuf> = paths
+        .first()
+        .and_then(|p| Path::new(p).parent().map(Path::to_path_buf));
     {
         let mut settings = state.settings.lock().unwrap();
         settings.processing.subtitle_output_mode = crate::settings::SubtitleOutputMode::Sidecar;
@@ -2481,7 +2390,7 @@ fn run_pipeline_with_provider(
         });
         let io = PipelineIo {
             key_provider: &*key_fn,
-            staging_base: None,
+            staging_base: staging_base.as_deref(),
             report_dir: None,
             auto_mode: false,
             provider_search,
@@ -2746,7 +2655,6 @@ fn history_records_written_for_completed_run_with_retry_link() {
     assert!(entry.reason.is_some(), "دلیل صادقانه باید ثبت شود");
     assert_eq!(entry.retry_of.as_deref(), Some("orig-entry-1"));
     assert_eq!(entry.run_id, run.summary.run_id);
-    assert_eq!(entry.profile_id, run.summary.profile_id);
     // حجم فایل موجود ثبت می‌شود — پایهٔ تطبیق precheck
     assert!(entry.video_size.is_some());
 }

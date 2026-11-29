@@ -54,11 +54,6 @@ pub(crate) struct ControlState {
     pub staged_paths: Vec<String>,
     pub warnings: Vec<String>,
     pub key_store_error: Option<String>,
-    /// snapshot پروفایل فعال + قالب نام — یک‌بار در S0 از settings گرفته می‌شود؛
-    /// تغییر تنظیمات وسط run روی این run اثر ندارد (سازگاری snapshot).
-    pub profile_id: Option<String>,
-    pub profile_name: Option<String>,
-    pub naming_template: String,
 }
 
 pub(crate) struct PendingDecisionState {
@@ -105,9 +100,6 @@ impl PipelineControl {
                 staged_paths: Vec::new(),
                 warnings: Vec::new(),
                 key_store_error: None,
-                profile_id: None,
-                profile_name: None,
-                naming_template: String::new(),
             }),
             gate: Condvar::new(),
         }
@@ -216,19 +208,6 @@ impl PipelineControl {
 
     pub(crate) fn set_key_store_error(&self, reason: Option<String>) {
         self.lock_inner().key_store_error = reason;
-    }
-
-    /// ثبت snapshot پروفایل فعال + قالب نام — یک‌بار در S0؛ منبع خلاصه/گزارش.
-    pub(crate) fn set_profile_snapshot(
-        &self,
-        profile_id: Option<String>,
-        profile_name: Option<String>,
-        naming_template: String,
-    ) {
-        let mut g = self.lock_inner();
-        g.profile_id = profile_id;
-        g.profile_name = profile_name;
-        g.naming_template = naming_template;
     }
 
     /// جایگزینی/افزودن snapshot آیتم بر اساس مسیر ویدیو.
@@ -416,13 +395,8 @@ pub(crate) fn enter_worker(
         }
     };
     let cleanup = WorkerCleanup::new(state, run_id, guard);
-    let auto_mode = state
-        .settings
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .automation
-        .mode
-        == crate::settings::AutomationMode::Auto;
+    // سیاست پردازش یکتا: خودکار — در گزارش/تاریخچه ثبت می‌شود
+    let auto_mode = true;
     // کلید OpenSubtitles از Credential Manager — خالی/خطا = Provider غیرفعال
     let os_key = crate::providers::opensubtitles::retrieve_api_key()
         .ok()

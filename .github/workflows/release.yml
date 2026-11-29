@@ -7,6 +7,12 @@ on:
 permissions:
   contents: write
 
+env:
+  # امضای اختیاری — اگر secretها تنظیم نشده باشند، گام امضا با یک اعلان صریح
+  # skip می‌شود (هیچ اعتماد جعلی‌ای ساخته نمی‌شود). راهنما: docs/RELEASE.md §۲.
+  SIGN_PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_B64 }}
+  SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+
 jobs:
   build-release:
     runs-on: windows-latest
@@ -38,6 +44,34 @@ jobs:
 
       - name: Build NSIS installer
         run: npm run tauri build
+
+      # ---- امضای Authenticode (اختیاری) — فقط وقتی secretهای گواهی تنظیم شده باشند.
+      # امضا با timestamp عمومی انجام می‌شود تا اعتبار پس از انقضای گواهی هم بماند
+      # و خروجی با signtool verify تأیید می‌شود؛ شکست امضا = شکست ریلیز.
+      - name: Decode signing certificate
+        if: ${{ env.SIGN_PFX_B64 != '' }}
+        shell: pwsh
+        run: |
+          $bytes = [Convert]::FromBase64String($env:SIGN_PFX_B64)
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\signing.pfx", $bytes)
+
+      - name: Sign executable and installer
+        if: ${{ env.SIGN_PFX_B64 != '' }}
+        shell: pwsh
+        env:
+          SIGN_PFX: ${{ runner.temp }}\signing.pfx
+        run: |
+          .\scripts\sign-release.ps1
+          Remove-Item "$env:RUNNER_TEMP\signing.pfx" -ErrorAction SilentlyContinue
+
+      - name: Notice — unsigned release (no signing secrets)
+        if: ${{ env.SIGN_PFX_B64 == '' }}
+        shell: pwsh
+        run: |
+          Write-Host "هیچ گواهی امضایی تنظیم نشده — نصاب بدون امضای Authenticode منتشر می‌شود."
+          Write-Host "Windows SmartScreen برای کاربران هشدار خواهد داد؛ برای فعال‌سازی امضا:"
+          Write-Host "  secrets.WINDOWS_SIGN_PFX_B64 (base64 فایل PFX) و secrets.WINDOWS_SIGN_PFX_PASSWORD"
+          Write-Host "راهنمای کامل گواهی و هزینه‌ها: docs/RELEASE.md §۲"
 
       - name: Rename installer with tag
         shell: pwsh

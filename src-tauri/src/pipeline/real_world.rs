@@ -100,7 +100,6 @@ impl RealHarness {
         fs::create_dir_all(&dir).unwrap();
 
         let mut settings = Settings::default();
-        settings.excluded_folders.clear();
         settings.processing.subtitle_output_mode = output_mode;
         settings.processing.skip_sync_on_low_quality = skip_low_quality;
         settings.tool_paths.ffsubsync = Some(ffsubsync_tool().to_string_lossy().into_owned());

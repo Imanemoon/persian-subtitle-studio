@@ -249,53 +249,17 @@ export interface EncodingConvertOutcome {
 
 export type ExistingFileBehavior = "neverOverwrite";
 
-/** حالت اتوماسیون pipeline — قرینه settings::AutomationMode بک‌اند */
-export type AutomationMode = "interactive" | "auto";
-
-/** تنظیمات اتوماسیون — قرینه AutomationSettings بک‌اند */
-export interface AutomationSettings {
-  mode: AutomationMode;
-  /** حداکثر تلاش سینک خودکار per ویدیو (بک‌اند به ۱..۴ کلامپ می‌کند) */
-  maxSyncAttempts: number;
-}
-
-/** تنظیمات نام‌گذاری خروجی — قرینه NamingSettings بک‌اند.
- * قالب فقط بخش پایهٔ نام را می‌سازد؛ پسوند .fa.synced.srt همیشه حفظ می‌شود. */
-export interface NamingSettings {
-  syncedSidecarBase: string;
-}
-
-/** پروفایل پردازش — قرینه ProcessingProfile بک‌اند؛ id قطعی و backend-owned است */
-export interface ProcessingProfile {
-  id: string;
-  name: string;
-  builtIn: boolean;
-  processing: ProcessingSettings;
-  automation: AutomationSettings;
-  naming: NamingSettings;
-  hardsubTypography: HardsubTypography;
-}
-
-/** پیش‌نمایش قالب نام — قرینه NamingPreview بک‌اند */
-export interface NamingPreview {
-  fileName: string;
-  fellBack: boolean;
-}
-
+/** تنظیمات — فقط کنترل‌های واقعاً کاربر-محور؛ بقیه داخلی مدیریت می‌شود.
+ * فیلدهای حذف‌شدهٔ settings.json قدیمی (rootFolder، excludedFolders،
+ * automation، naming، profiles، activeProfileId، logsDir) در بک‌اند
+ * نادیده گرفته می‌شوند — مهاجرت بی‌صدا بدون خرابکاری. */
 export interface Settings {
-  rootFolder: string | null;
-  excludedFolders: string[];
   toolPaths: ToolPathOverrides;
   processing: ProcessingSettings;
   hardsub: HardsubSettings;
   notifications: NotificationSettings;
   existingFileBehavior: ExistingFileBehavior;
-  automation: AutomationSettings;
   hardsubTypography: HardsubTypography;
-  naming: NamingSettings;
-  profiles: ProcessingProfile[];
-  activeProfileId: string | null;
-  logsDir: string | null;
   /** معاونت راه‌اندازی یک‌بار طی شده یا پشت زده شده */
   setupCompleted: boolean;
 }
