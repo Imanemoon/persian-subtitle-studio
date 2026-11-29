@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { AlertTriangle, Bell, Check, ExternalLink, FileText, Film, FolderOpen, FolderSync, KeyRound, Layers, Plus, RefreshCw, Save, Settings as SettingsIcon, Trash2, Type, Wrench, X, Zap } from "lucide-react";
+import { AlertTriangle, Bell, Check, ExternalLink, FileText, Film, FolderOpen, FolderSync, FolderX, KeyRound, Layers, Plus, RefreshCw, Save, Settings as SettingsIcon, Trash2, Type, Wrench, X, Zap, Workflow } from "lucide-react";
 import { useAppData } from "../hooks/useAppData";
 import { useUpdater } from "../hooks/useUpdater";
 import { faNum, formatTimestamp } from "../lib/format";
@@ -18,11 +18,51 @@ import type {
 
 const TOOL_FIELDS: { key: keyof ToolPathOverrides; label: string; hint: string }[] = [
   { key: "ffmpeg", label: "FFmpeg", hint: "استخراج و بررسی رسانه" },
-  { key: "ffprobe", label: "FFprobe", hint: "خواندن اطلاعات Streamها" },
-  { key: "subsource", label: "SubSource CLI (sub-rs.exe)", hint: "دانلود زیرنویس (فاز ۳)" },
-  { key: "sevenZip", label: "7-Zip", hint: "استخراج ZIP/RAR (فاز ۳)" },
-  { key: "ffsubsync", label: "FFsubsync (ffs.exe)", hint: "همگام‌سازی (فاز ۴)" },
+  { key: "ffprobe", label: "FFprobe", hint: "خواندن مشخصات رسانه" },
+  { key: "subsource", label: "SubSource CLI (sub-rs.exe)", hint: "دانلود زیرنویس" },
+  { key: "sevenZip", label: "7-Zip", hint: "استخراج ZIP/RAR" },
+  { key: "ffsubsync", label: "FFsubsync (ffs.exe)", hint: "همگام‌سازی" },
 ];
+
+/** فهرست بخش‌های تنظیمات — نوار پرش سریع بالای صفحه */
+const SETTINGS_SECTIONS: Array<{ id: string; label: string }> = [
+  { id: "sec-general", label: "عمومی" },
+  { id: "sec-excluded", label: "پوشه‌های مستثنا" },
+  { id: "sec-tools", label: "ابزارها" },
+  { id: "sec-keys", label: "کلیدهای API" },
+  { id: "sec-processing", label: "پردازش و سینک" },
+  { id: "sec-profiles", label: "پروفایل‌ها" },
+  { id: "sec-automation", label: "اتوماسیون" },
+  { id: "sec-naming", label: "نام‌گذاری" },
+  { id: "sec-update", label: "بروزرسانی" },
+  { id: "sec-watch", label: "پوشهٔ نظارت" },
+  { id: "sec-notifications", label: "اعلان‌ها" },
+  { id: "sec-hardsub", label: "هاردساب" },
+  { id: "sec-typography", label: "تایپوگرافی" },
+];
+
+function jumpToSection(id: string) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+}
+
+/** رنگ ASS (&H[AA]BBGGRR) → #RRGGBB برای نمایش در رنگ‌انتخابگر — نامعتبر → null */
+function assColorToHex(value: string): string | null {
+  const match = value.trim().match(/^&H(?:[0-9A-Fa-f]{2})?([0-9A-Fa-f]{6})$/);
+  if (!match) return null;
+  const bbggrr = match[1];
+  return `#${bbggrr.slice(4)}${bbggrr.slice(2, 4)}${bbggrr.slice(0, 2)}`.toUpperCase();
+}
+
+/** رنگ‌انتخابگر → فرمت ASS با آلفای صفر — خروجی همیشه معتبر است */
+function hexToAssColor(hex: string): string {
+  const r = hex.slice(1, 3);
+  const g = hex.slice(3, 5);
+  const b = hex.slice(5, 7);
+  return `&H00${b}${g}${r}`.toUpperCase();
+}
 
 /** راهنمای پلاسهولدرها — به‌صورت رشتهٔ ثابت تا براکت‌ها در JSX متن تعبیر نشوند */
 const PLACEHOLDER_HELP =
@@ -35,7 +75,12 @@ const PLACEHOLDER_HELP =
  * خواندنِ موفقِ متناقض هم stored/missing برمی‌گرداند، نه unknown. */
 type KeyStatusRefresh = { state: "stored" | "missing" | "unknown"; error: string | null };
 
-export function SettingsPage() {
+export function SettingsPage({
+  onDirtyChange,
+}: {
+  /** گزارش «تغییرات ذخیره‌نشده» به پوسته — تا تغییر صفحه پیش‌نویس را دور نریزد */
+  onDirtyChange?: (dirty: boolean) => void;
+} = {}) {
   const { settings, reloadSettings, tools, refreshTools, toolsLoading } = useAppData();
   const [draft, setDraft] = useState<Settings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -85,6 +130,10 @@ export function SettingsPage() {
     () => (draft && settings ? JSON.stringify(draft) !== JSON.stringify(settings) : false),
     [draft, settings],
   );
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   // ---- همهٔ hookها قبل از هر early return — ترتیب hookها بین renderها ثابت است ----
 
@@ -290,11 +339,6 @@ export function SettingsPage() {
   };
 
 
-  const toolStatus = (key: keyof ToolPathOverrides) => {
-    const id = key === "sevenZip" ? "sevenZip" : key;
-    return tools.find((t) => t.id === id)?.status ?? null;
-  };
-
   // ---- کنش‌های API key — مستقل از save عمومی تنظیمات ----
 
   /** بازخوانی وضعیت کلید — خروجی همان وضعیت مشاهده‌شده است:
@@ -380,6 +424,21 @@ export function SettingsPage() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6">
+      {/* نوار پرش سریع — صفحه بلند است؛ بخش‌ها با یک کلیک در دسترس باشند */}
+      <div className="sticky top-0 z-20 -mt-2 rounded-xl border border-line/70 bg-surface-1/90 p-1.5 shadow-lg backdrop-blur">
+        <nav className="flex flex-wrap gap-1" aria-label="پرش به بخش‌های تنظیمات">
+          {SETTINGS_SECTIONS.map((section) => (
+            <button
+              key={section.id}
+              onClick={() => jumpToSection(section.id)}
+              className="rounded-lg px-2.5 py-1 text-[11px] text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink-1"
+            >
+              {section.label}
+            </button>
+          ))}
+        </nav>
+      </div>
+
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold">تنظیمات</h1>
@@ -387,7 +446,13 @@ export function SettingsPage() {
         </div>
         <div className="flex items-center gap-3">
           {dirty && <Badge tone="warn">تغییرات ذخیره‌نشده</Badge>}
-          <Button variant="primary" onClick={save} loading={saving}>
+          <Button
+            variant="primary"
+            onClick={save}
+            loading={saving}
+            disabled={!dirty && !saving}
+            title={dirty ? undefined : "تغییری برای ذخیره وجود ندارد"}
+          >
             <Save className="size-4" />
             ذخیره
           </Button>
@@ -403,11 +468,17 @@ export function SettingsPage() {
           }`}
         >
           <span>{message.text}</span>
-          <button onClick={() => setMessage(null)}>✕</button>
+          <button
+            onClick={() => setMessage(null)}
+            aria-label="بستن پیام"
+            className="rounded-md p-1 transition-colors hover:bg-black/20"
+          >
+            <X className="size-3.5" />
+          </button>
         </div>
       )}
 
-      <Card className="p-5">
+      <Card id="sec-general" className="p-5">
         <SectionTitle icon={SettingsIcon} title="عمومی" />
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -429,6 +500,23 @@ export function SettingsPage() {
               placeholder="(پیش‌فرض سیستم — خالی بگذارید)"
               className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-surface-2 px-3 text-start font-mono text-xs outline-none focus:border-accent"
             />
+            <Button
+              onClick={async () => {
+                const picked = await api.pickFolder();
+                if (picked) patch({ logsDir: picked });
+              }}
+              title="انتخاب پوشهٔ لاگ با دیالوگ ویندوز"
+            >
+              <FolderOpen className="size-4" />
+            </Button>
+            {draft.logsDir && (
+              <Button
+                onClick={() => patch({ logsDir: null })}
+                title="بازگشت به پیش‌فرض سیستم"
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            )}
           </div>
           <p className="text-xs text-ink-3">
             تغییر پوشه لاگ پس از ذخیره و ری‌استارت برنامه اعمال می‌شود.
@@ -436,8 +524,8 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      <Card className="p-5">
-        <SectionTitle icon={X} title="پوشه‌های مستثنا" />
+      <Card id="sec-excluded" className="p-5">
+        <SectionTitle icon={FolderX} title="پوشه‌های مستثنا" />
         <div className="space-y-3">
           <div className="flex flex-wrap gap-2">
             {draft.excludedFolders.map((folder) => (
@@ -480,7 +568,7 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      <Card className="p-5">
+      <Card id="sec-tools" className="p-5">
         <SectionTitle
           icon={Wrench}
           title="ابزارهای خارجی"
@@ -494,50 +582,11 @@ export function SettingsPage() {
             </Button>
           }
         />
-        {/* وضعیت زندهٔ ابزارها — از داشبورد قبلی به تنظیمات منتقل شده */}
-        <div className="mb-4 space-y-2">
-          {tools.map((t) => {
-            const tone =
-              t.status === "found" ? "success" : t.status === "missing" ? "warn" : "danger";
-            const label = t.status === "found" ? "آماده" : t.status === "missing" ? "پیدا نشد" : "خراب";
-            return (
-              <div
-                key={t.id}
-                className="flex items-center gap-3 rounded-lg border border-line bg-surface-2 px-3 py-2"
-              >
-                <span
-                  className={`size-2 shrink-0 rounded-full ${
-                    t.status === "found"
-                      ? "bg-emerald-500"
-                      : t.status === "missing"
-                        ? "bg-amber-500"
-                        : "bg-red-500"
-                  }`}
-                />
-                <span className="w-44 shrink-0 text-sm text-ink-1">{t.name}</span>
-                <Badge tone={tone}>{label}</Badge>
-                <span
-                  dir="ltr"
-                  className="min-w-0 flex-1 truncate font-mono text-xs text-ink-3"
-                  title={t.path ?? t.detail ?? undefined}
-                >
-                  {t.path ?? t.detail ?? "—"}
-                </span>
-                {t.version && (
-                  <span
-                    dir="ltr"
-                    className="hidden shrink-0 font-mono text-[11px] text-ink-3 xl:block"
-                  >
-                    {t.version}
-                  </span>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        {/* یک ردیف به‌ازای هر ابزار: وضعیت زنده + مسیر مؤثر + امکان مسیر سفارشی */}
         <div className="space-y-3">
           {TOOL_FIELDS.map(({ key, label, hint }) => {
-            const status = toolStatus(key);
+            const tool = tools.find((t) => t.id === key);
+            const status = tool?.status ?? null;
             return (
               <div key={key} className="flex flex-wrap items-center gap-2">
                 <div className="w-56 shrink-0">
@@ -550,6 +599,15 @@ export function SettingsPage() {
                     )}
                   </div>
                   <div className="text-[11px] text-ink-3">{hint}</div>
+                  {tool && (
+                    <div
+                      dir="ltr"
+                      className="truncate font-mono text-[10px] text-ink-3"
+                      title={[tool.path, tool.version].filter(Boolean).join(" — ") || undefined}
+                    >
+                      {tool.path ?? tool.detail ?? "—"}
+                    </div>
+                  )}
                 </div>
                 <input
                   dir="ltr"
@@ -585,101 +643,108 @@ export function SettingsPage() {
           <p className="text-xs text-ink-3">
             در شروع اجرا و با دکمهٔ «بررسی دوباره»، سلامت ابزارها آزموده می‌شود (اجرای
             <span dir="ltr" className="mx-1 font-mono">--version/--help</span>).
+            فقط در صورت مشکل، مسیر سفارشی بدهید.
           </p>
         </div>
       </Card>
 
-      <Card className="p-5">
-        <SectionTitle icon={KeyRound} title="SubSource API Key (اختیاری)" />
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="w-40 shrink-0 text-sm text-ink-2">وضعیت کلید</span>
-            {keyStatus === "checking" ? (
-              <Badge tone="warn">در حال بررسی…</Badge>
-            ) : keyStatus === "stored" ? (
-              <Badge tone="success">ذخیره‌شده در Credential Manager</Badge>
-            ) : keyStatus === "missing" ? (
-              <Badge tone="success">تنظیم نشده — دانلود ناشناس فعال است</Badge>
-            ) : (
-              <Badge tone="danger">نامشخص — خطا در خواندن وضعیت</Badge>
+      <Card id="sec-keys" className="p-5">
+        <SectionTitle icon={KeyRound} title="کلیدهای API (اختیاری)" />
+        <div className="space-y-5">
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold text-ink-1">SubSource — منبع اصلی دانلود</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="w-40 shrink-0 text-sm text-ink-2">وضعیت کلید</span>
+              {keyStatus === "checking" ? (
+                <Badge tone="warn">در حال بررسی…</Badge>
+              ) : keyStatus === "stored" ? (
+                <Badge tone="success">ذخیره‌شده در Credential Manager</Badge>
+              ) : keyStatus === "missing" ? (
+                <Badge tone="success">تنظیم نشده — دانلود ناشناس فعال است</Badge>
+              ) : (
+                <Badge tone="danger">نامشخص — خطا در خواندن وضعیت</Badge>
+              )}
+            </div>
+            <p className="text-xs text-ink-3">
+              کلید کاملاً اختیاری است — بدون آن هم دانلود زیرنویس به‌صورت ناشناس کار
+              می‌کند. اگر وارد کنید با حساب شخصی شما دانلود می‌شود. خود کلید هرگز
+              نمایش داده نمی‌شود و در فایل تنظیمات نوشته نمی‌شود.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="w-40 shrink-0 text-sm text-ink-2">کلید جدید</span>
+              <input
+                type="password"
+                dir="ltr"
+                autoComplete="new-password"
+                value={keyInput}
+                disabled={keyBusy !== null}
+                onChange={(e) => {
+                  setKeyInput(e.target.value);
+                  setKeyMessage(null);
+                }}
+                placeholder="API key را اینجا وارد کنید…"
+                className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-surface-2 px-3 text-start font-mono text-xs outline-none focus:border-accent disabled:cursor-not-allowed disabled:opacity-50"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="primary"
+                onClick={saveKey}
+                loading={keyBusy === "save"}
+                disabled={keyBusy !== null || !keyInput.trim()}
+              >
+                <Save className="size-4" />
+                ذخیره کلید
+              </Button>
+              <Button
+                variant="danger"
+                onClick={deleteKey}
+                loading={keyBusy === "delete"}
+                disabled={keyBusy !== null || keyStatus !== "stored"}
+                title="حذف کلید ذخیره‌شده"
+              >
+                <Trash2 className="size-4" />
+                حذف کلید
+              </Button>
+            </div>
+            {keyMessage && (
+              <div
+                className={`flex items-center justify-between gap-3 rounded-lg px-4 py-3 text-sm ${
+                  keyMessage.tone === "success"
+                    ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                    : "border border-red-500/30 bg-red-500/10 text-red-300"
+                }`}
+              >
+                <span>{keyMessage.text}</span>
+                <button
+                  onClick={() => setKeyMessage(null)}
+                  aria-label="بستن پیام"
+                  className="rounded-md p-1 transition-colors hover:bg-black/20"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
             )}
           </div>
-          <p className="text-xs text-ink-3">
-            کلید کاملاً اختیاری است — بدون آن هم دانلود زیرنویس به‌صورت ناشناس کار
-            می‌کند و سیستم خودکار راه می‌افتد. کلید فقط برای حساب شخصی شما در
-            SubSource است؛ اگر وارد کنید با همان حساب دانلود می‌شود. خود کلید هرگز
-            نمایش داده نمی‌شود و در settings.json نوشته نمی‌شود.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="w-40 shrink-0 text-sm text-ink-2">کلید جدید</span>
-            <input
-              type="password"
-              dir="ltr"
-              autoComplete="new-password"
-              value={keyInput}
-              disabled={keyBusy !== null}
-              onChange={(e) => {
-                setKeyInput(e.target.value);
-                setKeyMessage(null);
-              }}
-              placeholder="API key را اینجا وارد کنید…"
-              className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-surface-2 px-3 text-start font-mono text-xs outline-none focus:border-accent disabled:cursor-not-allowed disabled:opacity-50"
-            />
+
+          <div className="space-y-3 border-t border-line pt-4">
+            <h3 className="text-sm font-semibold text-ink-1">OpenSubtitles — منبع جایگزین</h3>
+            <p className="text-xs leading-6 text-ink-3">
+              کلید API رایگان از{" "}
+              <span dir="ltr" className="font-mono text-ink-2">
+                opensubtitles.com
+              </span>{" "}
+              بگیرید — فقط در Credential Manager، هرگز در فایل تنظیمات یا لاگ.
+              بدون کلید، جست‌وجوی منبع جایگزین انجام نمی‌شود (SubSource مستقل
+              از کلید کار می‌کند).
+            </p>
+            <OsKeySection />
           </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="primary"
-              onClick={saveKey}
-              loading={keyBusy === "save"}
-              disabled={keyBusy !== null || !keyInput.trim()}
-            >
-              <Save className="size-4" />
-              ذخیره کلید
-            </Button>
-            <Button
-              variant="danger"
-              onClick={deleteKey}
-              loading={keyBusy === "delete"}
-              disabled={keyBusy !== null || keyStatus !== "stored"}
-              title="حذف کلید ذخیره‌شده"
-            >
-              <Trash2 className="size-4" />
-              حذف کلید
-            </Button>
-          </div>
-          {keyMessage && (
-            <div
-              className={`flex items-center justify-between gap-3 rounded-lg px-4 py-3 text-sm ${
-                keyMessage.tone === "success"
-                  ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                  : "border border-red-500/30 bg-red-500/10 text-red-300"
-              }`}
-            >
-              <span>{keyMessage.text}</span>
-              <button onClick={() => setKeyMessage(null)}>✕</button>
-            </div>
-          )}
         </div>
       </Card>
 
-      <Card className="p-5">
-        <SectionTitle icon={KeyRound} title="OpenSubtitles API Key (منبع جایگزین)" />
-        <div className="space-y-3">
-          <p className="text-xs leading-6 text-ink-3">
-            کلید API رایگان از{" "}
-            <span dir="ltr" className="font-mono text-ink-2">
-              opensubtitles.com
-            </span>{" "}
-            بگیرید — فقط در Credential Manager، هرگز در فایل تنظیمات یا لاگ.
-            بدون کلید، جست‌وجوی منبع جایگزین انجام نمی‌شود (SubSource مستقل
-            از کلید کار می‌کند).
-          </p>
-          <OsKeySection />
-        </div>
-      </Card>
-
-      <Card className="p-5">
-        <SectionTitle icon={Check} title="پردازش و سینک (فاز ۳ و ۴)" />
+      <Card id="sec-processing" className="p-5">
+        <SectionTitle icon={Workflow} title="پردازش و سینک" />
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-3">
             <label htmlFor="subtitle-output-mode" className="w-56 shrink-0 text-sm text-ink-2">
@@ -764,7 +829,7 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      <Card className="p-5">
+      <Card id="sec-profiles" className="p-5">
         <SectionTitle icon={Layers} title="پروفایل‌های پردازش" />
         <div className="space-y-3">
           <p className="text-xs leading-6 text-ink-3">
@@ -861,7 +926,7 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      <Card className="p-5">
+      <Card id="sec-automation" className="p-5">
         <SectionTitle icon={Zap} title="اتوماسیون" />
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -906,15 +971,14 @@ export function SettingsPage() {
             />
           </div>
           <p className="text-xs leading-6 text-ink-3">
-            در حالت خودکار، انتخاب Track/آرشیو/زیرنویس فقط وقتی با امتیازدهی محتوا و با اطمینان
-            کافی انجام می‌شود؛ بقیه به «نیازمند بررسی» می‌روند. گیت کیفیت ۳۰ ثانیه‌ای سینک در
-            هر دو حالت پابرجاست و گزارش JSON هر اجرا در پوشهٔ دادهٔ برنامه (data/runs) ذخیره
-            می‌شود.
+            در حالت خودکار، انتخاب Track/آرشیو/زیرنویس فقط وقتی با اطمینان کافی انجام
+            می‌شود؛ بقیه به «نیازمند بررسی» می‌روند. کنترل کیفیت سینک در هر دو حالت
+            فعال است و گزارش هر اجرا در داده‌های برنامه ذخیره می‌شود.
           </p>
         </div>
       </Card>
 
-      <Card className="p-5">
+      <Card id="sec-naming" className="p-5">
         <SectionTitle icon={FileText} title="نام‌گذاری خروجی" />
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -966,11 +1030,15 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      <UpdateSection />
+      <div id="sec-update" className="scroll-mt-24">
+        <UpdateSection />
+      </div>
 
-      <WatchSection />
+      <div id="sec-watch" className="scroll-mt-24">
+        <WatchSection />
+      </div>
 
-      <Card className="p-5">
+      <Card id="sec-notifications" className="p-5">
         <SectionTitle icon={Bell} title="اعلان‌ها" />
         <div className="space-y-3">
           <p className="text-xs leading-6 text-ink-3">
@@ -1004,7 +1072,7 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      <Card className="p-5">
+      <Card id="sec-hardsub" className="p-5">
         <SectionTitle icon={Film} title="هاردساب" />
         <div className="space-y-3">
           <p className="text-xs leading-6 text-ink-3">
@@ -1084,7 +1152,7 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      <Card className="p-5">
+      <Card id="sec-typography" className="p-5">
         <SectionTitle icon={Type} title="تایپوگرافی هاردساب" />
         <div className="space-y-3">
           <Toggle
@@ -1186,33 +1254,25 @@ export function SettingsPage() {
                 />
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="w-56 shrink-0 text-sm text-ink-2">رنگ متن (&HAA_BBGGRR)</span>
-                <input
-                  dir="ltr"
+                <AssColorField
+                  label="رنگ متن"
                   value={draft.hardsubTypography.primaryColor}
-                  onChange={(e) =>
+                  onChange={(v) =>
                     patch({
-                      hardsubTypography: {
-                        ...draft.hardsubTypography,
-                        primaryColor: e.target.value.trim(),
-                      },
+                      hardsubTypography: { ...draft.hardsubTypography, primaryColor: v },
                     })
                   }
-                  className="h-10 w-36 rounded-lg border border-line bg-surface-2 px-3 font-mono text-sm outline-none focus:border-accent"
                 />
-                <span className="w-40 shrink-0 text-sm text-ink-2">رنگ خط دور</span>
-                <input
-                  dir="ltr"
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <AssColorField
+                  label="رنگ خط دور"
                   value={draft.hardsubTypography.outlineColor}
-                  onChange={(e) =>
+                  onChange={(v) =>
                     patch({
-                      hardsubTypography: {
-                        ...draft.hardsubTypography,
-                        outlineColor: e.target.value.trim(),
-                      },
+                      hardsubTypography: { ...draft.hardsubTypography, outlineColor: v },
                     })
                   }
-                  className="h-10 w-36 rounded-lg border border-line bg-surface-2 px-3 font-mono text-sm outline-none focus:border-accent"
                 />
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1261,6 +1321,41 @@ export function SettingsPage() {
         </div>
       </Card>
     </div>
+  );
+}
+
+/** فیلد رنگ تایپوگرافی — رنگ‌انتخابگر تصویری + ورودی متنی فرمت ASS؛
+ * مقدار مرجع همان ورودی متنی است و انتخابگر فقط مقدار معتبر می‌نویسد. */
+function AssColorField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const swatch = assColorToHex(value) ?? "#ffffff";
+  return (
+    <>
+      <span className="w-56 shrink-0 text-sm text-ink-2">
+        {label} <span className="text-ink-3">(فرمت ASS)</span>
+      </span>
+      <input
+        type="color"
+        value={swatch}
+        onChange={(e) => onChange(hexToAssColor(e.target.value))}
+        aria-label={label}
+        title={`انتخاب ${label} با رنگ‌انتخابگر`}
+        className="h-10 w-12 shrink-0 cursor-pointer rounded-lg border border-line bg-surface-2 p-1"
+      />
+      <input
+        dir="ltr"
+        value={value}
+        onChange={(e) => onChange(e.target.value.trim())}
+        className="h-10 w-36 rounded-lg border border-line bg-surface-2 px-3 font-mono text-sm outline-none focus:border-accent"
+      />
+    </>
   );
 }
 
@@ -1427,6 +1522,12 @@ function WatchSection() {
 
   const watching = status?.active ?? false;
   const enabled = status?.enabled ?? false;
+  // پیکربندی ویرایش‌شده در حالی که نظارت روشن است — تا بی‌سروصدا اعمال نشود،
+  // دکمهٔ «اعمال تغییرات» ظاهر می‌شود
+  const configDirty =
+    enabled &&
+    (pickedFolder !== (status?.folder ?? null) ||
+      interval !== (status?.pollIntervalSecs || 60));
 
   return (
     <Card className="p-5">
@@ -1434,11 +1535,37 @@ function WatchSection() {
       <div className="space-y-3">
         <p className="text-xs leading-6 text-ink-3">
           پوشهٔ انتخابی به‌صورت دوره‌ای (فقط سطح بالا) بررسی می‌شود؛ فایل ویدیویی
-          جدید پس از ثابت‌ماندن اندازه و زمان تغییر در چند بررسی پشت‌سرهم
-          (پایان کپی) به‌طور خودکار به همان pipeline اصلی سپرده می‌شود. فایل‌های
-          پردازش‌شدهٔ تاریخچه دوباره ارسال نمی‌شوند و هیچ چیز خودبه‌خود دانلود یا
-          بازنویسی نمی‌شود.
+          جدید پس از پایان کپی به‌طور خودکار به همان pipeline اصلی سپرده می‌شود.
+          فایل‌های پردازش‌شدهٔ تاریخچه دوباره ارسال نمی‌شوند و هیچ چیز خودبه‌خود
+          دانلود یا بازنویسی نمی‌شود.
         </p>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <Toggle
+              checked={enabled}
+              disabled={saving}
+              onChange={(v) => void save(v)}
+              label="نظارت خودکار"
+              hint="فایل ویدیویی جدیدی که کپی‌اش در پوشه تمام شود، خودکار پردازش می‌شود"
+            />
+          </div>
+          <Badge tone={watching ? "success" : "neutral"}>
+            {watching ? "در حال نظارت" : "غیرفعال"}
+          </Badge>
+          {saveMessage && <span className="text-xs text-emerald-300">{saveMessage}</span>}
+        </div>
+
+        {configDirty && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="primary" loading={saving} onClick={() => void save(true)}>
+              اعمال تغییرات
+            </Button>
+            <span className="text-xs text-amber-300">
+              پوشه یا فاصلهٔ بررسی عوض شده — برای اعمال روی نظارت فعال، ذخیره کنید.
+            </span>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <span className="w-40 shrink-0 text-sm text-ink-2">پوشهٔ نظارت</span>
@@ -1469,28 +1596,6 @@ function WatchSection() {
               </option>
             ))}
           </select>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="primary"
-            loading={saving}
-            disabled={saving || enabled === true}
-            onClick={() => void save(true)}
-          >
-            فعال‌سازی نظارت
-          </Button>
-          <Button
-            variant="ghost"
-            disabled={saving || enabled === false}
-            onClick={() => void save(false)}
-          >
-            توقف نظارت
-          </Button>
-          <Badge tone={watching ? "success" : "neutral"}>
-            {watching ? "در حال نظارت" : "غیرفعال"}
-          </Badge>
-          {saveMessage && <span className="text-xs text-emerald-300">{saveMessage}</span>}
         </div>
 
         {(saveError || loadError) && (

@@ -43,6 +43,10 @@ function Shell() {
   const { settings, tools, toolsLoading, reloadSettings } = useAppData();
   const { softsubPaths, closeSoftsub } = useTaskFocus();
   const decidedRef = useRef(false);
+  // کار ناتمام کاربر با تغییر صفحه از بین نرود — ویرایشگر/تنظیمات وقتی
+  // تغییرات ذخیره‌نشده دارند، پنهان (نه unmount) باقی می‌مانند.
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [settingsDirty, setSettingsDirty] = useState(false);
 
   useEffect(() => {
     if (decidedRef.current || toolsLoading) return;
@@ -70,7 +74,7 @@ function Shell() {
 
   return (
     <div dir="rtl" className="flex h-screen flex-col bg-surface-0 text-ink-1">
-      <Header onNavigate={setPage} />
+      <Header onNavigate={setPage} page={page} />
       <main className="min-h-0 flex-1 overflow-y-auto">
         <TaskDock onNavigate={setPage} page={page} />
         <SoftsubAddModal
@@ -80,8 +84,16 @@ function Shell() {
         />
         {page === "setup" && <SetupPage onEnter={() => void enterApp()} />}
         {page === "home" && <Home onNavigate={setPage} />}
-        {page === "settings" && <SettingsPage />}
-        {page === "editor" && <EditorPage />}
+        {(page === "settings" || settingsDirty) && (
+          <div className={page === "settings" ? "" : "hidden"}>
+            <SettingsPage onDirtyChange={setSettingsDirty} />
+          </div>
+        )}
+        {(page === "editor" || editorDirty) && (
+          <div className={page === "editor" ? "" : "hidden"}>
+            <EditorPage onDirtyChange={setEditorDirty} />
+          </div>
+        )}
         {page === "history" && <HistoryPage onNavigate={setPage} />}
       </main>
     </div>
