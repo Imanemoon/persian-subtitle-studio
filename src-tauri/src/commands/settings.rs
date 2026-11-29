@@ -1,14 +1,17 @@
-//! دستورات دریافت و ذخیره تنظیمات + مدیریت پروفایل‌ها.
+//! دستورات دریافت و ذخیره تنظیمات + بازکردن صفحهٔ رسمی کلیدهای API.
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::models::NamingPreview;
-use crate::settings::{ProcessingProfile, Settings};
+use crate::settings::Settings;
 use crate::state::{AppPaths, AppState};
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Settings {
-    state.settings.lock().unwrap().clone()
+    state
+        .settings
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
 }
 
 #[tauri::command]
@@ -27,15 +30,6 @@ pub fn save_settings(
         .update_check
         .clone();
 
-    if let Some(root) = &clean.root_folder {
-        if !std::path::Path::new(root).is_dir() {
-            crate::logging::warn(
-                "settings",
-                &format!("پوشه ریشه تنظیم‌شده وجود ندارد: {root}"),
-            );
-        }
-    }
-
     clean.validate_hardsub_typographies()?;
     let paths = app.state::<AppPaths>();
     crate::settings::save(&paths.config_dir, &clean)?;
@@ -44,89 +38,52 @@ pub fn save_settings(
     Ok(clean)
 }
 
-/// ذخیرهٔ کل فهرست پروفایل‌ها — ایجاد/ویرایش/تکثیر/حذف/تغییر نام همه از
-/// همین مرز می‌گذرند تا اعتبارسنجی و شناسه‌گذاری backend-owned بماند.
-/// پروفایل فعالِ حذف‌شده پاک می‌شود؛ مقادیر مؤثر هرگز اینجا تغییر نمی‌کنند
-/// (اعمال پروفایل کار `apply_profile` است).
-#[tauri::command]
-pub fn save_profiles(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    profiles: Vec<ProcessingProfile>,
-) -> Result<Settings, String> {
-    let normalized = crate::settings::normalize_profiles(profiles)?;
-
-    let paths = app.state::<AppPaths>();
-    let mut clean = state.settings.lock().unwrap().clone();
-    clean.profiles = normalized;
-    clean = clean.sanitized();
-    crate::settings::save(&paths.config_dir, &clean)?;
-    *state.settings.lock().unwrap() = clean.clone();
-    crate::logging::info(
-        "settings",
-        &format!(
-            "فهرست پروفایل‌ها ذخیره شد — {} پروفایل",
-            clean.profiles.len()
-        ),
-    );
-    Ok(clean)
+/// URLهای رسمی دریافت کلید API — فقط همین دو آدرس مجازند؛ ورودی فرانت هرگز
+/// URL نیست (فقط شناسهٔ provider) تا هیچ لینک غیررسمی یا تزریقی باز نشود.
+/// - SubSource: کلید از صفحهٔ پروفایل حساب کاربری در سایت رسمی ساخته می‌شود.
+/// - OpenSubtitles: صفحهٔ رسمی API keys در opensubtitles.com.
+fn provider_api_page_url(provider: &str) -> Option<&'static str> {
+    match provider {
+        "subsource" => Some("https://subsource.net/"),
+        "opensubtitles" => Some("https://www.opensubtitles.com/en/apikeys"),
+        _ => None,
+    }
 }
 
-/// اعمال پروفایل روی مقادیر مؤثر — `None` فقط انتخاب را جداسازی می‌کند
-/// (مقادیر فعلی دست‌نخورده). شناسهٔ نامعتبر → Err صریح.
+/// بازکردن صفحهٔ رسمی دریافت کلید API در مرورگر — بدون shell؛ همان الگوی
+/// امن `open_release_page` (مسیر مستقیم explorer.exe، URL از allowlist ثابت
+/// بک‌اند می‌آید نه از ورودی کاربر).
 #[tauri::command]
-pub fn apply_profile(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    profile_id: Option<String>,
-) -> Result<Settings, String> {
-    let paths = app.state::<AppPaths>();
-    let mut clean = state.settings.lock().unwrap().clone();
-    clean.apply_profile_core(profile_id.as_deref())?;
-    clean = clean.sanitized();
-    crate::settings::save(&paths.config_dir, &clean)?;
-    *state.settings.lock().unwrap() = clean.clone();
+pub fn open_provider_api_page(provider: String) -> Result<(), String> {
+    let url = provider_api_page_url(&provider).ok_or_else(|| {
+        format!("شناسهٔ provider ناشناخته است: {provider} — فقط subsource و opensubtitles مجازند.")
+    })?;
     crate::logging::info(
         "settings",
-        &match profile_id.as_deref() {
-            Some(id) => format!("پروفایل اعمال شد: {id}"),
-            None => "انتخاب پروفایل جداسازی شد — مقادیر مؤثر دست‌نخورده ماندند".into(),
-        },
+        &format!("بازکردن صفحهٔ رسمی کلید API برای {provider}"),
     );
-    Ok(clean)
+    std::process::Command::new("explorer")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("بازکردن مرورگر ناموفق بود: {e}"))
 }
 
-/// پیش‌نمایش قطعی قالب نام روی متادیتای نمونه — فقط رندر رشته؛ هیچ
-/// مسیری ساخته نمی‌شود و هیچ فایلی لمس نمی‌شود. قالب نامعتبر → Err.
-#[tauri::command]
-pub fn preview_sidecar_name(
-    template: String,
-    video_name: String,
-    show: Option<String>,
-    season: Option<u32>,
-    episode: Option<u32>,
-) -> Result<NamingPreview, String> {
-    crate::output_naming::validate_template(&template)?;
-    let stem = std::path::Path::new(video_name.trim())
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| video_name.trim().to_string());
-    let ctx = crate::output_naming::OutputNameContext {
-        name: stem.clone(),
-        show,
-        season,
-        episode,
-        parent: "SampleFolder".into(),
-    };
-    match crate::output_naming::render_base(&template, &ctx) {
-        Some(base) => Ok(NamingPreview {
-            file_name: format!("{base}.fa.synced.srt"),
-            fell_back: false,
-        }),
-        // متادیتای گم‌شده → پیش‌نمایش همان fallback قطعی موتور
-        None => Ok(NamingPreview {
-            file_name: format!("{stem}.fa.synced.srt"),
-            fell_back: true,
-        }),
+#[cfg(test)]
+mod tests {
+    use super::provider_api_page_url;
+
+    #[test]
+    fn provider_urls_are_official_and_https() {
+        assert_eq!(
+            provider_api_page_url("subsource"),
+            Some("https://subsource.net/")
+        );
+        assert_eq!(
+            provider_api_page_url("opensubtitles"),
+            Some("https://www.opensubtitles.com/en/apikeys")
+        );
+        assert_eq!(provider_api_page_url("unknown"), None);
+        assert_eq!(provider_api_page_url(""), None);
     }
 }

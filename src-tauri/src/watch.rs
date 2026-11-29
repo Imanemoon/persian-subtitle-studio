@@ -784,8 +784,6 @@ mod tests {
             run_id: "run-hist".into(),
             auto_mode: true,
             retry_of: None,
-            profile_id: None,
-            profile_name: None,
             completed_at_ms: 1,
             duration_ms: 0,
             items: Vec::new(),

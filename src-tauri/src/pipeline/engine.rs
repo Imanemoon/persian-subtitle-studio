@@ -23,6 +23,11 @@ use super::types::{
 };
 use super::{PipelineControl, WaitExit};
 
+/// سقف نردبان استراتژی‌های سینک به‌ازای هر ویدیو در یک اجرا — ثابت داخلی،
+/// نه تنظیم کاربر. نردبان ترتیب اعتماد را در `sync/cli.rs` تعریف می‌کند و
+/// هر تلاش با گیت کیفیت واقعی اعتبارسنجی می‌شود.
+pub(crate) const AUTO_MAX_SYNC_ATTEMPTS: usize = 2;
+
 /// خطای سطح run — پس از هر Err، آیتم‌های باز mark می‌شوند و run_worker
 /// خلاصهٔ نهایی را از snapshot می‌سازد (nested result — panic جدا از Err).
 #[derive(Debug)]
@@ -222,9 +227,6 @@ fn summary_from_control(
         key_store_error: g.key_store_error.clone(),
         duration_ms: control.started.elapsed().as_millis() as u64,
         ephemeral: true,
-        profile_id: g.profile_id.clone(),
-        profile_name: g.profile_name.clone(),
-        naming_template: g.naming_template.clone(),
     }
     .with_message(message.into())
 }
@@ -312,8 +314,6 @@ fn history_input_from_summary(
         run_id: summary.run_id.clone(),
         auto_mode,
         retry_of: history.retry_of.clone(),
-        profile_id: summary.profile_id.clone(),
-        profile_name: summary.profile_name.clone(),
         completed_at_ms: now_epoch_ms(),
         duration_ms: summary.duration_ms,
         items,
@@ -395,43 +395,28 @@ pub(crate) fn run_pipeline_body(
     let settings = state.settings.lock().unwrap().clone();
     let sync_workers = settings.processing.sync_workers.max(1) as usize;
     let softsub_mode = settings.processing.subtitle_output_mode == SubtitleOutputMode::SoftSub;
-    // حالت اتوماسیون — Interactive رفتار فعلی، Auto سیاست بک‌اند را فعال می‌کند
-    let auto_mode = settings.automation.mode == crate::settings::AutomationMode::Auto;
-    let max_sync_attempts = settings.automation.max_sync_attempts.max(1) as usize;
-    // snapshot پروفایل فعال + قالب نام — فقط از همین clone خوانده می‌شود؛
-    // تغییر تنظیمات وسط run روی این اجرا اثر ندارد
-    let naming = settings.naming.clone();
-    let profile_name = settings
-        .active_profile_id
-        .as_ref()
-        .and_then(|id| settings.profiles.iter().find(|p| &p.id == id))
-        .map(|p| p.name.clone());
-    control.set_profile_snapshot(
-        settings.active_profile_id.clone(),
-        profile_name,
-        naming.synced_sidecar_base.clone(),
-    );
+    // سیاست پردازش یکتا: خودکار — تصمیم‌های امنِ بااطمینان بک‌اند خودش می‌گیرد
+    // (با ثبت دلیل در autoDecision) و موارد نامطمئن به NeedsReview می‌رود؛
+    // هرگز حدس نامطمئن نمی‌زند و هیچ مانع تصمیم وسط پردازش بالا نمی‌آید.
+    // سقف نردبان سینک هم ثابت داخلی است، نه تنظیم کاربر.
+    let auto_mode = true;
+    let max_sync_attempts = AUTO_MAX_SYNC_ATTEMPTS;
     let _tools = resolve_all_tools(state);
     ensure_running()?;
 
     // ---- S1: Scanning ----
     control.set_stage(PipelineStage::Scanning);
     push_state!("اسکن دقیق فایل‌های انتخاب‌شده…");
-    let scan_out = crate::scanner::scan_selected_files(
-        &paths,
-        &settings.excluded_folders,
-        &cancel,
-        &mut |p| {
-            control.set_current_file(Some(p.current_path.clone()));
-            control.set_message(format!("اسکن: {}", p.current_path));
-            super::emit_to(
-                sink,
-                PipelineEvent::State {
-                    snapshot: control.snapshot(),
-                },
-            );
-        },
-    );
+    let scan_out = crate::scanner::scan_selected_files(&paths, &cancel, &mut |p| {
+        control.set_current_file(Some(p.current_path.clone()));
+        control.set_message(format!("اسکن: {}", p.current_path));
+        super::emit_to(
+            sink,
+            PipelineEvent::State {
+                snapshot: control.snapshot(),
+            },
+        );
+    });
     if scan_out.summary.cancelled {
         mark_all_cancelled(control);
         return Err(PipelineError::Cancelled);
@@ -1375,7 +1360,9 @@ pub(crate) fn run_pipeline_body(
     if let Some(exe) = &seven_zip {
         let requests: Vec<crate::archive::types::ArchiveExecuteRequest> = items
             .iter()
-            .filter(|rt| !rt.archive_sources.is_empty())
+            // آیتم‌هایی که در S6 نتیجهٔ قطعی گرفته‌اند (مثلاً NeedsReview سیاست
+            // خودکار روی ابهام آرشیو) هرگز در S7 دوباره اجرا و بازنویسی نمی‌شوند
+            .filter(|rt| !rt.archive_sources.is_empty() && rt.outcome.is_none())
             .filter_map(|rt| {
                 let source = rt.archive_sources.first()?.clone();
                 let selection = rt.artifacts.pre_selection.as_ref().map(|pre| {
@@ -2077,20 +2064,10 @@ pub(crate) fn run_pipeline_body(
                     continue;
                 }
 
-                // نام خروجی از قالب مؤثر run (snapshot S0) — همیشه زیر پوشهٔ
-                // خود ویدیو با پسوند قراردادی حفظ‌شده؛ تعارض مثل سابق
-                // از مسیر no-overwrite (create_new) با حفظ هر دو فایل می‌گذرد
-                let target = {
-                    let entry = crate::commands::media::get_entry(state, &rt.video_path);
-                    let ctx = entry
-                        .as_ref()
-                        .map(crate::output_naming::OutputNameContext::from_entry);
-                    crate::output_naming::synced_sidecar_target(
-                        &video,
-                        ctx.as_ref(),
-                        &naming.synced_sidecar_base,
-                    )
-                };
+                // نام خروجی قرارداد ثابت دارد: هم‌نام خود ویدیو با پسوند
+                // قراردادی حفظ‌شده؛ تعارض مثل سابق از مسیر no-overwrite
+                // (create_new) با حفظ هر دو فایل می‌گذرد
+                let target = crate::output_naming::synced_sidecar_target(&video);
                 match crate::archive::placement::place_subtitle(&candidate, &target) {
                     Ok(_) => {
                         // workspace فقط پس از جانمایی موفق حذف می‌شود
@@ -2178,9 +2155,6 @@ pub(crate) fn run_pipeline_body(
             key_store_error: g.key_store_error.clone(),
             duration_ms,
             ephemeral: true,
-            profile_id: g.profile_id.clone(),
-            profile_name: g.profile_name.clone(),
-            naming_template: g.naming_template.clone(),
         }
     };
     super::emit_to(

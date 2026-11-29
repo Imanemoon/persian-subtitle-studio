@@ -37,21 +37,11 @@ pub fn check_history_precheck(
 /// `retry_history_entry` دوباره از نو اعتبارسنجی می‌کند (fail-closed).
 #[tauri::command]
 pub fn validate_history_retry(
-    state: State<'_, AppState>,
     paths: State<'_, AppPaths>,
     entry_id: String,
 ) -> Result<RetryValidation, String> {
-    let settings = state.settings.lock().unwrap_or_else(|p| p.into_inner());
-    let active_profile_id = settings.active_profile_id.clone();
-    let active_auto_mode = settings.automation.mode == crate::settings::AutomationMode::Auto;
-    drop(settings);
     let entries = crate::history::load_entries(&paths.data_dir.join("history"));
-    Ok(crate::history::validate_retry(
-        &entries,
-        &entry_id,
-        active_profile_id.as_deref(),
-        active_auto_mode,
-    ))
+    Ok(crate::history::validate_retry(&entries, &entry_id))
 }
 
 /// تلاش دوبارهٔ یک رکورد ناموفق — اعتبارسنجی از نو (هرگز اعتبار نمایشی به
@@ -64,20 +54,8 @@ pub fn retry_history_entry(
     entry_id: String,
 ) -> Result<PipelineSnapshot, String> {
     let paths = app.state::<AppPaths>();
-    let (active_profile_id, active_auto_mode) = {
-        let settings = state.settings.lock().unwrap_or_else(|p| p.into_inner());
-        (
-            settings.active_profile_id.clone(),
-            settings.automation.mode == crate::settings::AutomationMode::Auto,
-        )
-    };
     let entries = crate::history::load_entries(&paths.data_dir.join("history"));
-    let validation = crate::history::validate_retry(
-        &entries,
-        &entry_id,
-        active_profile_id.as_deref(),
-        active_auto_mode,
-    );
+    let validation = crate::history::validate_retry(&entries, &entry_id);
     let entry = match validation.entry {
         Some(entry) if validation.ok => entry,
         _ => {

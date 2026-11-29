@@ -21,13 +21,6 @@ pub fn start_scan(app: AppHandle, state: State<'_, AppState>, root: String) -> R
         return Err("مسیر انتخاب‌شده یک پوشه معتبر نیست.".into());
     }
 
-    let settings = state.settings.lock().unwrap().clone();
-    if let Some(hit) = scanner::root_contains_excluded(&root_path, &settings.excluded_folders) {
-        return Err(format!(
-            "مسیر انتخاب‌شده درون پوشه مستثنا «{hit}» قرار دارد."
-        ));
-    }
-
     crate::logging::info("scan", &format!("شروع اسکن: {}", root_path.display()));
 
     let app2 = app.clone();
@@ -42,12 +35,7 @@ pub fn start_scan(app: AppHandle, state: State<'_, AppState>, root: String) -> R
 
         let st = app2.state::<AppState>();
         // پرچم لغو مخصوص همین نسل اسکن — از گارد رزرو می‌آید
-        let out = scanner::scan_folder(
-            &root_path,
-            &settings.excluded_folders,
-            &scan_guard.cancel,
-            &mut throttle,
-        );
+        let out = scanner::scan_folder(&root_path, &scan_guard.cancel, &mut throttle);
 
         {
             let mut lib = st.library.lock().unwrap();
