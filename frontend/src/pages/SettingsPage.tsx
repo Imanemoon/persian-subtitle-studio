@@ -86,6 +86,51 @@ export function SettingsPage() {
     [draft, settings],
   );
 
+  // ---- همهٔ hookها قبل از هر early return — ترتیب hookها بین renderها ثابت است ----
+
+  // پروفایل‌ها — همهٔ کنش‌ها از مرز backend می‌گذرند (اعتبارسنجی و id آنجا است)
+  const [profileBusy, setProfileBusy] = useState<string | null>(null);
+  const [profileMessage, setProfileMessage] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
+  /** نام برای «ایجاد از مقادیر فعلی» و «تغییر نام» — یک input مشترک ساده */
+  const [profileNameInput, setProfileNameInput] = useState("");
+
+  // پیش‌نمایش قالب نام — رندر قطعی از backend، هرگز از فرانت
+  const [namingPreview, setNamingPreview] = useState<NamingPreview | null>(null);
+  const [namingPreviewError, setNamingPreviewError] = useState<string | null>(null);
+
+  /** پروفایل انتخاب‌شده برای مدیریت — پیش‌فرض همان پروفایل فعال */
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!draft) return;
+    let cancelled = false;
+    const template = draft.naming.syncedSidecarBase;
+    api
+      .previewSidecarName({
+        template,
+        videoName: "Show.S01E05.1080p.mkv",
+        show: "Show",
+        season: 1,
+        episode: 5,
+      })
+      .then((preview) => {
+        if (!cancelled) {
+          setNamingPreview(preview);
+          setNamingPreviewError(null);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setNamingPreview(null);
+          setNamingPreviewError(String(e));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // پیش‌نمایش فقط به قالب وابسته است — نمونه ثابت و نماینده است
+  }, [draft?.naming.syncedSidecarBase]);
+
   if (!draft) {
     return (
       <div className="mx-auto max-w-4xl p-6">
@@ -131,13 +176,6 @@ export function SettingsPage() {
     }
   };
 
-  // ---- پروفایل‌ها — همهٔ کنش‌ها از مرز backend می‌گذرند (اعتبارسنجی و id آنجا است) ----
-
-  const [profileBusy, setProfileBusy] = useState<string | null>(null);
-  const [profileMessage, setProfileMessage] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
-  /** نام برای «ایجاد از مقادیر فعلی» و «تغییر نام» — یک input مشترک ساده */
-  const [profileNameInput, setProfileNameInput] = useState("");
-
   const applyProfileMutation = async (profiles: ProcessingProfile[]) => {
     setProfileBusy("save");
     setProfileMessage(null);
@@ -157,8 +195,6 @@ export function SettingsPage() {
 
   const activeProfile = draft.profiles.find((p) => p.id === draft.activeProfileId) ?? null;
 
-  /** پروفایل انتخاب‌شده برای مدیریت — پیش‌فرض همان پروفایل فعال */
-  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const selectedProfile =
     draft.profiles.find((p) => p.id === selectedProfileId) ??
     draft.profiles.find((p) => p.id === draft.activeProfileId) ??
@@ -202,7 +238,7 @@ export function SettingsPage() {
   };
 
   const renameProfile = async () => {
-    if (!selectedProfile) return;
+    if (!draft || !selectedProfile) return;
     const name = profileNameInput.trim();
     if (!name) {
       setProfileMessage({ tone: "danger", text: "برای تغییر نام، نام جدید را بنویسید." });
@@ -219,7 +255,7 @@ export function SettingsPage() {
   };
 
   const deleteSelectedProfile = async () => {
-    if (!selectedProfile) return;
+    if (!draft || !selectedProfile) return;
     if (selectedProfile.builtIn) {
       setProfileMessage({ tone: "danger", text: "پروفایل پیش‌فرض قابل حذف نیست — همیشه یک پیکربندی قابل استفاده باید بماند." });
       return;
@@ -253,39 +289,6 @@ export function SettingsPage() {
     }
   };
 
-  // ---- پیش‌نمایش قالب نام — رندر قطعی از backend، هرگز از فرانت ----
-
-  const [namingPreview, setNamingPreview] = useState<NamingPreview | null>(null);
-  const [namingPreviewError, setNamingPreviewError] = useState<string | null>(null);
-  const PREVIEW_SAMPLE = {
-    videoName: "Show.S01E05.1080p.mkv",
-    show: "Show",
-    season: 1,
-    episode: 5,
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-    const template = draft.naming.syncedSidecarBase;
-    api
-      .previewSidecarName({ template, ...PREVIEW_SAMPLE })
-      .then((preview) => {
-        if (!cancelled) {
-          setNamingPreview(preview);
-          setNamingPreviewError(null);
-        }
-      })
-      .catch((e) => {
-        if (!cancelled) {
-          setNamingPreview(null);
-          setNamingPreviewError(String(e));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-    // پیش‌نمایش فقط به قالب وابسته است — نمونه ثابت و نماینده است
-  }, [draft.naming.syncedSidecarBase]);
 
   const toolStatus = (key: keyof ToolPathOverrides) => {
     const id = key === "sevenZip" ? "sevenZip" : key;
@@ -1259,6 +1262,7 @@ export function SettingsPage() {
       </Card>
     </div>
   );
+}
 
 /** کارت بررسی به‌روزرسانی — وضعیت‌ها از useUpdater؛ بررسی دستی همیشه شبکه. */
 function UpdateSection() {
@@ -1644,6 +1648,4 @@ function OsKeySection() {
       )}
     </div>
   );
-}
-
 }

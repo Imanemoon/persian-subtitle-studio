@@ -7,6 +7,7 @@ interface Props {
 
 interface State {
   error: Error | null;
+  info: ErrorInfo | null;
 }
 
 /**
@@ -15,15 +16,16 @@ interface State {
  * برنامه تلاش دوباره کند یا صفحه را از نو بارگذاری کند.
  */
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { error: null };
+  state: State = { error: null, info: null };
 
   static getDerivedStateFromError(error: Error): State {
-    return { error };
+    return { error, info: null };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     // لاگ فقط برای تشخیص — هیچ داده‌ای به بیرون فرستاده نمی‌شود.
     console.error("خطای رندر رابط کاربری:", error, info.componentStack);
+    this.setState({ info });
   }
 
   private retry = () => {
@@ -78,6 +80,8 @@ export class ErrorBoundary extends Component<Props, State> {
             className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-line bg-surface-2 p-3 font-mono"
           >
             {error.message || String(error)}
+            {"\n\n--- component stack ---\n"}
+            {this.state.info?.componentStack ?? "(ندارد)"}
           </pre>
         </details>
       </div>
