@@ -135,6 +135,10 @@ fn run_install(
                 cancel,
             )
             .and_then(|inst| {
+                // گرم‌کردن با timeout بلند — اولین اجرای python در venv تازه کند است و
+                // probe ۸ ثانیه‌ایِ UI به‌اشتیاق «خراب» می‌بیند؛ اینجا usable بودن
+                // تازه‌نصب صادقانه آزموده می‌شود (شکستش نصب را fail نمی‌کند)
+                let _ = crate::tools::warm_up_probe("ffsubsync", &inst.ffs_path);
                 update_tool_paths(app, |s| {
                     s.tool_paths.ffsubsync = Some(inst.ffs_path.display().to_string());
                 })?;

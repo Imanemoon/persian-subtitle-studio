@@ -228,8 +228,49 @@ fn detect(
     }
 }
 
+/// گرم‌کردن قطعی یک ابزار تازه‌نصب‌شده با timeout بلندتر از probe عادی —
+/// پس از نصب، اولین اجرا ممکن است کند باشد (مثلاً cold-start مفسر Python در
+/// venv ffsubsync) و probe ۸ ثانیه‌ایِ detect به‌اشتباه «خراب» ببیند.
+/// نتیجه فقط لاگ می‌شود؛ شکست گرم‌کردن خطای نصب نیست.
+pub fn warm_up_probe(id: &str, exe: &Path) -> Result<String, String> {
+    let (args, usage_tolerant): (&[&str], bool) = match id {
+        "ffmpeg" | "ffprobe" => (&["-version"], false),
+        "sevenZip" => (&["i"], false),
+        "subsource" => (&["--help"], true),
+        "ffsubsync" => (&["--help"], true),
+        other => return Err(format!("شناسهٔ ابزار ناشناخته: {other}")),
+    };
+    let result = run_probe_with_timeout(exe, args, usage_tolerant, Duration::from_secs(45));
+    match &result {
+        Ok(_) => crate::logging::info(
+            "setup",
+            &format!(
+                "گرم‌کردن {} موفق بود — ابزار تازه‌نصب قابل اجراست",
+                display_name(id)
+            ),
+        ),
+        Err(err) => crate::logging::warn(
+            "setup",
+            &format!(
+                "گرم‌کردن {} ناموفق بود (نصب ادامه دارد؛ probe بعدی دوباره می‌آزماید): {err}",
+                display_name(id)
+            ),
+        ),
+    }
+    result
+}
+
 /// اجرای یک دستور سبک برای اطمینان از سلامت ابزار و گرفتن شماره نسخه.
 fn run_probe(exe: &Path, args: &[&str], usage_tolerant: bool) -> Result<String, String> {
+    run_probe_with_timeout(exe, args, usage_tolerant, PROBE_TIMEOUT)
+}
+
+fn run_probe_with_timeout(
+    exe: &Path,
+    args: &[&str],
+    usage_tolerant: bool,
+    timeout: Duration,
+) -> Result<String, String> {
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -259,7 +300,7 @@ fn run_probe(exe: &Path, args: &[&str], usage_tolerant: bool) -> Result<String, 
         s
     });
 
-    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
