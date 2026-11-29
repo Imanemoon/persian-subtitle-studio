@@ -7,8 +7,6 @@ import type {
   ExtractionPlan,
   ExtractionPlanItem,
   LogEntry,
-  NamingPreview,
-  ProcessingProfile,
   ScanSummary,
   Settings,
   SubtitleCue,
@@ -54,19 +52,10 @@ export const api = {
   saveSettings: (settings: Settings) =>
     invoke<Settings>("save_settings", { settings }),
 
-  // ---- پروفایل‌های پردازش — اعتبارسنجی و شناسه‌گذاری backend-owned است؛
-  // فرانت هرگز خودش id یا مسیر خروجی نمی‌سازد ----
-  saveProfiles: (profiles: ProcessingProfile[]) =>
-    invoke<Settings>("save_profiles", { profiles }),
-  applyProfile: (profileId: string | null) =>
-    invoke<Settings>("apply_profile", { profileId }),
-  previewSidecarName: (input: {
-    template: string;
-    videoName: string;
-    show: string | null;
-    season: number | null;
-    episode: number | null;
-  }) => invoke<NamingPreview>("preview_sidecar_name", input),
+  /** بازکردن صفحهٔ رسمی دریافت کلید API — URL در بک‌اند از allowlist ثابت
+   * می‌آید؛ فرانت فقط شناسهٔ provider را می‌فرستد */
+  openProviderApiPage: (provider: "subsource" | "opensubtitles") =>
+    invoke<void>("open_provider_api_page", { provider }),
 
   // ---- فاز ۳: encoding لوکال، ویرایشگر SRT و فونت هاردساب ----
   /** انتخاب فایل فونت (ttf/otf/ttc) — مسیر برای fontsdir هاردساب */

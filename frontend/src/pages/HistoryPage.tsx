@@ -217,8 +217,6 @@ export function HistoryPage({ onNavigate }: { onNavigate: (page: PageId) => void
                       </div>
                       <div className="text-start text-[11px] text-ink-3">
                         {formatTimestamp(entry.completedAtMs)}
-                        {entry.profileName && <> • پروفایل: {entry.profileName}</>}
-                        {entry.autoMode && <> • خودکار</>}
                         {entry.retryOf && <> • تلاش دوباره</>}
                       </div>
                     </div>

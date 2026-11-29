@@ -29,9 +29,8 @@ export interface HistoryEntry {
   syncStrategy?: string;
   /** برچسب مرحلهٔ pipeline هنگام ثبت نتیجه — با PIPELINE_STAGE_LABELS خوانا می‌شود */
   failureStage?: string;
+  /** سیاست پردازش در لحظهٔ اجرا — همیشه true در نسخه‌های جدید */
   autoMode: boolean;
-  profileId?: string;
-  profileName?: string;
   videoSize?: number;
 }
 

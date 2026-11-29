@@ -68,12 +68,6 @@ export function PrecheckModal({
                     : "فقط مسیر یکسان (حجم آن زمان معلوم نبود)"}
                   <span className="mx-1">•</span>
                   {formatTimestamp(entry.completedAtMs)}
-                  {entry.profileName && (
-                    <>
-                      <span className="mx-1">•</span>
-                      پروفایل: {entry.profileName}
-                    </>
-                  )}
                 </div>
                 {entry.outputPath && (
                   <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-emerald-300/80">
