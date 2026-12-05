@@ -8,18 +8,158 @@
 //! - امتیازدهی با قراردادهای موجود پروژه: تطبیق فصل/قسمت از
 //!   `scanner::naming::parse_episode_identity`، tier کیفیت از همان
 //!   ترتیب `archive::matching::quality_of`. زیر آستانه → NeedsReview.
-//! - HTTP از یک seam تزریقی می‌آید (`OsFetch`) — تست‌ها هرگز شبکه نمی‌زنند؛
-//!   production همان `ureq_fetch` است (timeout دار، بدون retry).
+//! - HTTP از یک seam تزریقی می‌آید (`HttpFetchKind`) — تست‌ها هرگز شبکه
+//!   نمی‌زنند؛ production همان `ureq_fetch` است (timeout دار، بدون retry).
+//! - منابع: Podnapisi (کلید-آزاد)، OpenSubtitles و SubDL (کلید اختیاری در
+//!   Credential Manager). ترتیب جست‌وجو از `ranking` می‌آید: وزن پایهٔ ثابت
+//!   + آمار محدود اخیر؛ هیچ منبعی حذف دائمی نمی‌شود.
 //!
 //! جایگاه در pipeline: مرحلهٔ `ProviderSearch` بعد از آرشیوها فقط برای
 //! ویدیوهایی که هنوز زیرنویسی ندارند؛ SubSource قبلاً در S5 batch اجرا
 //! شده و گزارشش به همین orchestrator پاس می‌شود.
 
 pub mod opensubtitles;
+pub mod podnapisi;
+pub mod ranking;
+pub mod subdl;
+
+use std::io::Read;
 
 use serde::{Deserialize, Serialize};
 
 use crate::scanner::naming::clean_show_name;
+
+// ---------------------------------------------------------------------
+// seam HTTP یکتا برای همهٔ Providerها
+// ---------------------------------------------------------------------
+
+/// درخواست HTTP انتزاعی — همهٔ Providerها روی همین seam می‌روند؛
+/// تست‌ها خروجی fixture می‌دهند و production همان `ureq_fetch` است.
+pub struct HttpRequest {
+    pub method: &'static str,
+    pub url: String,
+    /// هدرهای Provider-محور (Api-Key/User-Agent/Accept) — production ترتیب حفظ می‌کند.
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+pub struct HttpResponse {
+    pub status: u16,
+    /// بایت‌ها — downloadهای ZIP باینری‌اند؛ متن با utf8 خوانده می‌شود.
+    pub body: Vec<u8>,
+}
+
+/// seam شبکه — production: `ureq_fetch`؛ تست: closure با fixture.
+pub type HttpFetch<'a> =
+    &'a (dyn Fn(&HttpRequest) -> Result<HttpResponse, ProviderError> + Send + Sync);
+
+/// حالت فچ — production از ureq؛ تست از تزریق.
+#[derive(Clone, Copy)]
+pub enum HttpFetchKind<'a> {
+    Production,
+    Injected(HttpFetch<'a>),
+}
+
+impl HttpFetchKind<'_> {
+    pub fn call(&self, request: &HttpRequest) -> Result<HttpResponse, ProviderError> {
+        match self {
+            HttpFetchKind::Production => ureq_fetch(request),
+            HttpFetchKind::Injected(fetch) => fetch(request),
+        }
+    }
+}
+
+/// فچ production با ureq — timeout دار، بدون retry، بدون shell؛
+/// پاسخ کامل (حتی باینری ZIP) را می‌خواند.
+pub fn ureq_fetch(request: &HttpRequest) -> Result<HttpResponse, ProviderError> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .build();
+    let call = match request.method {
+        "GET" => agent.get(&request.url),
+        "POST" => agent.post(&request.url),
+        _ => {
+            return Err(ProviderError::new(
+                ProviderErrorKind::InvalidResponse,
+                format!("متد HTTP پشتیبانی‌نشده: {}", request.method),
+            ))
+        }
+    };
+    let mut call = call.set("Accept-Encoding", "identity");
+    for (name, value) in &request.headers {
+        call = call.set(name, value);
+    }
+    let call = if request.body.is_some() {
+        call.set("Content-Type", "application/json")
+    } else {
+        call
+    };
+    let response = if let Some(body) = &request.body {
+        call.send_bytes(body)
+    } else {
+        call.call()
+    };
+    match response {
+        Ok(ok) => {
+            let status = ok.status();
+            let mut bytes = Vec::new();
+            ok.into_reader()
+                .take(64 * 1024 * 1024)
+                .read_to_end(&mut bytes)
+                .map_err(|e| {
+                    ProviderError::new(
+                        ProviderErrorKind::Network,
+                        format!("خواندن پاسخ ناموفق بود: {e}"),
+                    )
+                })?;
+            Ok(HttpResponse {
+                status,
+                body: bytes,
+            })
+        }
+        Err(ureq::Error::Status(code, response)) => {
+            let mut bytes = Vec::new();
+            let _ = std::io::Read::take(response.into_reader(), 1 << 20).read_to_end(&mut bytes);
+            Err(ProviderError::new(
+                map_status_kind(code),
+                format!("پاسخ HTTP {code} از منبع"),
+            ))
+        }
+        Err(ureq::Error::Transport(t)) => Err(ProviderError::new(
+            ProviderErrorKind::Network,
+            format!("خطای شبکه: {t}"),
+        )),
+    }
+}
+
+/// timeout درخواست‌های HTTP همهٔ منابع
+pub const REQUEST_TIMEOUT_SECS: u64 = 20;
+
+/// User-Agent همهٔ منابع — نسخهٔ برنامه برای شفافیت نزد سرویس‌ها.
+pub const USER_AGENT: &str = concat!("SubSyncStudio/", env!("CARGO_PKG_VERSION"));
+
+/// escape مینیمال کامپوننت URL — فقط کاراکترهای غیر-safe؛ بدون هیچ عبارت‌سازی.
+pub fn urlencode_component(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn map_status_kind(status: u16) -> ProviderErrorKind {
+    match status {
+        401 | 403 => ProviderErrorKind::AuthenticationRequired,
+        429 => ProviderErrorKind::RateLimited,
+        500..=599 => ProviderErrorKind::Server,
+        _ => ProviderErrorKind::InvalidResponse,
+    }
+}
 
 // ---------------------------------------------------------------------
 // مدل استاندارد نتایج
@@ -50,12 +190,8 @@ pub struct NormalizedSubtitleResult {
     pub notes: Option<String>,
 }
 
-/// hint دانلود — opaque برای فرانت؛ فقط backend معنایش را می‌داند.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DownloadHint {
-    /// OpenSubtitles — file_id برای POST /downloads
-    OpenSubtitlesFileId(u64),
-}
+/// ترتیب پیش‌فرض قطعی منابع وقتی دادهٔ تاریخی کافی نیست — قوی‌تر اول.
+pub const DEFAULT_PROVIDER_ORDER: [&str; 4] = ["subsource", "podnapisi", "opensubtitles", "subdl"];
 
 /// گزارش وضعیت یک Provider برای این جست‌وجو — خطا نتیجهٔ بقیه را نمی‌شکند.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -249,9 +385,12 @@ pub fn rank_results(
 }
 
 /// حذف نتایج تکراری — رلیز یکسان (بدون حساسیت به اندازه/فاصله) → بهترین.
+///
+/// ترتیب ورودی حفظ می‌شود (نه HashMap): ورودی به ترتیب رتبهٔ منابع آمده و
+/// خروجی قطعی باید همین ترتیب را نگه دارد؛ tie-break رتبه‌بندی هم پایدار بماند.
 pub fn dedup_results(results: &[NormalizedSubtitleResult]) -> Vec<NormalizedSubtitleResult> {
-    let mut seen: std::collections::HashMap<String, NormalizedSubtitleResult> =
-        std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut deduped = Vec::with_capacity(results.len());
     for result in results {
         // رلیز یکسان (نرمال‌شده) = همان زیرنویس تکراری؛ بدون رلیز، ادغام
         // بی‌مورد است (شواهد کافی برای تطبیق نیست) → result_id متمایز می‌کند
@@ -268,9 +407,11 @@ pub fn dedup_results(results: &[NormalizedSubtitleResult]) -> Vec<NormalizedSubt
                 .join(" "),
             None => format!("id:{}", result.result_id),
         };
-        seen.entry(key).or_insert_with(|| result.clone());
+        if seen.insert(key) {
+            deduped.push(result.clone());
+        }
     }
-    seen.into_values().collect()
+    deduped
 }
 
 #[cfg(test)]
@@ -414,6 +555,34 @@ mod tests {
         let deduped = dedup_results(&[a, b]);
         assert_eq!(deduped.len(), 1);
         assert_eq!(deduped[0].result_id, "1");
+    }
+
+    #[test]
+    fn dedup_preserves_input_order_for_distinct_results() {
+        // ترتیب منابع (رتبه‌بندی) باید بعد از dedup هم قطعی و حفظ‌شده بماند؛
+        // HashMap قبلی ترتیب را تصادفی می‌کرد و tie-break را غیرقطعی می‌ساخت.
+        let first = result(
+            "podnapisi",
+            "10",
+            Some("Show"),
+            Some(1),
+            Some(5),
+            None,
+            None,
+        );
+        let second = result(
+            "opensubtitles",
+            "20",
+            Some("Show"),
+            Some(1),
+            Some(5),
+            None,
+            None,
+        );
+        let deduped = dedup_results(&[first, second]);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].result_id, "10");
+        assert_eq!(deduped[1].result_id, "20");
     }
 
     #[test]

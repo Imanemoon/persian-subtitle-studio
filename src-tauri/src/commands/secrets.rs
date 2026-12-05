@@ -195,3 +195,48 @@ pub fn delete_opensubtitles_api_key() -> Result<(), String> {
     }
     result
 }
+
+// ---------------------------------------------------------------------------
+// SubDL API key — اختیاری؛ همان الگوی امنیتی Credential Manager
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn set_subdl_api_key(api_key: String) -> Result<(), String> {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return Err("مقدار API key خالی است.".into());
+    }
+    let result = crate::providers::subdl::store_api_key(trimmed);
+    match &result {
+        Ok(()) => crate::logging::info("secrets", "کلید SubDL در Credential Manager ذخیره شد"),
+        Err(err) => {
+            crate::logging::error("secrets", &format!("ذخیرهٔ کلید SubDL ناموفق بود: {err}"))
+        }
+    }
+    result
+}
+
+#[tauri::command]
+pub fn has_subdl_api_key() -> bool {
+    match crate::providers::subdl::retrieve_api_key() {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(err) => {
+            crate::logging::error(
+                "secrets",
+                &format!("خواندن وضعیت کلید SubDL ناموفق بود: {err}"),
+            );
+            false
+        }
+    }
+}
+
+#[tauri::command]
+pub fn delete_subdl_api_key() -> Result<(), String> {
+    let result = crate::providers::subdl::delete_api_key();
+    match &result {
+        Ok(()) => crate::logging::info("secrets", "کلید SubDL حذف شد"),
+        Err(err) => crate::logging::error("secrets", &format!("حذف کلید SubDL ناموفق بود: {err}")),
+    }
+    result
+}

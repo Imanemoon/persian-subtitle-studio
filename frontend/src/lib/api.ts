@@ -54,7 +54,7 @@ export const api = {
 
   /** بازکردن صفحهٔ رسمی دریافت کلید API — URL در بک‌اند از allowlist ثابت
    * می‌آید؛ فرانت فقط شناسهٔ provider را می‌فرستد */
-  openProviderApiPage: (provider: "subsource" | "opensubtitles") =>
+  openProviderApiPage: (provider: "subsource" | "opensubtitles" | "subdl") =>
     invoke<void>("open_provider_api_page", { provider }),
 
   // ---- فاز ۳: encoding لوکال، ویرایشگر SRT و فونت هاردساب ----
@@ -89,6 +89,10 @@ export const api = {
     invoke<boolean>("has_opensubtitles_api_key"),
   deleteOpenSubtitlesApiKey: () =>
     invoke<void>("delete_opensubtitles_api_key"),
+  setSubdlApiKey: (apiKey: string) =>
+    invoke<void>("set_subdl_api_key", { apiKey }),
+  hasSubdlApiKey: () => invoke<boolean>("has_subdl_api_key"),
+  deleteSubdlApiKey: () => invoke<void>("delete_subdl_api_key"),
   deleteSubsourceApiKey: () => invoke<void>("delete_subsource_api_key"),
 
   detectTools: () => invoke<ToolInfo[]>("detect_tools"),

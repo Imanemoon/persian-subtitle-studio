@@ -2356,36 +2356,65 @@ fn run_pipeline_with_provider(
             let download_body = fx.download_body.clone();
             let subtitle_body = fx.subtitle_body.clone();
             let search_status = fx.search_status;
-            // Arc leak امن در تست — closure باید lifetime pipeline داشته باشد
-            let fetch = move |request: &crate::providers::opensubtitles::OsHttpRequest| {
-                let status = if request.url.contains("/subtitles?") {
-                    search_status
-                } else {
-                    200
-                };
-                let body = if request.url.contains("/subtitles?") {
-                    search_body.clone()
-                } else if request.url.contains("/downloads") {
-                    download_body.clone()
-                } else {
-                    subtitle_body.clone()
-                };
-                Ok(crate::providers::opensubtitles::OsHttpResponse { status, body })
+            // Arc leak امن در تست — closure باید lifetime pipeline داشته باشد.
+            // OpenSubtitles با fixture پاسخ می‌دهد؛ دو منبع کلید-آزاد/کلیددار
+            // دیگر پاسخ خالی معتبر می‌دهند تا گزارش‌ها شفاف بمانند و هیچ
+            // درخواست واقعی شبکه‌ای انجام نشود. لینک دانلود موقت OpenSubtitles
+            // روی دامنهٔ جداست و باید بدنهٔ زیرنویس را برگرداند.
+            let fetch = move |request: &crate::providers::HttpRequest| {
+                let url = request.url.as_str();
+                if url.contains("api.opensubtitles.com") {
+                    let status = if url.contains("/subtitles?") {
+                        search_status
+                    } else {
+                        200
+                    };
+                    let body = if url.contains("/subtitles?") {
+                        search_body.clone()
+                    } else if url.contains("/downloads") {
+                        download_body.clone()
+                    } else {
+                        subtitle_body.clone()
+                    };
+                    return Ok(crate::providers::HttpResponse {
+                        status,
+                        body: body.into_bytes(),
+                    });
+                }
+                if url.contains("podnapisi.net") {
+                    return Ok(crate::providers::HttpResponse {
+                        status: 200,
+                        body: br#"{"data":[]}"#.to_vec(),
+                    });
+                }
+                if url.contains("subdl.com") {
+                    return Ok(crate::providers::HttpResponse {
+                        status: 200,
+                        body: br#"{"status":true,"subtitles":[]}"#.to_vec(),
+                    });
+                }
+                // لینک دانلود موقت OpenSubtitles (dl.example در fixture)
+                Ok(crate::providers::HttpResponse {
+                    status: 200,
+                    body: subtitle_body.clone().into_bytes(),
+                })
             };
-            let leaked: crate::providers::opensubtitles::OsFetch<'static> =
-                Box::leak(Box::new(fetch)
-                    as Box<
-                        dyn Fn(
-                                &crate::providers::opensubtitles::OsHttpRequest,
-                            ) -> Result<
-                                crate::providers::opensubtitles::OsHttpResponse,
-                                crate::providers::ProviderError,
-                            > + Send
-                            + Sync,
-                    >);
+            let leaked: crate::providers::HttpFetch<'static> = Box::leak(Box::new(fetch)
+                as Box<
+                    dyn Fn(
+                            &crate::providers::HttpRequest,
+                        ) -> Result<
+                            crate::providers::HttpResponse,
+                            crate::providers::ProviderError,
+                        > + Send
+                        + Sync,
+                >);
             super::engine::ProviderSearchIo {
-                api_key: String::from("test-key"),
-                fetch: crate::providers::opensubtitles::FetchKind::Injected(leaked),
+                os_api_key: fx.api_key.clone(),
+                subdl_api_key: None,
+                fetch: crate::providers::HttpFetchKind::Injected(leaked),
+                stats: None,
+                stats_dir: None,
             }
         });
         let io = PipelineIo {
@@ -2587,8 +2616,9 @@ fn provider_mismatched_episode_becomes_needs_review() {
     );
 }
 
-/// کلید تنظیم نشده → Provider گزارش NotConfigured می‌دهد؛ آیتم بدون تغییر
-/// باقی می‌ماند و pipeline کامل می‌شود (هیچ صف retryای شروع نمی‌شود).
+/// کلید OpenSubtitles تنظیم نشده → این منبع وارد چرخش نمی‌شود (بدون درخواست
+/// بیهوده)، ولی منبع کلید-آزاد جست‌وجو می‌شود؛ آیتم بدون تغییر باقی می‌ماند و
+/// pipeline کامل می‌شود (هیچ صف retryای شروع نمی‌شود).
 #[test]
 fn provider_without_key_is_reported_not_fatal() {
     let h = Harness::new("p4-provider-no-key");
@@ -2598,11 +2628,18 @@ fn provider_without_key_is_reported_not_fatal() {
     let video = h.video("Show.S01E07.mkv");
     h.probe_json(&video, JSON_NONE);
 
+    let fx = ProviderFixture {
+        api_key: String::new(), // کلید OpenSubtitles عمداً خالی
+        search_body: String::new(),
+        download_body: String::new(),
+        subtitle_body: String::new(),
+        search_status: 200,
+    };
     let run = run_pipeline_with_provider(
         Arc::clone(&h.state),
         vec![video.to_string_lossy().into_owned()],
         KeyChoice::Missing,
-        None, // provider غیرفعال
+        Some(fx),
     );
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
@@ -2611,12 +2648,22 @@ fn provider_without_key_is_reported_not_fatal() {
         .provider_search
         .as_ref()
         .expect("artifact");
-    let os = artifact
+    assert!(
+        artifact
+            .reports
+            .iter()
+            .all(|r| r.provider != "opensubtitles"),
+        "منبع بی‌کلید نباید وارد چرخش شود: {:?}",
+        artifact.reports
+    );
+    let podnapisi = artifact
         .reports
         .iter()
-        .find(|r| r.provider == "opensubtitles")
-        .expect("گزارش OpenSubtitles");
-    assert!(os.error.is_some());
+        .find(|r| r.provider == "podnapisi")
+        .expect("منبع کلید-آزاد باید جست‌وجو شود");
+    assert!(podnapisi.error.is_none(), "{:?}", podnapisi.error);
+    assert_eq!(podnapisi.results_count, 0);
+    assert_eq!(artifact.chosen_provider, None);
     assert!(run.decisions.is_empty(), "مانع تصمیمی اضافه نمی‌شود");
 }
 

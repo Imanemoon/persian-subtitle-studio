@@ -370,6 +370,8 @@ pub(crate) struct WorkerDestinations {
     pub history_dir: Option<PathBuf>,
     /// لینک retry — فقط برای اجرای «تلاش دوبارهٔ» یک رکورد ناموفق
     pub history_retry_of: Option<String>,
+    /// مقصد آمار رتبه‌بندی منابع — None = آمار غیرفعال (تست‌های قدیمی)
+    pub provider_stats_dir: Option<PathBuf>,
 }
 
 /// ورود worker — گارد را از handoff می‌گیرد؛ خالی بودن handoff = fail-closed:
@@ -410,14 +412,27 @@ pub(crate) fn enter_worker(
             dir,
             retry_of: destinations.history_retry_of,
         });
+    // آمار رتبه‌بندی منابع — از دیسک در شروع run؛ پس از هر نتیجه atomic ذخیره می‌شود
+    let provider_stats = destinations
+        .provider_stats_dir
+        .as_deref()
+        .map(crate::providers::ranking::load_stats);
+    let provider_stats_cell = std::cell::RefCell::new(provider_stats.unwrap_or_default());
+    let subdl_key = crate::providers::subdl::retrieve_api_key()
+        .ok()
+        .flatten()
+        .filter(|k| !k.trim().is_empty());
     let io = engine::PipelineIo {
         key_provider: &crate::subsource::retrieve_api_key,
         staging_base: None,
         report_dir: destinations.report_dir.as_deref(),
         auto_mode,
         provider_search: Some(engine::ProviderSearchIo {
-            api_key: os_key,
-            fetch: crate::providers::opensubtitles::FetchKind::Production,
+            os_api_key: os_key,
+            subdl_api_key: subdl_key,
+            fetch: crate::providers::HttpFetchKind::Production,
+            stats: Some(&provider_stats_cell),
+            stats_dir: destinations.provider_stats_dir.as_deref(),
         }),
         history,
     };
