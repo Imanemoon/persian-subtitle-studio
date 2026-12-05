@@ -8,6 +8,7 @@
 //!   با ترتیب قطعی: حذف control با چک run_id → رهایی اسلات.
 //! - انتظار تصمیم‌ها: Mutex+Condvar روی `control.inner` — بدون polling.
 
+pub mod discovery;
 pub mod engine;
 pub mod policy;
 pub mod report;

@@ -86,6 +86,136 @@ pub fn name_suggests_fa_hardsub(file_name: &str) -> bool {
     FA_HARDSUB_NAME_RE.is_match(file_name)
 }
 
+// ---------------------------------------------------------------------------
+// هویت فیلم — برای کشف بین‌فایلیِ ویدیوهای بدون الگوی فصل/قسمت
+// ---------------------------------------------------------------------------
+
+/// نشانگر «جزء/بخش» مجموعه‌های چندفیلمی — Part 2 / part.2 / [Part 2] / جزء ۲ / قسمت ۳.
+/// ارقام صریح ASCII؛ همان الگوی `SE_RE` — regex crate از lookahead پشتیبانی
+/// نمی‌کند، پس کاراکتر پس از رقم مصرف می‌شود: رقم بعدی یعنی «جزءِ کوتاه‌شده»
+/// و رد می‌شود؛ کاراکتر غیررقمی/انتهای رشته یعنی نشانگر کامل.
+static MOVIE_PART_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[\s._\-\[\]()])(?:part|جزء|قسمت)[\s._\-]*([0-9]{1,2})(?:[^0-9]|$)")
+        .unwrap()
+});
+
+/// توکن‌های عمومی رلیز که از عنوان فیلم حذف می‌شوند — فقط تطبیق کامل توکن؛
+/// هیچ تطبیق جزئی‌ای وجود ندارد تا واژه‌های عنوان واقعی آسیب نبینند.
+/// حذف نویز از **هر دو** stem یکسان انجام می‌شود؛ توکن کم‌شده فقط در حالت
+/// مرزی تشخیص را سخت‌تر می‌کند، هرگز تطبیق اشتباه نمی‌سازد.
+const MOVIE_TITLE_NOISE_TOKENS: &[&str] = &[
+    // رزولوشن/کیفیت
+    "480p",
+    "576p",
+    "720p",
+    "1080p",
+    "1080i",
+    "2160p",
+    "4k",
+    "uhd",
+    "hd",
+    // منبع
+    "web",
+    "webdl",
+    "webrip",
+    "dl",
+    "bluray",
+    "blu",
+    "ray",
+    "bdrip",
+    "brrip",
+    "dvd",
+    "dvdrip",
+    "dvdscr",
+    "hdtv",
+    "hdrip",
+    "remux",
+    "nf",
+    "amzn",
+    "dsnp",
+    // کدک/عمق رنگ
+    "x264",
+    "x265",
+    "h264",
+    "h265",
+    "hevc",
+    "avc",
+    "av1",
+    "264",
+    "265",
+    "8bit",
+    "10bit",
+    // صدا
+    "aac",
+    "ac3",
+    "eac3",
+    "dts",
+    "ddp",
+    "dd",
+    "truehd",
+    "atmos",
+    // برش/نسخه — تشخیص نهایی برش با گیت طول ویدیو انجام می‌شود
+    "proper",
+    "repack",
+    "extended",
+    "unrated",
+    "remastered",
+    "imax",
+    "dual",
+];
+
+/// هویت فیلم — عنوان نرمال‌شدهٔ فایل + شمارهٔ جزء (مجموعه‌های چندجزئی).
+///
+/// دو کپیِ متفاوتِ یک فیلم (رلیزهای متفاوت) باید عنوان یکسان بسازند؛
+/// دو فیلم متفاوت معمولاً نه. عنوان خالی یا شمارهٔ جزءِ متناقض = هویت
+/// قابل‌اعتماد نیست و `None` برمی‌گردد (fail-closed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovieIdentity {
+    pub title: String,
+    pub part: Option<u32>,
+}
+
+/// نرمال‌سازی عنوان فیلم از یک stem — حروف کوچک، جداکننده‌ها → فاصله،
+/// حذف توکن‌های نویز رلیز و ارقام تنها (شمارش کانال صدا مثل 5.1).
+/// سال و ارقام بلندتر حفظ می‌شوند — نشانگر هویت‌اند، نه نویز.
+pub(crate) fn normalize_movie_title(stem: &str) -> String {
+    let lowered = stem.to_lowercase();
+    let mut out: Vec<&str> = Vec::new();
+    for token in lowered.split(['.', '_', '-', '[', ']', '(', ')', ' ', ',']) {
+        if token.is_empty() {
+            continue;
+        }
+        if MOVIE_TITLE_NOISE_TOKENS.contains(&token) {
+            continue;
+        }
+        if token.len() <= 2 && token.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        out.push(token);
+    }
+    out.join(" ")
+}
+
+/// استخراج هویت فیلم از stem ویدیو — `None` یعنی عنوان قابل‌اعتماد نیست.
+pub fn parse_movie_identity(file_stem: &str) -> Option<MovieIdentity> {
+    // شمارهٔ جزء — چند نشانهٔ متناقض = مبهم و قابل‌اعتماد نیست
+    let mut part: Option<u32> = None;
+    for c in MOVIE_PART_RE.captures_iter(file_stem) {
+        let value: u32 = c.get(1)?.as_str().parse().ok()?;
+        match part {
+            None => part = Some(value),
+            Some(existing) if existing == value => {}
+            Some(_) => return None,
+        }
+    }
+    let without_part = MOVIE_PART_RE.replace_all(file_stem, " ");
+    let title = normalize_movie_title(&without_part);
+    if title.is_empty() {
+        return None;
+    }
+    Some(MovieIdentity { title, part })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpisodeMatch {
     pub season: u32,
@@ -763,6 +893,69 @@ mod tests {
         assert_eq!(clean_show_name("Show_Name-2020"), "Show Name 2020");
         assert_eq!(clean_show_name(""), "");
         assert_eq!(clean_show_name("..."), "");
+    }
+
+    /// هویت فیلم — دو رلیز متفاوت یک فیلم باید عنوان یکسان بسازند.
+    #[test]
+    fn parses_movie_identity_across_release_variants() {
+        let base = parse_movie_identity("Movie.A.2023.1080p.BluRay.x264").unwrap();
+        assert_eq!(base.title, "movie a 2023");
+        assert_eq!(base.part, None);
+        // رلیز دیگر همان فیلم — عنوان یکسان
+        let variant = parse_movie_identity("Movie A 2023 720p WEB-DL").unwrap();
+        assert_eq!(variant, base);
+        // نسخهٔ Extended — جزء ندارد ولی عنوان با حذف نویز یکی می‌ماند
+        let extended = parse_movie_identity("Movie.A.2023.Extended.1080p").unwrap();
+        assert_eq!(extended, base);
+        // فیلم متفاوت — عنوان متفاوت
+        let other = parse_movie_identity("Movie.B.2023.1080p").unwrap();
+        assert_ne!(other.title, base.title);
+        // سال متفاوت = هویت متفاوت
+        let other_year = parse_movie_identity("Movie.A.2019.1080p").unwrap();
+        assert_ne!(other_year.title, base.title);
+    }
+
+    /// شمارهٔ جزء — سازگار بین رلیزها، متناقض = fail-closed.
+    #[test]
+    fn parses_movie_part_markers() {
+        let p1 = parse_movie_identity("Movie.A.Part.1.2023.1080p").unwrap();
+        assert_eq!(p1.part, Some(1));
+        assert_eq!(p1.title, "movie a 2023");
+        // فرمت دیگر همان جزء — جداکنندهٔ متفاوت
+        let p1b = parse_movie_identity("Movie A Part2 2023 720p").unwrap();
+        assert_eq!(p1b.part, Some(2));
+        assert_ne!(p1b.part, p1.part);
+        let p2 = parse_movie_identity("[Movie.A][Part 2][1080p]").unwrap();
+        assert_eq!(p2.part, Some(2));
+        assert_eq!(p2.title, "movie a");
+        // فارسی: جزء/قسمت
+        let fa = parse_movie_identity("Movie.A.جزء.2.1080p").unwrap();
+        assert_eq!(fa.part, Some(2));
+        let fa2 = parse_movie_identity("Movie.A.قسمت 2.1080p").unwrap();
+        assert_eq!(fa2, fa);
+        // دو نشانهٔ متناقض → کل هویت رد می‌شود (نشانه‌های با محتوای بین‌شان)
+        assert!(parse_movie_identity("Movie.Part.1.2023.Part.2").is_none());
+        // هم‌جوارِ جداکنندهٔ مشترک — همان محدودیت consume-style موجود SE_RE؛
+        // نشانهٔ اول ثبت می‌شود و ورودی این‌قدر مرضی است که ریسکی نمی‌سازد
+        assert_eq!(
+            parse_movie_identity("Movie.Part.1.Part.2")
+                .expect("نشانهٔ اول معتبر است")
+                .part,
+            Some(1)
+        );
+        // واژه‌های مشابه جزء نیستند
+        assert_eq!(
+            parse_movie_identity("Departed.2006.1080p").unwrap().part,
+            None
+        );
+        assert_eq!(
+            parse_movie_identity("A.Partial.History.1080p")
+                .unwrap()
+                .part,
+            None
+        );
+        // عنوان خالی پس از نویززدایی → قابل‌اعتماد نیست
+        assert!(parse_movie_identity("1080p.x264.5.1").is_none());
     }
 
     #[test]

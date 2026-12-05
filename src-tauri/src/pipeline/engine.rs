@@ -1044,6 +1044,132 @@ pub(crate) fn run_pipeline_body(
         ensure_running()?;
     }
     refresh_sidecar_flags(state, &mut items, control, sink);
+
+    // ---- S4.5: کشف بین‌فایلی — زیرنویس داخلیِ کپی هم‌محتوا (داخل همین مرحله) ----
+    // ویدیوهایی که از فایل خودشان زیرنویس فارسی قابل‌استفاده نگرفتند؛ هر ویدیو
+    // فقط طبق استراتژی خودش (سریال: سقف‌دار و نزدیک‌ترین قسمت اول / فیلم:
+    // جامعِ هم‌عنوان) بررسی می‌شود. بدون نتیجه = وضعیت اطلاعاتی؛ ادامهٔ کار
+    // با دانلود/منابع آنلاین دست‌نخورده می‌ماند.
+    let discovery_targets: Vec<String> = items
+        .iter()
+        .filter(|rt| discovery_eligible(rt))
+        .map(|rt| rt.video_path.clone())
+        .collect();
+    if !discovery_targets.is_empty() {
+        control.set_message("بررسی زیرنویس‌های داخلی…");
+        control.set_stage_progress(0, discovery_targets.len() as u32);
+        super::emit_to(
+            sink,
+            PipelineEvent::State {
+                snapshot: control.snapshot(),
+            },
+        );
+        let library = state
+            .library
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut on_discovery_progress = |done: usize, total: usize, current_file: &str| {
+            control.set_current_file(Some(current_file.to_string()));
+            control.set_message(format!("بررسی زیرنویس داخلی: {current_file}"));
+            control.set_stage_progress(done as u32, total as u32);
+            super::emit_to(
+                sink,
+                PipelineEvent::State {
+                    snapshot: control.snapshot(),
+                },
+            );
+        };
+        match super::discovery::discover_references(
+            state,
+            &library,
+            &discovery_targets,
+            &cancel,
+            &mut on_discovery_progress,
+        ) {
+            Ok(references) => {
+                // هدف‌هایی که برایشان مرجع پیدا شد (حتی با جانمایی ناموفق) — پیام
+                // «پیدا نشد» هرگز نباید روی آن‌ها بنشیند.
+                let mut discovered_targets: Vec<&str> = Vec::new();
+                for reference in &references {
+                    discovered_targets.push(reference.target_path.as_str());
+                    let Some(rt) = items
+                        .iter_mut()
+                        .find(|rt| rt.video_path == reference.target_path)
+                    else {
+                        continue;
+                    };
+                    let Some(placed) = &reference.placed_path else {
+                        // جانمایی ناموفق = هشدار صادقانه؛ مسیر دانلود/منابع آنلاین باز است
+                        if let Some(err) = &reference.placement_error {
+                            control.push_warning(err.clone());
+                        }
+                        continue;
+                    };
+                    crate::logging::info(
+                        "pipeline",
+                        &format!(
+                            "زیرنویس داخلی ویدیوی هم‌محتوا به‌عنوان مرجع سینک انتخاب شد: {} (Track #{}) از {} → {}",
+                            reference.source_video_name,
+                            reference.stream_index,
+                            reference.source_video_path,
+                            placed.display()
+                        ),
+                    );
+                    rt.has_sidecar = true;
+                    rt.generated_sync_input = true;
+                    rt.artifacts.sync_input_path = Some(placed.to_string_lossy().into_owned());
+                    let mut reasons = reference.match_reasons.clone();
+                    reasons.extend(reference.score_reasons.iter().cloned());
+                    reasons.push(format!("امتیاز محتوا {:.2}", reference.score));
+                    rt.artifacts.auto_decision = Some(AutoDecisionRecord {
+                        kind: DecisionKind::EmbeddedTrack,
+                        chosen: format!("{} — از {}", reference.label, reference.source_video_name),
+                        reasons,
+                    });
+                    rt.stage_status = StageStatus::Done;
+                    counts.extracted += 1;
+                    emit_item(control, sink, rt);
+                    refresh_entry_siblings(state, &rt.video_path, sink);
+                }
+                // بدون نتیجه — صادقانه اطلاعاتی؛ نه شکست و نه نتیجهٔ نهایی
+                for target in &discovery_targets {
+                    if discovered_targets.iter().any(|t| t == target) {
+                        continue;
+                    }
+                    let Some(rt) = items.iter_mut().find(|rt| &rt.video_path == target) else {
+                        continue;
+                    };
+                    if rt.has_sidecar
+                        || rt.outcome.is_some()
+                        || rt.artifacts.sync_input_path.is_some()
+                    {
+                        continue;
+                    }
+                    rt.stage_status = StageStatus::Skipped {
+                        reason: "زیرنویس داخلی مناسبی پیدا نشد".into(),
+                    };
+                    emit_item(control, sink, rt);
+                }
+            }
+            Err(super::discovery::DiscoveryError::Cancelled) => {
+                mark_all_cancelled(control);
+                return Err(PipelineError::Cancelled);
+            }
+            Err(super::discovery::DiscoveryError::Failed(err)) => {
+                // شکست pass کشف هرگز نتیجهٔ آیتم‌ها را خراب نمی‌کند — مسیر
+                // دانلود/منابع آنلاین مثل قبل ادامه می‌یابد
+                crate::logging::warn(
+                    "pipeline",
+                    &format!("کشف بین‌فایلی زیرنویس ادامه نیافت: {err}"),
+                );
+                control.push_warning(format!(
+                    "بررسی زیرنویس‌های داخلی ویدیوهای هم‌پوشه ادامه نیافت: {err}"
+                ));
+            }
+        }
+    }
+
     set_counts_snapshot(control, &mut counts);
     ensure_running()?;
 
@@ -1482,7 +1608,7 @@ pub(crate) fn run_pipeline_body(
     // بهترینِ بااطمینان دانلود و جانمایی می‌شود؛ شکست هر منبع گزارش می‌شود
     // و کار بقیه را از بین نمی‌برد.
     control.set_stage(PipelineStage::ProviderSearch);
-    push_state!("بررسی منابع جایگزین…");
+    push_state!("جست‌وجوی زیرنویس در منابع آنلاین…");
     {
         let eligible_idxs: Vec<usize> = items
             .iter()
@@ -2752,6 +2878,22 @@ fn provider_fallback_eligible(rt: &ItemRuntime) -> bool {
         return false;
     }
     supersedeable_outcome(rt)
+}
+
+/// کاندیدای کشف بین‌فایلی — ویدیویی که از فایل خودش هیچ منبع زیرنویس
+/// قابل‌استفاده نگرفته و هیچ نتیجهٔ نهایی‌ای ندارد. ویدیوهای با نشانهٔ
+/// هاردساب فارسی کشف نمی‌شوند (زیرنویس جایگزین برایشان بی‌معناست — هم‌راستا
+/// با حذفشان از مسیر دانلود).
+fn discovery_eligible(rt: &ItemRuntime) -> bool {
+    if rt.outcome.is_some()
+        || rt.has_sidecar
+        || !rt.sidecar_valid.is_empty()
+        || rt.inspection_failed
+        || rt.artifacts.sync_input_path.is_some()
+    {
+        return false;
+    }
+    !crate::scanner::naming::name_suggests_fa_hardsub(&rt.video_file_name)
 }
 
 /// نتیجه‌هایی که دانلود موفق از Provider جایگزین می‌تواند صادقانه جانشین‌شان شود.
