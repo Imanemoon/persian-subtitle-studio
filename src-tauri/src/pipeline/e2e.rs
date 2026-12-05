@@ -65,10 +65,13 @@ const JSON_NONE: &str = r#"{"streams": []}"#;
 /// پارسر shift-based بدون `for %%A in (%*)` — مسیرهای دارای فاصله را سالم نگه می‌دارد.
 const FAKE_FFS_SCRIPT: &str = "@echo off\r\nsetlocal enabledelayedexpansion\r\nset \"MODE=\"\r\nif exist \"%~dp0.fake_ffs_mode\" set /p MODE=<\"%~dp0.fake_ffs_mode\"\r\nset \"OUT=\"\r\nset \"IN=\"\r\nset \"VIDEO=\"\r\n:loop\r\nif \"%~1\"==\"\" goto run\r\nif /i \"%~1\"==\"-i\" goto capi\r\nif /i \"%~1\"==\"-o\" goto capo\r\nif \"%VIDEO%\"==\"\" set \"VIDEO=%~1\"\r\nshift\r\ngoto loop\r\n:capi\r\nshift\r\nset \"IN=%~1\"\r\nshift\r\ngoto loop\r\n:capo\r\nshift\r\nset \"OUT=%~1\"\r\nshift\r\ngoto loop\r\n:run\r\nif \"%MODE%\"==\"success\" goto success\r\nif \"%MODE%\"==\"lowquality\" goto lowquality\r\nif \"%MODE%\"==\"fail\" goto fail\r\nif \"%MODE%\"==\"slow\" goto slow\r\nexit /b 9\r\n\r\n:success\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho score: 4.20 1>&2\r\necho offset seconds: 1.234 1>&2\r\nexit /b 0\r\n\r\n:lowquality\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho low-quality alignment (score too low); leaving subtitles unmodified 1>&2\r\necho writing original (unsynced) output to \"%OUT%\" 1>&2\r\nexit /b 0\r\n\r\n:fail\r\necho ffmpeg crashed badly 1>&2\r\nexit /b 3\r\n\r\n:slow\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho offset seconds: 1.234 1>&2\r\nping -n 31 127.0.0.1 >nul\r\nexit /b 0\r\n";
 
-/// ffprobe جعلی: JSON هر ویدیو از `<tools>/<stem>.probe.json` خوانده می‌شود.
+/// ffprobe جعلی: خروجی هر ویدیو از `<tools>/<stem>.probe.json` خوانده می‌شود.
+/// درخواست `format=duration` از `<tools>/<stem>.duration` خوانده می‌شود (اگر
+/// موجود باشد) — برای تست گیت طول کشف بین‌فایلی. نبودِ فایل مدت = خروجی خالی
+/// (مدت نامعلوم، همان رفتار fail-closed واقعی).
 /// توجه: `shift` در cmd مقدار %0 را هم جابه‌جا می‌کند — پس `%~dp0` باید
 /// **قبل از حلقه** در متغیر ثبت شود، وگرنه به پوشهٔ ویدیو اشاره می‌کند!
-const FAKE_PROBE_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0\"\r\nset \"VID=\"\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif /i \"%~x1\"==\".mkv\" set \"VID=%~n1\"\r\nif /i \"%~x1\"==\".mp4\" set \"VID=%~n1\"\r\nshift\r\ngoto loop\r\n:done\r\ntype \"%TOOLS%%VID%.probe.json\"\r\n";
+const FAKE_PROBE_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0\"\r\nset \"VID=\"\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif /i \"%~x1\"==\".mkv\" set \"VID=%~n1\"\r\nif /i \"%~x1\"==\".mp4\" set \"VID=%~n1\"\r\nshift\r\ngoto loop\r\n:done\r\necho %* | findstr /C:\"format=duration\" >nul\r\nif not errorlevel 1 goto duration\r\ntype \"%TOOLS%%VID%.probe.json\"\r\ngoto :eof\r\n:duration\r\nif exist \"%TOOLS%%VID%.duration\" type \"%TOOLS%%VID%.duration\"\r\nexit /b 0\r\n";
 
 /// ffprobe جعلی کند: ابتدا marker شروع، سپس حلقهٔ محاسباتی kill-able، در پایان JSON.
 const FAKE_PROBE_SLOW_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0\"\r\necho started > \"%TOOLS%probe_started.marker\"\r\nfor /l %%i in (1,1,15000000) do @set /a x=%%i >nul\r\ntype \"%TOOLS%all.probe.json\"\r\n";
@@ -77,6 +80,10 @@ const FAKE_PROBE_SLOW_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0
 /// توجه: capture ورودی‌ها بدون `call` انجام می‌شود — `shift` داخل زیرروتین
 /// `call`-شده آرگومان‌های caller را نمی‌بیند و FIRST خالی می‌ماند.
 const FAKE_FFMPEG_SCRIPT: &str = "@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"TOOLS=%~dp0\"\r\nset \"MODE=success\"\r\nif exist \"%TOOLS%.fake_ffmpeg_mode\" set /p MODE=<\"%TOOLS%.fake_ffmpeg_mode\"\r\nset \"LAST=\"\r\nset \"FIRST=\"\r\nset \"INPUTS=0\"\r\n:loop\r\nif \"%~1\"==\"\" goto run\r\nif /i not \"%~1\"==\"-i\" goto store\r\nshift\r\nset /a INPUTS+=1\r\nif \"%INPUTS%\"==\"1\" set \"FIRST=%~1\"\r\n:store\r\nset \"LAST=%~1\"\r\nshift\r\ngoto loop\r\n:run\r\nif \"%INPUTS%\"==\"2\" goto mux\r\nif /i \"%MODE%\"==\"fail\" exit /b 3\r\nif /i \"%MODE%\"==\"latin\" goto latin\r\nif /i \"%MODE%\"==\"by-stream\" goto by-stream\r\nif /i \"%MODE%\"==\"dialogue\" goto dialogue\r\ncopy /y \"%TOOLS%fixture_fa.srt\" \"%LAST%\" >nul\r\nexit /b 0\r\n:latin\r\ncopy /y \"%TOOLS%fixture_latin.srt\" \"%LAST%\" >nul\r\nexit /b 0\r\n:dialogue\r\ncopy /y \"%TOOLS%fixture_dialogue.srt\" \"%LAST%\" >nul\r\nexit /b 0\r\n:by-stream\r\necho %* | findstr /C:\"0:3\" >nul\r\nif not errorlevel 1 (\r\n  copy /y \"%TOOLS%fixture_ads.srt\" \"%LAST%\" >nul\r\n) else (\r\n  copy /y \"%TOOLS%fixture_dialogue.srt\" \"%LAST%\" >nul\r\n)\r\nexit /b 0\r\n:mux\r\necho %* > \"%TOOLS%mux_args.txt\"\r\nif /i \"%MODE%\"==\"mux-fail\" exit /b 9\r\nif /i \"%MODE%\"==\"mux-slow\" (\r\n  echo started > \"%TOOLS%mux_started.marker\"\r\n  ping -n 12 127.0.0.1 >nul\r\n)\r\ncopy /y \"%FIRST%\" \"%LAST%\" >nul\r\n>>\"%LAST%\" echo SOFTSUB-REMUX-MARKER\r\nexit /b 0\r\n";
+
+/// ffmpeg جعلی شمارنده — تعداد فراخوانی‌ها را در `ffmpeg_calls.txt` ثبت می‌کند
+/// و محتوای دیالوگ فارسی می‌نویسد. فقط برای تست کش کشف بین‌فایلی.
+const FAKE_FFMPEG_COUNT_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0\"\r\nset \"LAST=\"\r\n:loop\r\nif \"%~1\"==\"\" goto run\r\nset \"LAST=%~1\"\r\nshift\r\ngoto loop\r\n:run\r\necho call>>\"%TOOLS%ffmpeg_calls.txt\"\r\ncopy /y \"%TOOLS%fixture_dialogue.srt\" \"%LAST%\" >nul\r\nexit /b 0\r\n";
 
 // ---------------------------------------------------------------------------
 // زیرساخت هارنس
@@ -227,6 +234,22 @@ impl Harness {
         fs::write(self.tools.join(".fake_ffmpeg_mode"), mode).unwrap();
     }
 
+    /// ffmpeg جعلی شمارنده — هر فراخوانی را می‌شمارد و محتوای دیالوگ می‌نویسد.
+    /// برای اثبات «هر ویدیوی کاندیدا در یک run فقط یک‌بار استخراج می‌شود».
+    fn set_counting_ffmpeg(&self) {
+        let ffmpeg = self.tools.join("counting-ffmpeg.cmd");
+        fs::write(&ffmpeg, FAKE_FFMPEG_COUNT_SCRIPT).unwrap();
+        self.state.settings.lock().unwrap().tool_paths.ffmpeg =
+            Some(ffmpeg.to_string_lossy().into_owned());
+    }
+
+    /// تعداد فراخوانی‌های ffmpeg شمارنده در این تست.
+    fn ffmpeg_calls(&self) -> usize {
+        fs::read_to_string(self.tools.join("ffmpeg_calls.txt"))
+            .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
+            .unwrap_or(0)
+    }
+
     /// آرگومان‌های ثبت‌شدهٔ آخرین فراخوانی mux جعلی — برای ادعای شکل invocation
     /// (حفظ استریم‌ها / حذف فقط Track جایگزین‌شده).
     fn mux_args(&self) -> Option<String> {
@@ -261,6 +284,16 @@ impl Harness {
     fn probe_json(&self, video_path: &Path, json: &str) {
         let stem = video_path.file_stem().unwrap().to_string_lossy();
         fs::write(self.tools.join(format!("{stem}.probe.json")), json).unwrap();
+    }
+
+    /// مدت ویدیو برای ffprobe جعلی (بر اساس stem) — لازمهٔ گیت طول کشف.
+    fn probe_duration(&self, video_path: &Path, secs: f64) {
+        let stem = video_path.file_stem().unwrap().to_string_lossy();
+        fs::write(
+            self.tools.join(format!("{stem}.duration")),
+            format!("{secs}"),
+        )
+        .unwrap();
     }
 
     /// ویدیوی جعلی در کتابخانه
@@ -2704,4 +2737,284 @@ fn history_records_written_for_completed_run_with_retry_link() {
     assert_eq!(entry.run_id, run.summary.run_id);
     // حجم فایل موجود ثبت می‌شود — پایهٔ تطبیق precheck
     assert!(entry.video_size.is_some());
+}
+
+// ---------------------------------------------------------------------------
+// کشف بین‌فایلی زیرنویس داخلی (S4.5)
+// ---------------------------------------------------------------------------
+
+/// سریال: کپی هم‌قسمت با Track داخلی فارسی، مرجع سینک نسخهٔ بدون زیرنویس
+/// می‌شود — نه نسخهٔ همسایه و نه فصل دیگر.
+#[test]
+fn cross_file_series_discovery_uses_same_episode_copy() {
+    let h = Harness::sidecar_mode("xfile-series-ok");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("dialogue");
+    let target = h.video("Show.S01E05.720p.mkv");
+    let source = h.video("Show.S01E05.1080p.mkv");
+    h.probe_json(&target, JSON_NONE);
+    h.probe_json(&source, JSON_ONE_FA);
+    h.probe_duration(&target, 2700.0);
+    h.probe_duration(&source, 2701.0);
+    let target_before = h.video_bytes(&target);
+    let source_before = h.video_bytes(&source);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            target.to_string_lossy().into_owned(),
+            source.to_string_lossy().into_owned(),
+        ],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(run.outcome(&target), ItemOutcome::Synced { .. }));
+    // کشف، فایل مرجع را کنار هدف جانمایی می‌کند؛ منبع هم زیرنویس خودش را دارد
+    assert!(
+        extracted_path(&target).is_file(),
+        "مرجع کشف‌شده باید جانمایی شود"
+    );
+    assert!(extracted_path(&source).is_file());
+    // فایل‌های ویدیویی هرگز دست‌کاری نمی‌شوند
+    assert_eq!(h.video_bytes(&target), target_before);
+    assert_eq!(h.video_bytes(&source), source_before);
+    let decision = run
+        .artifacts(&target)
+        .auto_decision
+        .as_ref()
+        .expect("تصمیم خودکار کشف باید ثبت شود");
+    assert_eq!(decision.kind, super::types::DecisionKind::EmbeddedTrack);
+    assert!(
+        decision.chosen.contains("Show.S01E05.1080p.mkv"),
+        "منبع باید همان کپی هم‌قسمت باشد: {}",
+        decision.chosen
+    );
+    assert!(decision.reasons.iter().any(|r| r.contains("هم‌قسمت")));
+}
+
+/// سریال: قسمت همسایه هرگز مرجع نمی‌شود — گیت هویت پیش از هر پروبی رد می‌کند.
+#[test]
+fn cross_file_series_rejects_neighboring_episode() {
+    let h = Harness::sidecar_mode("xfile-series-neighbor");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("dialogue");
+    let target = h.video("Show.S01E05.720p.mkv");
+    let neighbor = h.video("Show.S01E06.1080p.mkv");
+    h.probe_json(&target, JSON_NONE);
+    h.probe_json(&neighbor, JSON_ONE_FA);
+    h.probe_duration(&target, 2700.0);
+    h.probe_duration(&neighbor, 2700.0);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            target.to_string_lossy().into_owned(),
+            neighbor.to_string_lossy().into_owned(),
+        ],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    // بدون نتیجه = اطلاعاتی، نه Failed/NeedsReview
+    assert!(matches!(run.outcome(&target), ItemOutcome::Skipped { .. }));
+    assert!(
+        !extracted_path(&target).exists(),
+        "قسمت همسایه نباید مرجع شود"
+    );
+    assert!(run.artifacts(&target).sync_input_path.is_none());
+    // منبع، زیرنویس خودش را دارد ولی به هدف نسبت داده نمی‌شود
+    assert!(extracted_path(&neighbor).is_file());
+}
+
+/// سریال: هویت یکسان ولی طول ناسازگار (برش/نسخهٔ متفاوت) رد می‌شود.
+#[test]
+fn cross_file_series_rejects_duration_mismatch() {
+    let h = Harness::sidecar_mode("xfile-series-duration");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("dialogue");
+    let target = h.video("Show.S01E05.720p.mkv");
+    let source = h.video("Show.S01E05.1080p.mkv");
+    h.probe_json(&target, JSON_NONE);
+    h.probe_json(&source, JSON_ONE_FA);
+    h.probe_duration(&target, 2700.0);
+    h.probe_duration(&source, 2000.0); // ۲۶٪ اختلاف — خارج از تلورانس سریال
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            target.to_string_lossy().into_owned(),
+            source.to_string_lossy().into_owned(),
+        ],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(run.outcome(&target), ItemOutcome::Skipped { .. }));
+    assert!(!extracted_path(&target).exists());
+}
+
+/// فیلم: عنوان و جزء یکسان با رلیز متفاوت مرجع می‌شود (جامع و بدون سقف).
+#[test]
+fn cross_file_movie_discovery_uses_same_title_release() {
+    let h = Harness::sidecar_mode("xfile-movie-ok");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("dialogue");
+    let target = h.video("Movie.A.2023.720p.mkv");
+    let source = h.video("Movie.A.2023.1080p.mkv");
+    h.probe_json(&target, JSON_NONE);
+    h.probe_json(&source, JSON_ONE_FA);
+    h.probe_duration(&target, 5400.0);
+    h.probe_duration(&source, 5410.0);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            target.to_string_lossy().into_owned(),
+            source.to_string_lossy().into_owned(),
+        ],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(run.outcome(&target), ItemOutcome::Synced { .. }));
+    assert!(extracted_path(&target).is_file());
+    let decision = run
+        .artifacts(&target)
+        .auto_decision
+        .as_ref()
+        .expect("تصمیم خودکار کشف فیلم");
+    assert!(decision.reasons.iter().any(|r| r.contains("عنوان فیلم")));
+}
+
+/// فیلم: فیلم دیگر در همان پوشه هرگز مرجع نمی‌شود.
+#[test]
+fn cross_file_movie_rejects_different_title() {
+    let h = Harness::sidecar_mode("xfile-movie-other");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("dialogue");
+    let target = h.video("Movie.A.2023.720p.mkv");
+    let other = h.video("Movie.B.2023.1080p.mkv");
+    h.probe_json(&target, JSON_NONE);
+    h.probe_json(&other, JSON_ONE_FA);
+    h.probe_duration(&target, 5400.0);
+    h.probe_duration(&other, 5400.0);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            target.to_string_lossy().into_owned(),
+            other.to_string_lossy().into_owned(),
+        ],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(run.outcome(&target), ItemOutcome::Skipped { .. }));
+    assert!(!extracted_path(&target).exists());
+}
+
+/// کش درون-run: یک کاندیدا برای چند هدف هم‌قسمت فقط یک‌بار استخراج می‌شود.
+#[test]
+fn cross_file_discovery_extracts_candidate_once_for_multiple_targets() {
+    let h = Harness::sidecar_mode("xfile-cache");
+    h.set_ffs("success");
+    h.set_counting_ffmpeg();
+    let target_a = h.video("Show.S01E05.720p.mkv");
+    let target_b = h.video("Show.S01E05.480p.mkv");
+    let source = h.video("Show.S01E05.1080p.mkv");
+    // منبع زیرنویس کناری معتبر دارد → مرحلهٔ استخراج خودش آن را دوباره نمی‌سازد
+    h.sidecar(&source, ".fa.srt", SRT_DIALOGUE);
+    h.probe_json(&target_a, JSON_NONE);
+    h.probe_json(&target_b, JSON_NONE);
+    h.probe_json(&source, JSON_ONE_FA);
+    h.probe_duration(&target_a, 2700.0);
+    h.probe_duration(&target_b, 2700.0);
+    h.probe_duration(&source, 2700.0);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            target_a.to_string_lossy().into_owned(),
+            target_b.to_string_lossy().into_owned(),
+            source.to_string_lossy().into_owned(),
+        ],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(run.outcome(&target_a), ItemOutcome::Synced { .. }));
+    assert!(matches!(run.outcome(&target_b), ItemOutcome::Synced { .. }));
+    assert!(extracted_path(&target_a).is_file());
+    assert!(extracted_path(&target_b).is_file());
+    assert_eq!(
+        h.ffmpeg_calls(),
+        1,
+        "کاندیدای مشترک باید فقط یک‌بار استخراج شود"
+    );
+}
+
+/// نتیجهٔ کشف «پیدا نشد» باید اطلاعاتی بماند و مسیر منبع آنلاین را نبندد.
+#[test]
+fn cross_file_discovery_no_result_allows_provider_fallback() {
+    let h = Harness::new("xfile-provider-fallback");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("dialogue");
+    h.set_subsource_tool("fail-only");
+    let target = h.video("Show.S01E05.720p.mkv");
+    let neighbor = h.video("Show.S01E06.1080p.mkv");
+    h.probe_json(&target, JSON_NONE);
+    h.probe_json(&neighbor, JSON_ONE_FA);
+    h.probe_duration(&target, 2700.0);
+    h.probe_duration(&neighbor, 2700.0);
+
+    let fx = ProviderFixture {
+        api_key: String::from("test-key"),
+        search_body: String::from(OS_SEARCH_JSON),
+        download_body: String::from(OS_DOWNLOAD_JSON),
+        subtitle_body: String::from(OS_SUB_BODY),
+        search_status: 200,
+    };
+    let run = run_pipeline_with_provider(
+        Arc::clone(&h.state),
+        vec![
+            target.to_string_lossy().into_owned(),
+            neighbor.to_string_lossy().into_owned(),
+        ],
+        KeyChoice::Missing,
+        Some(fx),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(run.outcome(&target), ItemOutcome::Synced { .. }));
+    let artifact = run
+        .artifacts(&target)
+        .provider_search
+        .as_ref()
+        .expect("artifact جست‌وجوی منبع");
+    assert_eq!(artifact.chosen_provider.as_deref(), Some("opensubtitles"));
+    assert_eq!(run.summary.counts.provider_downloaded, 1);
+    assert_eq!(run.summary.counts.failed, 0);
+    // مسیر سینک از منبع آنلاین آمده — نه از قسمت همسایه
+    let sync_input = run
+        .artifacts(&target)
+        .sync_input_path
+        .as_deref()
+        .expect("مسیر ورودی سینک");
+    assert!(
+        !sync_input.contains("S01E06"),
+        "قسمت همسایه نباید منبع سینک شود: {sync_input}"
+    );
 }
