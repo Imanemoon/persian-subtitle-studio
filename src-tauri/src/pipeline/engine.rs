@@ -65,9 +65,35 @@ pub struct HistoryIo<'a> {
 /// پیکربندی runtime جست‌وجوی Provider — کلید + seam شبکه.
 #[derive(Clone)]
 pub struct ProviderSearchIo<'a> {
-    /// کلید API OpenSubtitles از Credential Manager — خالی = Provider غیرفعال
-    pub api_key: String,
-    pub fetch: crate::providers::opensubtitles::FetchKind<'a>,
+    /// کلید OpenSubtitles از Credential Manager — خالی = منبع غیرفعال
+    pub os_api_key: String,
+    /// کلید SubDL از Credential Manager — None/خالی = منبع غیرفعال
+    pub subdl_api_key: Option<String>,
+    pub fetch: crate::providers::HttpFetchKind<'a>,
+    /// آمار رتبه‌بندی — None = غیرفعال (تست‌های قدیمی)؛ RefCell چون worker
+    /// تک‌نخ است و تغییر امضای run_worker به‌سرِ یک آمار بی‌ارزش است
+    pub stats: Option<&'a std::cell::RefCell<crate::providers::ranking::ProviderStats>>,
+    /// مقصد ذخیرهٔ آمار پس از هر نتیجه — None = بدون persist
+    pub stats_dir: Option<&'a std::path::Path>,
+}
+
+impl ProviderSearchIo<'_> {
+    /// ثبت نتیجهٔ یک منبع + ذخیرهٔ اتمیک؛ آمار حیاتی نیست — شکست فقط لاگ.
+    fn record_stat(
+        &self,
+        provider: &str,
+        outcome: crate::providers::ranking::ProviderOutcome,
+        elapsed_ms: u128,
+    ) {
+        if let Some(stats) = self.stats {
+            stats
+                .borrow_mut()
+                .record(provider, outcome, elapsed_ms as u64);
+            if let Some(dir) = self.stats_dir {
+                crate::providers::ranking::save_stats(dir, &stats.borrow());
+            }
+        }
+    }
 }
 
 pub(crate) fn run_worker(
@@ -1449,7 +1475,12 @@ pub(crate) fn run_pipeline_body(
     }
     ensure_running()?;
 
-    // ---- S7.5: ProviderSearch — منبع جایگزین برای ویدیوهای بی‌زیرنویس ----
+    // ---- S7.5: ProviderSearch — منابع جایگزین برای ویدیوهای بی‌زیرنویس ----
+    // چندمنبعه با رتبه‌بندی: ترتیب منابع = وزن پایهٔ ثابت + آمار محدود اخیر
+    // (clamp ±۰٫۲۵ و کف ۰٫۳۵ — هیچ منبعی حذف دائمی نمی‌شود). همهٔ منابعِ
+    // موجود جست‌وجو می‌شوند، نتایج نرمال/حذف‌تکراری/رتبه‌بندی می‌شوند و فقط
+    // بهترینِ بااطمینان دانلود و جانمایی می‌شود؛ شکست هر منبع گزارش می‌شود
+    // و کار بقیه را از بین نمی‌برد.
     control.set_stage(PipelineStage::ProviderSearch);
     push_state!("بررسی منابع جایگزین…");
     {
@@ -1461,9 +1492,28 @@ pub(crate) fn run_pipeline_body(
             .collect();
         if eligible_idxs.is_empty() {
             push_state!("هیچ ویدیویی نیازمند منبع جایگزین نیست.");
-        } else {
+        } else if let Some(config) = io.provider_search.as_ref() {
             let total = eligible_idxs.len() as u32;
             control.set_stage_progress(0, total);
+            // منابع بدون کلید اصلاً وارد چرخش نمی‌شوند (بدون درخواست بیهوده)
+            let mut available: Vec<&str> = vec!["podnapisi"];
+            if !config.os_api_key.trim().is_empty() {
+                available.push("opensubtitles");
+            }
+            if config
+                .subdl_api_key
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty())
+            {
+                available.push("subdl");
+            }
+            let ranked = config
+                .stats
+                .map(|stats| stats.borrow().ranked_order(&available))
+                .unwrap_or_else(|| {
+                    crate::providers::ranking::ProviderStats::default().ranked_order(&available)
+                });
+
             for (done, &idx) in eligible_idxs.iter().enumerate() {
                 if cancel.load(Ordering::SeqCst) {
                     mark_all_cancelled(control);
@@ -1488,174 +1538,210 @@ pub(crate) fn run_pipeline_body(
                     entry.season,
                     entry.episode,
                 );
-                // گزارش SubSource از نتیجهٔ S5/S7 — شفافیت هر دو منبع در UI
-                let subsource_report = subsource_report_for(rt);
-                let config = io.provider_search.as_ref();
-                let provider_config = config.cloned(); // FetchKind: Clone دستی
-                let fetch_adapter =
-                    move |request: &crate::providers::opensubtitles::OsHttpRequest| {
-                        provider_config
-                            .as_ref()
-                            .map(|c| c.fetch.call(request))
-                            .unwrap_or(Err(crate::providers::ProviderError::new(
-                                crate::providers::ProviderErrorKind::NotConfigured,
-                                String::from("جست‌وجوی منبع جایگزین در این اجرا غیرفعال است."),
-                            )))
+                // گزارش SubSource از نتیجهٔ S5/S7 — شفافیت همهٔ منابع در UI
+                let mut reports: Vec<crate::providers::ProviderReport> =
+                    vec![subsource_report_for(rt)];
+                let mut all_results: Vec<crate::providers::NormalizedSubtitleResult> = Vec::new();
+                let mut raw_count = 0usize;
+
+                for (pi, provider) in ranked.iter().enumerate() {
+                    if cancel.load(Ordering::SeqCst) {
+                        mark_all_cancelled(control);
+                        return Err(PipelineError::Cancelled);
+                    }
+                    // پیام وضعیت فارسی و کاربر-محور — جزئیات منبع در ردیف آیتم
+                    control.set_message(format!(
+                        "جست‌وجوی زیرنویس از منبع {} از {}…",
+                        fa_num(pi as u64 + 1),
+                        fa_num(ranked.len() as u64)
+                    ));
+                    let started = Instant::now();
+                    let outcome = match provider.as_str() {
+                        "podnapisi" => {
+                            crate::providers::podnapisi::search(config.fetch, &search_ctx)
+                                .map(|results| (results, ()))
+                        }
+                        "opensubtitles" => crate::providers::opensubtitles::search(
+                            config.fetch,
+                            &config.os_api_key,
+                            &search_ctx,
+                        )
+                        .map(|results| (results, ())),
+                        "subdl" => crate::providers::subdl::search(
+                            config.fetch,
+                            config.subdl_api_key.as_deref(),
+                            &search_ctx,
+                        )
+                        .map(|results| (results, ())),
+                        other => Err(crate::providers::ProviderError::new(
+                            crate::providers::ProviderErrorKind::InvalidResponse,
+                            format!("منبع ناشناخته در رتبه‌بندی: {other}"),
+                        )),
                     };
+                    let elapsed = started.elapsed();
+                    match outcome {
+                        Err(err) => {
+                            let stat =
+                                if err.kind == crate::providers::ProviderErrorKind::RateLimited {
+                                    crate::providers::ranking::ProviderOutcome::RateLimited
+                                } else {
+                                    crate::providers::ranking::ProviderOutcome::Failure
+                                };
+                            config.record_stat(provider, stat, elapsed.as_millis());
+                            reports.push(crate::providers::ProviderReport {
+                                provider: provider.clone(),
+                                results_count: 0,
+                                error: Some(err.message.clone()),
+                            });
+                        }
+                        Ok((results, ())) => {
+                            raw_count += results.len();
+                            let confident = results
+                                .iter()
+                                .filter_map(|r| crate::providers::score_result(r, &search_ctx))
+                                .any(|s| s.confident);
+                            if !confident {
+                                // جست‌وجو سالم بود ولی برای این عنوان اطمینان نداشت
+                                config.record_stat(
+                                    provider,
+                                    crate::providers::ranking::ProviderOutcome::NoResults,
+                                    elapsed.as_millis(),
+                                );
+                            }
+                            reports.push(crate::providers::ProviderReport {
+                                provider: provider.clone(),
+                                results_count: results.len(),
+                                error: None,
+                            });
+                            all_results.extend(results);
+                        }
+                    }
+                    super::emit_to(
+                        sink,
+                        PipelineEvent::State {
+                            snapshot: control.snapshot(),
+                        },
+                    );
+                }
 
-                let outcome = match config {
-                    None => Err(crate::providers::ProviderError::new(
-                        crate::providers::ProviderErrorKind::NotConfigured,
-                        String::from("جست‌وجوی منبع جایگزین در این اجرا غیرفعال است."),
-                    )),
-                    Some(_) => crate::providers::opensubtitles::search(
-                        &fetch_adapter,
-                        &config.map(|c| c.api_key.clone()).unwrap_or_default(),
-                        &search_ctx,
-                    ),
-                };
+                let normalized = crate::providers::dedup_results(&all_results);
+                let ranked_results = crate::providers::rank_results(&normalized, &search_ctx);
+                let result_count = ranked_results.len();
+                let best = ranked_results
+                    .iter()
+                    .find(|scored| scored.confident)
+                    .cloned();
 
-                match outcome {
-                    Err(err) => {
-                        // شکست Provider جایگزین نتیجهٔ بقیه را نمی‌شکند — فقط گزارش
+                match best {
+                    None => {
+                        let best_score = ranked_results.first().map(|s| s.score);
+                        let reason = if raw_count == 0 {
+                            String::from("هیچ نتیجه‌ای از منابع جایگزین یافت نشد.")
+                        } else {
+                            format!(
+                                "نتایج منابع جایگزین اطمینان لازم را نداشتند — {} نتیجه، بهترین امتیاز {:.2} از {:.2}.",
+                                result_count,
+                                best_score.unwrap_or(0.0),
+                                crate::providers::MIN_SELECT_SCORE
+                            )
+                        };
                         rt.artifacts.provider_search =
                             Some(crate::pipeline::types::ProviderSearchArtifact {
-                                reports: vec![
-                                    subsource_report,
-                                    crate::providers::ProviderReport {
-                                        provider: "opensubtitles".into(),
-                                        results_count: 0,
-                                        error: Some(err.message.clone()),
-                                    },
-                                ],
+                                reports,
                                 chosen_provider: None,
                                 chosen_release: None,
                                 chosen_score: None,
-                                result_count: 0,
-                                reason: format!("جست‌وجوی منبع جایگزین ناموفق بود: {err}"),
+                                result_count: raw_count,
+                                reason: reason.clone(),
                             });
+                        // NeedsReview فقط وقتی نتیجه هست ولی اطمینان کافی نیست؛
+                        // صفر نتیجه = شکست جست‌وجو، نه «نیازمند بررسی نتیجه‌ها»
+                        if raw_count > 0 && supersedeable_outcome(rt) {
+                            release_superseded_count(rt, &mut counts);
+                            rt.outcome = Some(ItemOutcome::NeedsReview { reason });
+                            counts.needs_review += 1;
+                        }
                         rt.stage_status = StageStatus::Done;
                         emit_item(control, sink, rt);
                     }
-                    Ok(raw_results) => {
-                        let normalized = crate::providers::dedup_results(&raw_results);
-                        let ranked = crate::providers::rank_results(&normalized, &search_ctx);
-                        let result_count = ranked.len();
-                        // نتایج خام که disqualified شدند هم «نتیجه» هستند
-                        // (Provider یافت، ولی تطبیق نداشت) → NeedsReview
-                        let raw_count = raw_results.len();
-                        let os_report = crate::providers::ProviderReport {
-                            provider: "opensubtitles".into(),
-                            results_count: normalized.len(),
-                            error: None,
-                        };
-                        let best = ranked.iter().find(|scored| scored.confident).cloned();
-
-                        match best {
-                            None => {
-                                let best_score = ranked.first().map(|s| s.score);
-                                let reason = if raw_count == 0 {
-                                    String::from("هیچ نتیجه‌ای از منبع جایگزین یافت نشد.")
-                                } else {
-                                    format!(
-                                        "نتایج منبع جایگزین اطمینان لازم را نداشتند — {result_count} نتیجه، بهترین امتیاز {:.2} از {:.2}.",
-                                        best_score.unwrap_or(0.0),
-                                        crate::providers::MIN_SELECT_SCORE
-                                    )
-                                };
+                    Some(best) => {
+                        // دانلود با سقف بستهٔ ۲ کاندیدا (بهترین → بعدی)
+                        let candidates: Vec<&crate::providers::ScoredResult> = ranked_results
+                            .iter()
+                            .filter(|scored| scored.confident)
+                            .take(2)
+                            .collect();
+                        match provider_download_and_place(
+                            &video,
+                            &candidates,
+                            &config.os_api_key,
+                            config.subdl_api_key.as_deref(),
+                            config.fetch,
+                        ) {
+                            Ok(placed) => {
+                                config.record_stat(
+                                    &best.result.provider,
+                                    crate::providers::ranking::ProviderOutcome::Success,
+                                    0,
+                                );
+                                // نتیجهٔ جایگزین، skip/failed دانلودی قبلی را صادقانه
+                                // جانشین می‌کند — شمارندهٔ قبلی هم آزاد می‌شود.
+                                if supersedeable_outcome(rt) {
+                                    release_superseded_count(rt, &mut counts);
+                                    rt.outcome = None;
+                                }
+                                counts.provider_downloaded += 1;
+                                rt.has_sidecar = true;
+                                rt.generated_sync_input = true;
+                                rt.artifacts.sync_input_path =
+                                    Some(placed.0.to_string_lossy().into_owned());
                                 rt.artifacts.provider_search =
                                     Some(crate::pipeline::types::ProviderSearchArtifact {
-                                        reports: vec![subsource_report, os_report],
-                                        chosen_provider: None,
-                                        chosen_release: None,
-                                        chosen_score: None,
-                                        result_count: raw_count,
-                                        reason: reason.clone(),
+                                        reports,
+                                        chosen_provider: Some(best.result.provider.clone()),
+                                        chosen_release: best.result.release.clone(),
+                                        chosen_score: Some(best.score),
+                                        result_count,
+                                        reason: format!(
+                                            "انتخاب خودکار: بهترین تطبیق (فصل/قسمت/عنوان/کیفیت) با امتیاز {:.2} از {} نتیجه.",
+                                            best.score, result_count
+                                        ),
                                     });
-                                // NeedsReview فقط وقتی نتیجه هست ولی اطمینان کافی نیست؛
-                                // صفر نتیجه = شکست جست‌وجو، نه «نیازمند بررسی نتیجه‌ها»
-                                if raw_count > 0
-                                    && (supersedeable_outcome(rt) || rt.outcome.is_none())
-                                {
-                                    rt.outcome = Some(ItemOutcome::NeedsReview { reason });
-                                    counts.needs_review += 1;
+                                crate::logging::info(
+                                    "pipeline",
+                                    &format!(
+                                        "زیرنویس از منبع جایگزین ({}) دانلود و جانمایی شد: {}",
+                                        best.result.provider,
+                                        placed.0.display()
+                                    ),
+                                );
+                                refresh_entry_siblings(state, &rt.video_path, sink);
+                            }
+                            Err(err) => {
+                                // شکست دانلود از منبع انتخابی — آمار هم صادقانه
+                                config.record_stat(
+                                    &best.result.provider,
+                                    crate::providers::ranking::ProviderOutcome::Failure,
+                                    0,
+                                );
+                                rt.artifacts.provider_search =
+                                    Some(crate::pipeline::types::ProviderSearchArtifact {
+                                        reports,
+                                        chosen_provider: Some(best.result.provider.clone()),
+                                        chosen_release: best.result.release.clone(),
+                                        chosen_score: Some(best.score),
+                                        result_count,
+                                        reason: err.clone(),
+                                    });
+                                if supersedeable_outcome(rt) {
+                                    release_superseded_count(rt, &mut counts);
+                                    rt.outcome = Some(ItemOutcome::Failed { reason: err });
+                                    counts.failed += 1;
                                 }
                                 rt.stage_status = StageStatus::Done;
-                                emit_item(control, sink, rt);
-                            }
-                            Some(best) => {
-                                // دانلود با سقف بستهٔ ۲ تلاش (بهترین → بعدی)
-                                let candidates: Vec<&crate::providers::ScoredResult> = ranked
-                                    .iter()
-                                    .filter(|scored| scored.confident)
-                                    .take(2)
-                                    .collect();
-                                let api_key = config
-                                    .as_ref()
-                                    .map(|c| c.api_key.clone())
-                                    .unwrap_or_default();
-                                match provider_download_and_place(
-                                    state,
-                                    &video,
-                                    &candidates,
-                                    &api_key,
-                                    &fetch_adapter,
-                                ) {
-                                    Ok(placed) => {
-                                        rt.has_sidecar = true;
-                                        rt.generated_sync_input = true;
-                                        rt.artifacts.sync_input_path =
-                                            Some(placed.0.to_string_lossy().into_owned());
-                                        rt.artifacts.provider_search =
-                                            Some(crate::pipeline::types::ProviderSearchArtifact {
-                                                reports: vec![subsource_report, os_report],
-                                                chosen_provider: Some(
-                                                    best.result.provider.clone(),
-                                                ),
-                                                chosen_release: best.result.release.clone(),
-                                                chosen_score: Some(best.score),
-                                                result_count,
-                                                reason: format!(
-                                                    "انتخاب خودکار: بهترین تطبیق (فصل/قسمت/عنوان/کیفیت) با امتیاز {:.2} از {} نتیجه.",
-                                                    best.score, result_count
-                                                ),
-                                            });
-                                        // نتیجهٔ جایگزین، skip/failed دانلودی قبلی را صادقانه جانشین می‌کند
-                                        if supersedeable_outcome(rt) || rt.outcome.is_none() {
-                                            rt.outcome = None;
-                                        }
-                                        counts.provider_downloaded += 1;
-                                        rt.stage_status = StageStatus::Done;
-                                        crate::logging::info(
-                                            "pipeline",
-                                            &format!(
-                                                "زیرنویس از منبع جایگزین ({}) دانلود و جانمایی شد: {}",
-                                                best.result.provider,
-                                                placed.0.display()
-                                            ),
-                                        );
-                                        refresh_entry_siblings(state, &rt.video_path, sink);
-                                    }
-                                    Err(err) => {
-                                        rt.artifacts.provider_search =
-                                            Some(crate::pipeline::types::ProviderSearchArtifact {
-                                                reports: vec![subsource_report, os_report],
-                                                chosen_provider: Some(best.result.provider.clone()),
-                                                chosen_release: best.result.release.clone(),
-                                                chosen_score: Some(best.score),
-                                                result_count,
-                                                reason: err.clone(),
-                                            });
-                                        if supersedeable_outcome(rt) || rt.outcome.is_none() {
-                                            rt.outcome = Some(ItemOutcome::Failed { reason: err });
-                                            counts.failed += 1;
-                                        }
-                                        rt.stage_status = StageStatus::Done;
-                                    }
-                                }
-                                emit_item(control, sink, rt);
                             }
                         }
+                        emit_item(control, sink, rt);
                     }
                 }
                 control.set_stage_progress(done as u32 + 1, total);
@@ -2684,6 +2770,22 @@ fn supersedeable_outcome(rt: &ItemRuntime) -> bool {
     }
 }
 
+/// شمارندهٔ نتیجهٔ قبلی را آزاد می‌کند تا جانشینی، آمار نهایی را دوبار نشمارد.
+fn release_superseded_count(rt: &ItemRuntime, counts: &mut PipelineCounts) {
+    match &rt.outcome {
+        Some(ItemOutcome::Failed { .. }) => {
+            counts.failed = counts.failed.saturating_sub(1);
+        }
+        Some(ItemOutcome::Skipped { .. }) => {
+            counts.skipped = counts.skipped.saturating_sub(1);
+        }
+        Some(ItemOutcome::NeedsReview { .. }) => {
+            counts.needs_review = counts.needs_review.saturating_sub(1);
+        }
+        _ => {}
+    }
+}
+
 /// گزارش SubSource از آنچه تا اینجا رخ داده — برای شفافیت هر دو منبع در UI.
 fn subsource_report_for(rt: &ItemRuntime) -> crate::providers::ProviderReport {
     let (count, error) = match &rt.outcome {
@@ -2705,11 +2807,11 @@ fn subsource_report_for(rt: &ItemRuntime) -> crate::providers::ProviderReport {
 /// سقف تلاش: حداکثر ۲ کاندیدا — بدون حلقهٔ retry بی‌نهایت.
 /// خروجی: (مسیر جانمایی‌شده، ()); پیام خطا در Err.
 fn provider_download_and_place(
-    _state: &AppState,
     video: &Path,
     candidates: &[&crate::providers::ScoredResult],
-    api_key: &str,
-    call_fetch: crate::providers::opensubtitles::OsFetch<'_>,
+    os_api_key: &str,
+    subdl_api_key: Option<&str>,
+    fetch: crate::providers::HttpFetchKind<'_>,
 ) -> Result<(PathBuf, ()), String> {
     use crate::subtitle::validation::validate_bytes_for_extension;
     let mut last_error = String::new();
@@ -2722,21 +2824,43 @@ fn provider_download_and_place(
         }
         let result = &candidate.result;
 
-        // ۱) لینک دانلود — فقط OpenSubtitles در این فاز
+        // ۱) دانلود بایت‌ها با dispatch منبع — هر منبع hint خودش را می‌داند
         let download = (|| -> Result<(Vec<u8>, String), String> {
-            let link = crate::providers::opensubtitles::fetch_download_link(
-                &call_fetch,
-                api_key,
-                result
-                    .result_id
-                    .parse::<u64>()
-                    .map_err(|_| String::from("file_id نامعتبر از منبع"))?,
-            )
-            .map_err(|e| e.message)?;
-            let bytes =
-                crate::providers::opensubtitles::download_bytes(&call_fetch, api_key, &link)
+            match result.provider.as_str() {
+                "opensubtitles" => {
+                    let link = crate::providers::opensubtitles::fetch_download_link(
+                        fetch,
+                        os_api_key,
+                        result
+                            .result_id
+                            .parse::<u64>()
+                            .map_err(|_| String::from("file_id نامعتبر از منبع"))?,
+                    )
                     .map_err(|e| e.message)?;
-            Ok((bytes, link))
+                    let bytes =
+                        crate::providers::opensubtitles::download_bytes(fetch, os_api_key, &link)
+                            .map_err(|e| e.message)?;
+                    Ok((bytes, link))
+                }
+                "podnapisi" => {
+                    let bytes =
+                        crate::providers::podnapisi::download_bytes(fetch, &result.result_id)
+                            .map_err(|e| e.message)?;
+                    Ok((bytes, String::from("podnapisi-zip")))
+                }
+                "subdl" => {
+                    // کلید دانلود SubDL: فقط با کلید فعال؛ مسیر از result_id می‌آید
+                    if subdl_api_key.is_none_or(|k| k.trim().is_empty()) {
+                        return Err(String::from("کلید SubDL تنظیم نشده است."));
+                    }
+                    let bytes = crate::providers::subdl::download_bytes(fetch, &result.result_id)
+                        .map_err(|e| e.message)?;
+                    Ok((bytes, String::from("subdl")))
+                }
+                other => Err(format!(
+                    "منبع «{other}» دانلود ندارد — در این نسخه پشتیبانی نمی‌شود"
+                )),
+            }
         })();
         let (bytes, _link) = match download {
             Ok(ok) => ok,

@@ -46,6 +46,7 @@ fn provider_api_page_url(provider: &str) -> Option<&'static str> {
     match provider {
         "subsource" => Some("https://subsource.net/"),
         "opensubtitles" => Some("https://www.opensubtitles.com/en/apikeys"),
+        "subdl" => Some("https://subdl.com/api"),
         _ => None,
     }
 }
@@ -56,7 +57,7 @@ fn provider_api_page_url(provider: &str) -> Option<&'static str> {
 #[tauri::command]
 pub fn open_provider_api_page(provider: String) -> Result<(), String> {
     let url = provider_api_page_url(&provider).ok_or_else(|| {
-        format!("شناسهٔ provider ناشناخته است: {provider} — فقط subsource و opensubtitles مجازند.")
+        format!("شناسهٔ provider ناشناخته است: {provider} — فقط subsource، opensubtitles و subdl مجازند.")
     })?;
     crate::logging::info(
         "settings",
@@ -82,6 +83,10 @@ mod tests {
         assert_eq!(
             provider_api_page_url("opensubtitles"),
             Some("https://www.opensubtitles.com/en/apikeys")
+        );
+        assert_eq!(
+            provider_api_page_url("subdl"),
+            Some("https://subdl.com/api")
         );
         assert_eq!(provider_api_page_url("unknown"), None);
         assert_eq!(provider_api_page_url(""), None);

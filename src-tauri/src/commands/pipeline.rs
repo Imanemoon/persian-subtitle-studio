@@ -134,6 +134,7 @@ pub(crate) fn start_pipeline_core(
                 report_dir: paths.as_ref().map(|p| p.data_dir.join("runs")),
                 history_dir: paths.as_ref().map(|p| p.data_dir.join("history")),
                 history_retry_of: retry_of,
+                provider_stats_dir: paths.as_ref().map(|p| p.data_dir.clone()),
             };
             crate::pipeline::enter_worker(
                 &state,

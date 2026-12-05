@@ -391,13 +391,13 @@ export function SettingsPage({
           </div>
 
           <div className="space-y-3 border-t border-line pt-4">
-            <h3 className="text-sm font-semibold text-ink-1">OpenSubtitles — منبع جایگزین</h3>
+            <h3 className="text-sm font-semibold text-ink-1">OpenSubtitles — منبع اختیاری</h3>
             <p className="text-xs leading-6 text-ink-3">
-              اگر SubSource چیزی پیدا نکند، برنامه به‌صورت خودکار از OpenSubtitles هم جست‌وجو
-              می‌کند — این سرویس کلید API رایگان می‌خواهد: در سایت رسمی ثبت‌نام کن، از صفحهٔ
-              API keys کلید بساز و اینجا وارد کن. بدون کلید فقط SubSource استفاده می‌شود و
-              بقیهٔ برنامه بی‌تأثیر است. کلیدها فقط در Credential Manager ویندوز ذخیره
-              می‌شوند — هرگز در فایل تنظیمات یا لاگ.
+              برنامه همیشه منابع کلید-آزاد (SubSource و Podnapisi) را بررسی می‌کند. OpenSubtitles
+              یک منبع اختیاری با کلید API رایگان است: در سایت رسمی ثبت‌نام کن، از صفحهٔ API
+              keys کلید بساز و اینجا وارد کن. بدون کلید این منبع نادیده گرفته می‌شود و بقیهٔ
+              برنامه بی‌تأثیر است. کلیدها فقط در Credential Manager ویندوز ذخیره می‌شوند —
+              هرگز در فایل تنظیمات یا لاگ.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -410,7 +410,42 @@ export function SettingsPage({
                 صفحهٔ رسمی API keys
               </Button>
             </div>
-            <OsKeySection />
+            <ProviderKeySection
+              label="OpenSubtitles"
+              placeholder="OpenSubtitles API key"
+              missingText="تنظیم نشده — OpenSubtitles در جست‌وجو نیست"
+              hasKey={api.hasOpenSubtitlesApiKey}
+              saveKey={api.setOpenSubtitlesApiKey}
+              removeKey={api.deleteOpenSubtitlesApiKey}
+            />
+          </div>
+
+          <div className="space-y-3 border-t border-line pt-4">
+            <h3 className="text-sm font-semibold text-ink-1">SubDL — منبع اختیاری</h3>
+            <p className="text-xs leading-6 text-ink-3">
+              SubDL یک منبع اختیاری دیگر برای پوشش بیشتر سریال‌ها و فیلم‌هاست و کلید API
+              رایگان می‌خواهد. بدون کلید به‌طور کامل نادیده گرفته می‌شود. کلید فقط در
+              Credential Manager ویندوز ذخیره می‌شود — هرگز در فایل تنظیمات یا لاگ.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="ghost"
+                className="h-8 px-3 text-xs"
+                onClick={() => void api.openProviderApiPage("subdl")}
+                title="بازکردن صفحهٔ رسمی دریافت کلید در مرورگر"
+              >
+                <ExternalLink className="size-3.5" />
+                صفحهٔ رسمی API
+              </Button>
+            </div>
+            <ProviderKeySection
+              label="SubDL"
+              placeholder="SubDL API key"
+              missingText="تنظیم نشده — SubDL در جست‌وجو نیست"
+              hasKey={api.hasSubdlApiKey}
+              saveKey={api.setSubdlApiKey}
+              removeKey={api.deleteSubdlApiKey}
+            />
           </div>
         </div>
       </Card>
@@ -1303,8 +1338,22 @@ function WatchSection() {
   );
 }
 
-/** کارت کلید OpenSubtitles — مستقل از draft تنظیمات؛ keyring-only. */
-function OsKeySection() {
+/** کارت کلید یک provider — مستقل از draft تنظیمات؛ keyring-only. */
+function ProviderKeySection({
+  label,
+  placeholder,
+  missingText,
+  hasKey,
+  saveKey,
+  removeKey,
+}: {
+  label: string;
+  placeholder: string;
+  missingText: string;
+  hasKey: () => Promise<boolean>;
+  saveKey: (value: string) => Promise<void>;
+  removeKey: () => Promise<void>;
+}) {
   const [status, setStatus] = useState<"checking" | "stored" | "missing" | "unknown">("checking");
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState<"save" | "delete" | null>(null);
@@ -1312,16 +1361,15 @@ function OsKeySection() {
 
   useEffect(() => {
     let cancelled = false;
-    api
-      .hasOpenSubtitlesApiKey()
+    hasKey()
       .then((stored) => { if (!cancelled) setStatus(stored ? "stored" : "missing"); })
       .catch(() => { if (!cancelled) setStatus("unknown"); });
     return () => { cancelled = true; };
-  }, []);
+  }, [hasKey]);
 
   const refresh = async () => {
     try {
-      const stored = await api.hasOpenSubtitlesApiKey();
+      const stored = await hasKey();
       setStatus(stored ? "stored" : "missing");
       return stored;
     } catch {
@@ -1339,11 +1387,11 @@ function OsKeySection() {
     setBusy("save");
     setMessage(null);
     try {
-      await api.setOpenSubtitlesApiKey(value);
+      await saveKey(value);
       setInput("");
       const stored = await refresh();
       setMessage(stored === true
-        ? { tone: "success", text: "کلید OpenSubtitles در Credential Manager ذخیره شد." }
+        ? { tone: "success", text: `کلید ${label} در Credential Manager ذخیره شد.` }
         : { tone: "danger", text: "ذخیره انجام شد اما وضعیت نامشخص است." });
     } catch (e) {
       setMessage({ tone: "danger", text: `ذخیره ناموفق بود: ${String(e)}` });
@@ -1356,10 +1404,10 @@ function OsKeySection() {
     setBusy("delete");
     setMessage(null);
     try {
-      await api.deleteOpenSubtitlesApiKey();
+      await removeKey();
       const stored = await refresh();
       setMessage(stored === false
-        ? { tone: "success", text: "کلید OpenSubtitles حذف شد." }
+        ? { tone: "success", text: `کلید ${label} حذف شد.` }
         : { tone: "danger", text: "حذف انجام شد اما وضعیت نامشخص است." });
     } catch (e) {
       setMessage({ tone: "danger", text: `حذف ناموفق بود: ${String(e)}` });
@@ -1375,7 +1423,7 @@ function OsKeySection() {
         <Badge tone={status === "stored" ? "success" : status === "missing" ? "neutral" : "warn"}>
           {status === "checking" && "در حال بررسی…"}
           {status === "stored" && "ذخیره‌شده در Credential Manager"}
-          {status === "missing" && "تنظیم نشده — جست‌وجوی منبع جایگزین غیرفعال"}
+          {status === "missing" && missingText}
           {status === "unknown" && "نامشخص — خطا در خواندن وضعیت"}
         </Badge>
       </div>
@@ -1385,7 +1433,7 @@ function OsKeySection() {
           type="password"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="OpenSubtitles API key"
+          placeholder={placeholder}
           className="h-10 min-w-56 flex-1 rounded-lg border border-line bg-surface-2 px-3 font-mono text-sm outline-none focus:border-accent"
         />
         <Button variant="primary" loading={busy === "save"} onClick={() => void save()} disabled={busy !== null}>
