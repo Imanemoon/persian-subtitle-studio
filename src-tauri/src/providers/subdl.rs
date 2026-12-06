@@ -129,10 +129,20 @@ fn parse_result(entry: &Value) -> Option<NormalizedSubtitleResult> {
                 .and_then(|r| r.as_str())
                 .map(|s| s.to_string())
         });
-    let title = entry
-        .get("releaseName")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+    // عنوانِ قابل‌مقایسه از نام رلیز — نه رشتهٔ خام با نقطه/گروه رلیز؛
+    // وگرنه نتیجهٔ فیلمِ SubDL هرگز با عنوان ویدیو تطبیق نمی‌خورد.
+    let title = release
+        .as_deref()
+        .and_then(|release| {
+            crate::scanner::naming::parse_movie_identity(release).map(|identity| identity.title)
+        })
+        .filter(|title| !title.is_empty())
+        .or_else(|| {
+            entry
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        });
     Some(NormalizedSubtitleResult {
         provider: "subdl".into(),
         result_id,
@@ -281,6 +291,25 @@ mod tests {
         );
         assert_eq!(results[0].season, Some(1));
         assert_eq!(results[0].episode, Some(5));
+    }
+
+    #[test]
+    fn movie_release_name_becomes_searchable_title() {
+        let entry = serde_json::json!({
+            "name": "Movie.A.2023.fa.srt",
+            "url": "/s/movie/file.srt",
+            "releaseName": "Movie.A.2023.1080p.BluRay.x264-GROUP",
+            "season": 0,
+            "episode": 0
+        });
+        let result = parse_result(&entry).expect("entry معتبر");
+        assert_eq!(result.title.as_deref(), Some("movie a 2023"));
+        assert_eq!(
+            result.release.as_deref(),
+            Some("Movie.A.2023.1080p.BluRay.x264-GROUP")
+        );
+        assert_eq!(result.season, None);
+        assert_eq!(result.episode, None);
     }
 
     #[test]

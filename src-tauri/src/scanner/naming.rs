@@ -175,17 +175,64 @@ pub struct MovieIdentity {
     pub part: Option<u32>,
 }
 
+/// حذف پسوند گروه رلیز (`-SPARKS`) فقط وقتی پیش از خط تیره یک نشانگر فنی
+/// (رزولوشن/منبع/کدک) باشد — «Spider-Man» هرگز به «Spider» تبدیل نمی‌شود.
+fn strip_release_group(stem: &str) -> &str {
+    let Some(pos) = stem.rfind('-') else {
+        return stem;
+    };
+    let prefix = &stem[..pos];
+    let group = &stem[pos + 1..];
+    let group_ok = !group.is_empty()
+        && group.len() <= 20
+        && group.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !group_ok {
+        return stem;
+    }
+    let prefix_lower = prefix.to_lowercase();
+    const TECH_MARKERS: &[&str] = &[
+        "480p", "576p", "720p", "1080p", "1080i", "2160p", "4k", "uhd", "bluray", "blu", "ray",
+        "web", "webdl", "webrip", "hdtv", "dvd", "remux", "x264", "x265", "h264", "h265", "hevc",
+        "avc", "av1", "x.264", "x.265", "h.264", "h.265",
+    ];
+    if TECH_MARKERS
+        .iter()
+        .any(|marker| prefix_lower.contains(marker))
+    {
+        prefix
+    } else {
+        stem
+    }
+}
+
 /// نرمال‌سازی عنوان فیلم از یک stem — حروف کوچک، جداکننده‌ها → فاصله،
 /// حذف توکن‌های نویز رلیز و ارقام تنها (شمارش کانال صدا مثل 5.1).
 /// سال و ارقام بلندتر حفظ می‌شوند — نشانگر هویت‌اند، نه نویز.
 pub(crate) fn normalize_movie_title(stem: &str) -> String {
-    let lowered = stem.to_lowercase();
+    // H.264 / X.265 پیش از split یکپارچه می‌شوند؛ وگرنه «h»/«x» باقی می‌ماند
+    // و دو رلیز هم‌فیلم عنوان یکسان نمی‌سازند.
+    let lowered = stem
+        .to_lowercase()
+        .replace("h.264", "h264")
+        .replace("h.265", "h265")
+        .replace("x.264", "x264")
+        .replace("x.265", "x265");
     let mut out: Vec<&str> = Vec::new();
     for token in lowered.split(['.', '_', '-', '[', ']', '(', ')', ' ', ',']) {
         if token.is_empty() {
             continue;
         }
         if MOVIE_TITLE_NOISE_TOKENS.contains(&token) {
+            continue;
+        }
+        // DD5.1 / AAC2.0 / DTS5 — پیشوند صوتی + شمارهٔ کانال، نه بخشی از عنوان
+        const AUDIO_PREFIXES: &[&str] =
+            &["dd", "ddp", "aac", "ac3", "eac3", "dts", "truehd", "atmos"];
+        if AUDIO_PREFIXES.iter().any(|prefix| {
+            token.strip_prefix(prefix).is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit())
+            })
+        }) {
             continue;
         }
         if token.len() <= 2 && token.chars().all(|c| c.is_ascii_digit()) {
@@ -208,7 +255,7 @@ pub fn parse_movie_identity(file_stem: &str) -> Option<MovieIdentity> {
             Some(_) => return None,
         }
     }
-    let without_part = MOVIE_PART_RE.replace_all(file_stem, " ");
+    let without_part = MOVIE_PART_RE.replace_all(strip_release_group(file_stem), " ");
     let title = normalize_movie_title(&without_part);
     if title.is_empty() {
         return None;
@@ -913,6 +960,23 @@ mod tests {
         // سال متفاوت = هویت متفاوت
         let other_year = parse_movie_identity("Movie.A.2019.1080p").unwrap();
         assert_ne!(other_year.title, base.title);
+    }
+
+    /// گروه رلیز و کدک نقطه‌دار نباید هویت فیلم را بشکنند.
+    #[test]
+    fn movie_identity_ignores_release_group_and_dotted_codecs() {
+        let a = parse_movie_identity("Movie.A.2023.1080p.BluRay.x264-SPARKS").unwrap();
+        let b = parse_movie_identity("Movie.A.2023.720p.WEB-DL.DD5.1.H.264-NTb").unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.title, "movie a 2023");
+        // خط تیرهٔ عنوان واقعی («Spider-Man») نباید گروه رلیز تلقی شود
+        let spider = parse_movie_identity("Spider-Man.2002.1080p.BluRay.x264-SPARKS").unwrap();
+        assert_eq!(spider.title, "spider man 2002");
+        let spider_plain = parse_movie_identity("Spider-Man.2002.1080p").unwrap();
+        assert_eq!(spider_plain.title, "spider man 2002");
+        // H.264/X.265 با نقطه هم نویز است، نه بخشی از عنوان
+        let dotted = parse_movie_identity("Movie.A.2023.X.265-GROUP").unwrap();
+        assert_eq!(dotted.title, "movie a 2023");
     }
 
     /// شمارهٔ جزء — سازگار بین رلیزها، متناقض = fail-closed.

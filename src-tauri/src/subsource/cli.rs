@@ -272,11 +272,23 @@ impl SubSourceCli {
         let exit_code = status.code().unwrap_or(-1);
 
         if status.success() {
+            let result = BatchResult::success(stdout, stderr, duration);
+            // CLI حتی وقتی همهٔ درخواست‌ها 401 می‌شوند با کد ۰ خارج می‌شود؛
+            // بدون این بررسی، شکست احراز هویت به‌صورت «موفق» گزارش می‌شد.
+            if result.is_silent_auth_failure() {
+                logging::error(
+                    "subsource",
+                    "SubSource بدون کلید معتبر همهٔ درخواست‌ها را رد کرد (401)",
+                );
+                return Err(SubSourceError::AuthenticationRequired(
+                    "سرویس SubSource بدون کلید API معتبر پاسخ 401 داد — کلید را در تنظیمات ذخیره کنید.".into(),
+                ));
+            }
             logging::info(
                 "subsource",
                 &format!("SubSource batch موفق ({:.1}s)", duration),
             );
-            Ok(BatchResult::success(stdout, stderr, duration))
+            Ok(result)
         } else {
             let result = BatchResult::failure(exit_code, stdout.clone(), stderr.clone(), duration);
 
