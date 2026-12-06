@@ -98,6 +98,36 @@ fn config_path(config_dir: &Path) -> PathBuf {
     config_dir.join("watch_folder.json")
 }
 
+/// ویدیوهای سطحِ پوشهٔ نظارت — فقط زمینهٔ library برای کشف بین‌فایلی؛
+/// هیچ پردازشی برایشان ساخته نمی‌شود. لینک/reparse هرگز دنبال نمی‌شود.
+pub(crate) fn folder_video_paths(folder: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || crate::archive::listing::is_link_or_reparse(&meta) {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        if ext
+            .as_deref()
+            .is_some_and(|e| VIDEO_EXTENSIONS.contains(&e))
+        {
+            out.push(path.to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    out
+}
+
 /// خواندن پیکربندی — غایب = پیش‌فرض (خاموش)؛ خراب → بکاپ + پیش‌فرض
 /// (الگوی settings/history؛ خرابی هرگز نظارت ناخواسته نمی‌سازد).
 pub fn load_config(config_dir: &Path) -> WatchConfig {
@@ -603,6 +633,29 @@ mod tests {
     }
 
     // ---------------- پایداری ----------------
+
+    #[test]
+    fn folder_video_paths_lists_only_regular_supported_files() {
+        let dir = unique_dir("folder-videos");
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("A.mkv"), b"a").unwrap();
+        std::fs::write(dir.join("B.MP4"), b"b").unwrap();
+        std::fs::write(dir.join("C.srt"), b"c").unwrap();
+        std::fs::write(dir.join("nested").join("D.mkv"), b"d").unwrap();
+        let paths = folder_video_paths(&dir);
+        let names: Vec<String> = paths
+            .iter()
+            .map(|p| {
+                Path::new(p)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, vec!["A.mkv", "B.MP4"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn stability_across_polls_and_reset_on_change() {

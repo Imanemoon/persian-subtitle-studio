@@ -414,8 +414,11 @@ pub(crate) fn run_pipeline_body(
     // ---- S0: Validating ----
     control.set_stage(PipelineStage::Validating);
     push_state!("اعتبارسنجی ورودی و ابزارها…");
-    let paths = match &input {
-        PipelineInput::Files { paths } if !paths.is_empty() => paths.clone(),
+    let (paths, context_paths) = match &input {
+        PipelineInput::Files {
+            paths,
+            context_paths,
+        } if !paths.is_empty() => (paths.clone(), context_paths.clone()),
         _ => return Err(PipelineError::Fatal("هیچ ویدیویی انتخاب نشده است.".into())),
     };
     let settings = state.settings.lock().unwrap().clone();
@@ -467,14 +470,32 @@ pub(crate) fn run_pipeline_body(
         });
     }
     // جایگزینی کامل کتابخانه (قرارداد اسکن) + رویداد
+    // کتابخانه = آیتم‌های انتخاب‌شده + زمینهٔ هم‌پوشه (Watch Folder). زمینه
+    // فقط برای کشف بین‌فایلی است و هیچ آیتم پردازشی نمی‌سازد.
+    let mut library_entries = scan_out.entries.clone();
+    if !context_paths.is_empty() {
+        let context_out = crate::scanner::scan_selected_files(&context_paths, &cancel, &mut |_| {});
+        if context_out.summary.cancelled {
+            mark_all_cancelled(control);
+            return Err(PipelineError::Cancelled);
+        }
+        for entry in context_out.entries {
+            if !library_entries
+                .iter()
+                .any(|existing| existing.path.eq_ignore_ascii_case(&entry.path))
+            {
+                library_entries.push(entry);
+            }
+        }
+    }
     {
         let mut lib = state.library.lock().unwrap();
-        *lib = scan_out.entries.clone();
+        *lib = library_entries.clone();
     }
     super::emit_to(
         sink,
         PipelineEvent::LibraryReplaced {
-            entries: scan_out.entries.clone(),
+            entries: library_entries,
         },
     );
     sync_all(control, sink, &items);
