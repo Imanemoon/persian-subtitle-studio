@@ -111,6 +111,31 @@ fn test_auth_error_detection() {
 }
 
 #[test]
+fn test_silent_auth_failure_with_exit_zero_is_reported() {
+    let exe = get_fake_exe();
+    let cli = SubSourceCli::new(exe.to_str().unwrap()).expect("CLI creation failed");
+
+    let test_dir = unique_test_dir("silent-auth");
+    // CLI واقعی SubSource در نبود کلید معتبر 401 چاپ می‌کند ولی با کد ۰ خارج
+    // می‌شود؛ این شکست نباید «موفق» تلقی شود.
+    std::fs::write(test_dir.join(".fake_mode"), "silent-auth-failure").unwrap();
+    let opts = BatchOptions {
+        directory: test_dir.to_str().unwrap().to_string(),
+        api_key: "".into(),
+        top: 1,
+        ..Default::default()
+    };
+
+    let result = cli.run_batch(&opts);
+    assert!(matches!(
+        result,
+        Err(SubSourceError::AuthenticationRequired(_))
+    ));
+
+    let _ = std::fs::remove_dir_all(&test_dir);
+}
+
+#[test]
 fn test_network_error_detection() {
     let exe = get_fake_exe();
     let cli = SubSourceCli::new(exe.to_str().unwrap()).expect("CLI creation failed");

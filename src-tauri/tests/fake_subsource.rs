@@ -368,6 +368,17 @@ fn main() {
     }
 
     // شکست دانلود بدون هیچ خروجی — برای تست گزارش صادقانهٔ شکست
+    if mode.as_deref() == Some("silent-auth-failure") {
+        println!("[ERROR] HTTP status client error (401 Unauthorized) for url (https://api.subsource.net/api/v1/movies/search)");
+        println!("[STATS] FINAL STATISTICS");
+        println!("  Scanned:    1");
+        println!("  Found:      0");
+        println!("  Downloaded: 0");
+        println!("  Skipped:    0");
+        println!("  Errors:     1");
+        process::exit(0);
+    }
+
     if mode.as_deref() == Some("fail-only") {
         eprintln!("Error: network unreachable (simulated)");
         process::exit(1);

@@ -73,6 +73,11 @@ const FAKE_FFS_SCRIPT: &str = "@echo off\r\nsetlocal enabledelayedexpansion\r\ns
 /// **قبل از حلقه** در متغیر ثبت شود، وگرنه به پوشهٔ ویدیو اشاره می‌کند!
 const FAKE_PROBE_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0\"\r\nset \"VID=\"\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif /i \"%~x1\"==\".mkv\" set \"VID=%~n1\"\r\nif /i \"%~x1\"==\".mp4\" set \"VID=%~n1\"\r\nshift\r\ngoto loop\r\n:done\r\necho %* | findstr /C:\"format=duration\" >nul\r\nif not errorlevel 1 goto duration\r\ntype \"%TOOLS%%VID%.probe.json\"\r\ngoto :eof\r\n:duration\r\nif exist \"%TOOLS%%VID%.duration\" type \"%TOOLS%%VID%.duration\"\r\nexit /b 0\r\n";
 
+/// ffprobe شمارنده — هر فراخوانی را در `probe_calls.txt` ثبت و به probe اصلی
+/// واگذار می‌کند؛ برای سنجش تعداد کاندیداهای بررسی‌شده در کشف بین‌فایلی.
+const FAKE_PROBE_COUNT_SCRIPT: &str =
+    "@echo off\r\necho call>>\"%~dp0probe_calls.txt\"\r\ncall \"%~dp0fake-ffprobe.cmd\" %*\r\n";
+
 /// ffprobe جعلی کند: ابتدا marker شروع، سپس حلقهٔ محاسباتی kill-able، در پایان JSON.
 const FAKE_PROBE_SLOW_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0\"\r\necho started > \"%TOOLS%probe_started.marker\"\r\nfor /l %%i in (1,1,15000000) do @set /a x=%%i >nul\r\ntype \"%TOOLS%all.probe.json\"\r\n";
 
@@ -241,6 +246,21 @@ impl Harness {
         fs::write(&ffmpeg, FAKE_FFMPEG_COUNT_SCRIPT).unwrap();
         self.state.settings.lock().unwrap().tool_paths.ffmpeg =
             Some(ffmpeg.to_string_lossy().into_owned());
+    }
+
+    /// ffprobe جعلی شمارنده — تعداد probeها را برای سنجش پوشش کشف می‌شمارد.
+    fn set_counting_probe(&self) {
+        let probe = self.tools.join("counting-ffprobe.cmd");
+        fs::write(&probe, FAKE_PROBE_COUNT_SCRIPT).unwrap();
+        self.state.settings.lock().unwrap().tool_paths.ffprobe =
+            Some(probe.to_string_lossy().into_owned());
+    }
+
+    /// تعداد فراخوانی‌های ffprobe شمارنده در این تست.
+    fn probe_calls(&self) -> usize {
+        fs::read_to_string(self.tools.join("probe_calls.txt"))
+            .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
+            .unwrap_or(0)
     }
 
     /// تعداد فراخوانی‌های ffmpeg شمارنده در این تست.
@@ -2318,6 +2338,19 @@ const OS_SEARCH_JSON: &str = r#"{"data": [
     }}
 ]}"#;
 
+/// نتیجهٔ فیلم — بدون فصل/قسمت؛ فقط عنوان/سال/کیفیت باید امتیاز را از
+/// آستانهٔ انتخاب خودکار عبور دهد (رگرسیون: فیلم هرگز انتخاب نمی‌شد).
+const OS_SEARCH_MOVIE_JSON: &str = r#"{"data": [
+    {"id": "os-movie-1", "attributes": {
+        "release": "Movie.A.2023.1080p.WEB-DL",
+        "votes": 42, "ratings": 7.5, "foreign_parts_only": false,
+        "feature_details": {"title": "Movie A", "year": 2023},
+        "files": [{"file_id": 54321, "file_name": "Movie.A.2023.fa.srt", "size": 256}]
+    }}
+]}"#;
+
+const OS_DOWNLOAD_MOVIE_JSON: &str = r#"{"link": "https://dl.example/54321.srt", "file_name": "Movie.A.2023.fa.srt", "remaining": 4}"#;
+
 const OS_DOWNLOAD_JSON: &str = r#"{"link": "https://dl.example/12345.srt", "file_name": "Show.S01E05.fa.srt", "remaining": 4}"#;
 
 /// زیرنویس فارسی معتبر که به‌عنوان بایت‌های «دانلودشده» برمی‌گردد
@@ -2547,6 +2580,89 @@ fn provider_fallback_succeeds_when_subsource_fails() {
         .unwrap()
         .join("Show.S01E05.1080p.fa.synced.srt");
     assert!(synced.is_file(), "خروجی سینک‌شده باید موجود باشد");
+}
+
+/// فیلم بدون زیرنویس داخلی + نتیجهٔ Provider بدون فصل/قسمت → انتخاب خودکار
+/// باید کار کند (رگرسیون: سقف امتیاز فیلم ۰٫۵ بود و هرگز به آستانه نمی‌رسید).
+#[test]
+fn provider_fallback_selects_movie_result_by_title_and_year() {
+    let h = Harness::new("p4-provider-movie-ok");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_subsource_tool("fail-only");
+    let video = h.video("Movie.A.2023.720p.mkv");
+    h.probe_json(&video, JSON_NONE);
+
+    let fx = ProviderFixture {
+        api_key: String::from("test-key"),
+        search_body: String::from(OS_SEARCH_MOVIE_JSON),
+        download_body: String::from(OS_DOWNLOAD_MOVIE_JSON),
+        subtitle_body: String::from(OS_SUB_BODY),
+        search_status: 200,
+    };
+    let run = run_pipeline_with_provider(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        KeyChoice::Missing,
+        Some(fx),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(
+        matches!(run.outcome(&video), ItemOutcome::Synced { .. }),
+        "فیلم باید از منبع آنلاین سینک شود: {:?}",
+        run.outcome(&video)
+    );
+    let artifact = run
+        .artifacts(&video)
+        .provider_search
+        .as_ref()
+        .expect("artifact جست‌وجوی فیلم");
+    assert_eq!(artifact.chosen_provider.as_deref(), Some("opensubtitles"));
+    assert_eq!(artifact.result_count, 1);
+    assert_eq!(run.summary.counts.provider_downloaded, 1);
+    let sync_input = run
+        .artifacts(&video)
+        .sync_input_path
+        .as_deref()
+        .expect("مسیر ورودی سینک فیلم");
+    assert!(
+        sync_input.ends_with("Movie.A.2023.720p.fa.srt"),
+        "زیرنویس Provider باید هم‌نام ویدیو جانمایی شود: {sync_input}"
+    );
+}
+
+/// SubSource واقعی با exit code 0 هم 401 می‌دهد → نباید «موفق» یا skip بی‌دلیل
+/// شود؛ آیتم باید Failed با دلیل احراز هویت باشد و pipeline کامل بماند.
+#[test]
+fn subsource_silent_auth_failure_is_reported_not_masked() {
+    let h = Harness::new("p4-subsource-silent-auth");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_subsource_tool("silent-auth-failure");
+    let video = h.video("Show.S01E09.1080p.mkv");
+    h.probe_json(&video, JSON_NONE);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        video.parent().map(Path::to_path_buf),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    match run.outcome(&video) {
+        ItemOutcome::Failed { reason } => {
+            assert!(
+                reason.contains("احراز هویت") || reason.contains("401"),
+                "دلیل باید شکست احراز هویت باشد: {reason}"
+            );
+        }
+        other => panic!("انتظار Failed، دریافت: {other:?}"),
+    }
+    assert_eq!(run.summary.counts.failed, 1);
+    assert_eq!(run.summary.counts.skipped, 0);
 }
 
 /// OpenSubtitles هم شکست می‌خورد → آیتم Failed با دلیل صادقانه؛ pipeline کامل
@@ -2922,6 +3038,126 @@ fn cross_file_movie_rejects_different_title() {
     assert_eq!(run.summary.status, PipelineStatus::Completed);
     assert!(matches!(run.outcome(&target), ItemOutcome::Skipped { .. }));
     assert!(!extracted_path(&target).exists());
+}
+
+/// سریال: pass کشف فقط ۳ کاندیدای اول را بررسی می‌کند — نه کل فصل.
+#[test]
+fn cross_file_series_discovery_is_bounded_to_three_candidates() {
+    let h = Harness::sidecar_mode("xfile-series-bound");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("dialogue");
+    h.set_counting_probe();
+    let target = h.video("Show.S01E05.720p.mkv");
+    h.probe_json(&target, JSON_NONE);
+    h.probe_duration(&target, 2700.0);
+    let mut sources = Vec::new();
+    for (index, name) in [
+        "Show.S01E05.1080p.mkv",
+        "Show.S01E05.2160p.mkv",
+        "Show.S01E05.480p.mkv",
+        "Show.S01E05.HDTV.mkv",
+        "Show.S01E05.WEB-DL.mkv",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = h.video(name);
+        h.sidecar(&source, ".fa.srt", SRT_DIALOGUE);
+        // فقط کاندیدای سوم (داخل سقف ۳تایی) زیرنویس داخلی دارد؛ دو کاندیدای
+        // بیرون سقف هم زیرنویس دارند و اگر بررسی شوند، انتخاب را عوض می‌کنند.
+        h.probe_json(&source, if index == 2 { JSON_ONE_FA } else { JSON_NONE });
+        h.probe_duration(&source, 2700.0);
+        sources.push(source);
+    }
+    let mut paths = vec![target.to_string_lossy().into_owned()];
+    paths.extend(sources.iter().map(|p| p.to_string_lossy().into_owned()));
+
+    let started = std::time::Instant::now();
+    let run = run_pipeline(Arc::clone(&h.state), paths, None, KeyChoice::Missing, None);
+    let elapsed = started.elapsed();
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(
+        matches!(run.outcome(&target), ItemOutcome::Synced { .. }),
+        "سریال: {:?}",
+        run.outcome(&target)
+    );
+    let decision = run
+        .artifacts(&target)
+        .auto_decision
+        .as_ref()
+        .expect("تصمیم کشف سریال");
+    assert!(
+        decision.chosen.contains("480p"),
+        "منبع باید کاندیدای داخل سقف باشد: {}",
+        decision.chosen
+    );
+    // هدف: probe تحلیل + probe طول هدف + ۲ probe برای هر ۳ کاندیدا = ۸
+    assert_eq!(
+        h.probe_calls(),
+        8,
+        "سریال باید فقط ۳ کاندیدا را probe کند (زمان: {elapsed:?})"
+    );
+}
+
+/// فیلم: هیچ سقف سه‌تایی سریال اعمال نمی‌شود — همهٔ هم‌عنوان‌ها بررسی می‌شوند.
+#[test]
+fn cross_file_movie_discovery_inspects_every_same_title_release() {
+    let h = Harness::sidecar_mode("xfile-movie-bound");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("dialogue");
+    h.set_counting_probe();
+    let target = h.video("Movie.A.2023.720p.mkv");
+    h.probe_json(&target, JSON_NONE);
+    h.probe_duration(&target, 5400.0);
+    let mut sources = Vec::new();
+    for (index, name) in [
+        "Movie.A.2023.1080p.mkv",
+        "Movie.A.2023.2160p.mkv",
+        "Movie.A.2023.480p.mkv",
+        "Movie.A.2023.HDTV.mkv",
+        "Movie.A.2023.WEB-DL.mkv",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = h.video(name);
+        h.sidecar(&source, ".fa.srt", SRT_DIALOGUE);
+        // فقط آخرین کاندیدا زیرنویس داخلی دارد — برای پیداکردنش باید همه
+        // بررسی شوند؛ سقف سه‌تایی سریال اینجا نباید اعمال شود.
+        h.probe_json(&source, if index == 4 { JSON_ONE_FA } else { JSON_NONE });
+        h.probe_duration(&source, 5400.0);
+        sources.push(source);
+    }
+    let mut paths = vec![target.to_string_lossy().into_owned()];
+    paths.extend(sources.iter().map(|p| p.to_string_lossy().into_owned()));
+
+    let started = std::time::Instant::now();
+    let run = run_pipeline(Arc::clone(&h.state), paths, None, KeyChoice::Missing, None);
+    let elapsed = started.elapsed();
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(
+        matches!(run.outcome(&target), ItemOutcome::Synced { .. }),
+        "فیلم: {:?}",
+        run.outcome(&target)
+    );
+    let decision = run
+        .artifacts(&target)
+        .auto_decision
+        .as_ref()
+        .expect("تصمیم کشف فیلم");
+    assert!(
+        decision.chosen.contains("WEB-DL"),
+        "منبع باید آخرین رلیز هم‌عنوان باشد: {}",
+        decision.chosen
+    );
+    // هدف: ۲ probe + ۲ probe برای هر ۵ کاندیدا = ۱۲
+    assert_eq!(
+        h.probe_calls(),
+        12,
+        "فیلم باید همهٔ ۵ رلیز هم‌عنوان را probe کند (زمان: {elapsed:?})"
+    );
 }
 
 /// کش درون-run: یک کاندیدا برای چند هدف هم‌قسمت فقط یک‌بار استخراج می‌شود.

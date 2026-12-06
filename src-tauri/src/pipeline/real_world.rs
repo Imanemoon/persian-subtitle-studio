@@ -617,6 +617,112 @@ fn real_a2_default_settings_keep_already_synced_video_untouched() {
     assert_no_softsub_leftover(&video);
 }
 
+/// آزمون کشف بین‌فایلی واقعی — دو رلیز هم‌قسمت، فقط یکی Track داخلی فارسی
+/// دارد؛ نسخهٔ دیگر باید همان Track را کشف، سینک و SoftSub کند.
+#[test]
+#[ignore = "فقط اجرای دستی real-world — به SUBSYNC_REAL_* و ابزارهای واقعی نیاز دارد"]
+fn real_cross_file_series_discovery_uses_same_episode_track() {
+    let h = RealHarness::new("real-xfile", SubtitleOutputMode::SoftSub, false);
+    let ffmpeg = real_ffmpeg();
+    let base = h.run_root.join("base.mkv");
+    let srt = h.run_root.join("fa.srt");
+    fs::write(&srt, synthetic_fa_srt(60.0, 0.0)).unwrap();
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=60:r=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=300:sample_rate=16000:duration=60",
+            "-af",
+            "volume='if(lt(mod(t,4),2),0.5,0.01)':eval=frame",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&base)
+        .status()
+        .expect("ساخت ویدیوی پایه");
+    assert!(status.success());
+
+    let source = h.run_root.join("Show.S01E05.1080p.mkv");
+    let status = Command::new(&ffmpeg)
+        .args(["-y", "-nostdin", "-i"])
+        .arg(&base)
+        .args(["-i"])
+        .arg(&srt)
+        .args([
+            "-map",
+            "0:v",
+            "-map",
+            "0:a",
+            "-map",
+            "1:s",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "copy",
+            "-c:s",
+            "srt",
+            "-metadata:s:s:0",
+            "language=fas",
+        ])
+        .arg(&source)
+        .status()
+        .expect("mux زیرنویس داخلی");
+    assert!(status.success());
+
+    let target = h.run_root.join("Show.S01E05.720p.mkv");
+    fs::copy(&base, &target).unwrap();
+    let before = h.video_hash(&target);
+
+    let run = run_real_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            target.to_string_lossy().into_owned(),
+            source.to_string_lossy().into_owned(),
+        ],
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    match run.outcome_of(&target) {
+        ItemOutcome::SoftSubbed { .. } => {}
+        other => panic!("انتظار SoftSubbed برای هدف کشف: {other:?}"),
+    }
+    assert_ne!(h.video_hash(&target), before, "هدف باید SoftSub شود");
+    let probe = full_probe(&target);
+    let subs = streams_of(&probe, "subtitle");
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].codec_name, "subrip");
+    assert_eq!(subs[0].language.as_deref(), Some("fas"));
+    let auto = run
+        .summary
+        .items
+        .iter()
+        .find(|item| Path::new(&item.video_path) == target.as_path())
+        .and_then(|item| item.artifacts.auto_decision.as_ref())
+        .expect("تصمیم کشف بین‌فایلی");
+    assert!(
+        auto.chosen.contains("Show.S01E05.1080p.mkv"),
+        "مرجع باید همان کپی هم‌قسمت باشد: {}",
+        auto.chosen
+    );
+    assert_no_softsub_leftover(&target);
+    decode_ok(&target).expect("خروجی باید پخش‌پذیر باشد");
+}
+
 /// آزمون C — MKV با دو صدا، cover art، سه Track PGS انگلیسی و یک subrip فارسی:
 /// همهٔ استریم‌های بی‌ربط باید بیت‌به‌بیت حفظ شوند و فقط Track فارسی با
 /// نسخهٔ سینک‌شده جایگزین شود.
@@ -967,8 +1073,9 @@ fn real_b3_mp4_sidecar_softsubbed_as_mov_text() {
     decode_ok(&video).expect("decode سالم MP4");
 }
 
-/// آزمون D — Track متنی فارسی بدون تگ زبان (review محتوا): تصمیم صریح
-/// کاربر شبیه‌سازی می‌شود؛ Track باید استخراج، تأیید، سینک و جایگزین شود.
+/// آزمون D — Track متنی فارسی بدون تگ زبان: سیاست خودکار فعلی با شواهد
+/// محتوا آن را انتخاب می‌کند (بدون تصمیم تعاملی)؛ Track باید استخراج،
+/// سینک و جایگزین شود.
 #[test]
 #[ignore = "فقط اجرای دستی real-world — به SUBSYNC_REAL_* و ابزارهای واقعی نیاز دارد"]
 fn real_d_untagged_persian_track_review_confirmed_and_replaced() {
@@ -989,14 +1096,24 @@ fn real_d_untagged_persian_track_review_confirmed_and_replaced() {
     );
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
+    // حالت خودکار فعلی هیچ مانع تصمیم تعاملی نمی‌سازد؛ انتخاب با شواهد محتوا
+    // انجام می‌شود و باید در auto_decision ثبت شود.
     assert_eq!(
         run.decisions.len(),
-        1,
-        "دقیقاً یک تصمیم review برای Track بدون تگ"
+        0,
+        "سیاست خودکار نباید تصمیم تعاملی بسازد"
     );
+    let auto = run
+        .summary
+        .items
+        .iter()
+        .find(|item| Path::new(&item.video_path) == video.as_path())
+        .and_then(|item| item.artifacts.auto_decision.as_ref())
+        .expect("انتخاب خودکار Track بدون تگ باید ثبت شود");
+    assert_eq!(auto.kind, super::types::DecisionKind::ReviewTrack);
     assert!(
         matches!(run.outcome_of(&video), ItemOutcome::SoftSubbed { .. }),
-        "انتظار SoftSubbed پس از review: {:?}",
+        "انتظار SoftSubbed پس از انتخاب خودکار: {:?}",
         run.outcome_of(&video)
     );
     assert_ne!(h.video_hash(&video), before);

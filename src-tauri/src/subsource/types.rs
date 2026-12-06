@@ -153,6 +153,24 @@ impl BatchResult {
             || combined.contains("timeout")
             || combined.contains("dns")
     }
+
+    /// تعداد دانلود موفق از بلوک آمار CLI — `None` یعنی آمار قابل‌خواندن نبود.
+    pub fn downloaded_count(&self) -> Option<u64> {
+        self.stdout.lines().find_map(|line| {
+            let rest = line.trim().strip_prefix("Downloaded:")?;
+            rest.trim().parse::<u64>().ok()
+        })
+    }
+
+    /// CLI با exit code صفر هم می‌تواند همهٔ درخواست‌ها را 401 کرده باشد.
+    /// فقط وقتی این را «شکست احراز هویت» می‌دانیم که خروجی خطای auth داشته
+    /// باشد و هیچ دانلودی ثبت نشده باشد — موفقیت جزئی را خراب نمی‌کنیم.
+    pub fn is_silent_auth_failure(&self) -> bool {
+        self.success
+            && self.stdout.contains("[ERROR]")
+            && self.is_auth_error()
+            && self.downloaded_count() == Some(0)
+    }
 }
 
 #[cfg(test)]
@@ -164,7 +182,7 @@ mod tests {
         let mut opts = BatchOptions::default();
         assert!(opts.validate().is_err()); // directory خالی
 
-        // کلید API اختیاری است — خالی = دانلود ناشناس
+        // کلید API اختیاری است — خالی = تلاش ناشناس (سرویس ممکن است 401 بدهد)
         opts.directory = "/tmp/test".into();
         assert!(
             opts.validate().is_ok(),
@@ -250,6 +268,36 @@ mod tests {
         let success = BatchResult::success("Downloaded 5 files".into(), "".into(), 10.0);
         assert!(!success.is_auth_error());
         assert!(!success.is_network_error());
+    }
+
+    #[test]
+    fn silent_auth_failure_with_zero_downloads_is_detected() {
+        let output = "\
+[FILE] Processing: Show.S01E02.mkv
+  [SEARCH] Searching: 'Show'
+  [ERROR] HTTP status client error (401 Unauthorized) for url (https://api.subsource.net/x)
+
+[STATS] FINAL STATISTICS
+  Scanned:    1
+  Found:      0
+  Downloaded: 0
+  Skipped:    0
+  Errors:     1
+";
+        let result = BatchResult::success(output.into(), "".into(), 2.0);
+        assert_eq!(result.downloaded_count(), Some(0));
+        assert!(result.is_silent_auth_failure());
+
+        // موفقیت جزئی (یک دانلود + یک خطای auth) موفقیت را خراب نمی‌کند
+        let partial = output.replace("Downloaded: 0", "Downloaded: 1");
+        let partial = BatchResult::success(partial, "".into(), 2.0);
+        assert_eq!(partial.downloaded_count(), Some(1));
+        assert!(!partial.is_silent_auth_failure());
+
+        // خروجی بدون بلوک آمار = حدس نمی‌زنیم
+        let no_stats = BatchResult::success("[ERROR] 401 Unauthorized".into(), "".into(), 1.0);
+        assert_eq!(no_stats.downloaded_count(), None);
+        assert!(!no_stats.is_silent_auth_failure());
     }
 
     #[test]
