@@ -379,7 +379,7 @@ mod tests {
         let mut lib = Vec::new();
         for (index, name) in names.iter().enumerate() {
             let mut e = entry(
-                &format!(r"D:\Archive Shows\Anime\Odd Taxi\{name}"),
+                &format!(r"D:\Media\Odd Taxi\{name}"),
                 name,
                 "Odd Taxi",
                 1,
@@ -459,7 +459,7 @@ mod tests {
     #[test]
     fn odd_taxi_names_form_one_cohort() {
         let e = entry(
-            r"D:\Archive Shows\Anime\Odd Taxi\01. Odd Taxi [@Anime_Hub_Network].mkv",
+            r"D:\Media\Odd Taxi\01. Odd Taxi [@Anime_Hub_Network].mkv",
             "01. Odd Taxi [@Anime_Hub_Network].mkv",
             "Odd Taxi",
             1,
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(key.season, 1);
         // همان نام با شمارهٔ دیگر — همان کلید.
         let e2 = entry(
-            r"D:\Archive Shows\Anime\Odd Taxi\02. Odd Taxi [@Anime_Hub_Network].mkv",
+            r"D:\Media\Odd Taxi\02. Odd Taxi [@Anime_Hub_Network].mkv",
             "02. Odd Taxi [@Anime_Hub_Network].mkv",
             "Odd Taxi",
             1,
