@@ -2632,6 +2632,39 @@ fn provider_fallback_selects_movie_result_by_title_and_year() {
     );
 }
 
+/// SubSource واقعی با exit code 0 هم 401 می‌دهد → نباید «موفق» یا skip بی‌دلیل
+/// شود؛ آیتم باید Failed با دلیل احراز هویت باشد و pipeline کامل بماند.
+#[test]
+fn subsource_silent_auth_failure_is_reported_not_masked() {
+    let h = Harness::new("p4-subsource-silent-auth");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_subsource_tool("silent-auth-failure");
+    let video = h.video("Show.S01E09.1080p.mkv");
+    h.probe_json(&video, JSON_NONE);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        video.parent().map(Path::to_path_buf),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    match run.outcome(&video) {
+        ItemOutcome::Failed { reason } => {
+            assert!(
+                reason.contains("احراز هویت") || reason.contains("401"),
+                "دلیل باید شکست احراز هویت باشد: {reason}"
+            );
+        }
+        other => panic!("انتظار Failed، دریافت: {other:?}"),
+    }
+    assert_eq!(run.summary.counts.failed, 1);
+    assert_eq!(run.summary.counts.skipped, 0);
+}
+
 /// OpenSubtitles هم شکست می‌خورد → آیتم Failed با دلیل صادقانه؛ pipeline کامل
 /// می‌شود و هیچ panic/تلاش بی‌نهایتی رخ نمی‌دهد.
 #[test]
