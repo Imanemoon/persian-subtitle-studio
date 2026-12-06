@@ -2934,7 +2934,9 @@ fn subsource_report_for(rt: &ItemRuntime) -> crate::providers::ProviderReport {
     let (count, error) = match &rt.outcome {
         None => (0, None),
         Some(ItemOutcome::Skipped { reason }) => (0, Some(reason.clone())),
-        Some(ItemOutcome::Failed { reason }) if reason.contains("دانلود ناموفق") => {
+        Some(ItemOutcome::Failed { reason })
+            if reason.contains("دانلود ناموفق") || reason.contains("احراز هویت") =>
+        {
             (0, Some(reason.clone()))
         }
         _ => (0, Some(String::from("جریان SubSource کامل نشده بود"))),
