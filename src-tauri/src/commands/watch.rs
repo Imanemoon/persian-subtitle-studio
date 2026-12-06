@@ -92,6 +92,7 @@ pub(crate) fn start_watcher(app: &AppHandle) -> Result<(), String> {
         let input = crate::pipeline::PipelineInput::Files {
             paths: paths.to_vec(),
             context_paths,
+            user_subtitles: Vec::new(),
         };
         crate::commands::pipeline::start_pipeline_core(app_for_submit.clone(), state, input, None)
             .map(|_| ())

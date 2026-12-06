@@ -29,7 +29,7 @@ interface PipelineState {
   busy: boolean;
   /** خطای کنش‌ها (شروع، resolve، لغو) — جدا از رندر run */
   actionError: string | null;
-  startPipeline: (paths: string[]) => Promise<boolean>;
+  startPipeline: (paths: string[], userSubtitles?: string[]) => Promise<boolean>;
   /** تلاش دوبارهٔ رکورد ناموفق تاریخچه — همان pipeline با رکورد جدید لینک‌شده */
   retryPipeline: (entryId: string) => Promise<boolean>;
   resolveDecision: (optionId: string) => Promise<void>;
@@ -158,11 +158,14 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     };
   }, [applySnapshot]);
 
-  const startPipeline = useCallback(async (paths: string[]): Promise<boolean> => {
+  const startPipeline = useCallback(async (
+    paths: string[],
+    userSubtitles: string[] = [],
+  ): Promise<boolean> => {
     setActionError(null);
     setBusy(true);
     try {
-      const initial = await api.startPipeline(paths);
+      const initial = await api.startPipeline(paths, userSubtitles);
       applySnapshot(initial);
       return true;
     } catch (e) {

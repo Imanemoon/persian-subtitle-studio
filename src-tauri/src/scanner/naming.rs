@@ -33,6 +33,34 @@ static SE_RE: LazyLock<Regex> = LazyLock::new(|| {
 static X_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)(?:^|[\s._\-\[])(\d{1,2})x(\d{1,3})(?:[^0-9]|$)").unwrap());
 
+// شمارهٔ قسمتِ ابتدای نام — قرارداد رایج مجموعه‌های انیمه:
+// `01. Odd Taxi` / `01 - Show` / `[Group] 01. Show`.
+// فقط شمارهٔ صفر-پیشوند (01..) یا بعد از یک گروه داخل کروشه پذیرفته می‌شود؛
+// «12 Angry Men» یا «2 Fast 2 Furious» هرگز قسمت تلقی نمی‌شوند.
+static LEADING_EPISODE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(\[[^\]]*\]\s*)?(\d{1,3})\s*[._\-]\s*[^\d\s]").unwrap());
+
+// شمارهٔ قسمتِ انتهای نام — `Show - 01` / `Show - 1` / `Show.01` / `Show 01`.
+// جداکنندهٔ خط تیره هر شماره‌ای را می‌پذیرد؛ فرم بدون خط تیره فقط صفر-پیشوند
+// است تا «Movie 2» (دنبالهٔ فیلم) قسمت شمرده نشود.
+static TRAILING_DASH_EPISODE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(\p{L})[\s._\-]*[\-–—][\s._\-]*(\d{1,3})(?:[\s._\-]*[\[\(][^\]\)]*[\]\)])?\s*$",
+    )
+    .unwrap()
+});
+static TRAILING_ZERO_PAD_EPISODE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(\p{L})[\s._\-]+(0\d{1,2})(?:[\s._\-]*[\[\(][^\]\)]*[\]\)])?\s*$").unwrap()
+});
+
+// نشانگر صریح قسمت در انتها — `Show.E01` / `Show Ep01` / `Show Episode 1` / `Show قسمت 1`.
+static TRAILING_MARKER_EPISODE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:^|[\s._\-])(?:e|ep|episode|قسمت)[\s._\-]*(\d{1,3})(?:[\s._\-]*[\[\(][^\]\)]*[\]\)])?\s*$",
+    )
+    .unwrap()
+});
+
 // ادامهٔ زنجیرهٔ صریح قسمت‌ها: S01E01E02 / S01E01.E02 / S01E01_E02
 // خط تیره عمداً جداکنندهٔ زنجیره نیست؛ `S01E01-E02` بازه است.
 static EXPLICIT_EPISODE_RE: LazyLock<Regex> =
@@ -267,11 +295,26 @@ pub fn parse_movie_identity(file_stem: &str) -> Option<MovieIdentity> {
 pub struct EpisodeMatch {
     pub season: u32,
     pub episode: u32,
-    /// بایت آغازین الگوی SxxEyy در رشته ورودی (شامل کاراکتر جداکننده قبل از آن).
+    /// بایت آغازین الگوی قسمت در رشته ورودی (شامل کاراکتر جداکننده قبل از آن).
     pub token_start: usize,
+    /// فصل در خود نام فایل آمده (SxxEyy / 2x05)؛ در الگوهای فقط-شماره
+    /// (01. Show / Show - 01) فصل از نام پوشه می‌آید و پیش‌فرض ۱ است.
+    pub explicit_season: bool,
+}
+
+/// آیا نام شامل یک سال چهاررقمی معقول است؟ (برای رد شمارهٔ ابتدایی فیلم‌ها)
+fn contains_release_year(text: &str) -> bool {
+    text.split(|ch: char| !ch.is_ascii_digit())
+        .filter(|token| token.len() == 4)
+        .filter_map(|token| token.parse::<u32>().ok())
+        .any(|year| (1900..=2100).contains(&year))
 }
 
 /// شماره فصل و قسمت را از نام فایل ویدیویی استخراج می‌کند.
+///
+/// ترتیب: SxxEyy → 2x05 → شمارهٔ ابتدای نام → شمارهٔ انتهای نام.
+/// الگوهای فقط-شماره فصل را ۱ می‌گذارند و `explicit_season=false` برمی‌گردانند
+/// تا `resolve_titles` بتواند فصل پوشه (`Season 02`) را جایگزین کند.
 pub fn parse_episode(file_stem: &str) -> Option<EpisodeMatch> {
     if let Some(c) = SE_RE.captures(file_stem) {
         let whole = c.get(0)?;
@@ -279,14 +322,60 @@ pub fn parse_episode(file_stem: &str) -> Option<EpisodeMatch> {
             season: c[1].parse().ok()?,
             episode: c[2].parse().ok()?,
             token_start: whole.start(),
+            explicit_season: true,
         });
     }
-    let c = X_RE.captures(file_stem)?;
-    let whole = c.get(0)?;
+    if let Some(c) = X_RE.captures(file_stem) {
+        let whole = c.get(0)?;
+        return Some(EpisodeMatch {
+            season: c[1].parse().ok()?,
+            episode: c[2].parse().ok()?,
+            token_start: whole.start(),
+            explicit_season: true,
+        });
+    }
+    if let Some(c) = LEADING_EPISODE_RE.captures(file_stem) {
+        let bracketed = c.get(1).is_some();
+        let digits = c.get(2)?.as_str();
+        // بدون پیشوند گروه، شمارهٔ صفر-پیشوند همیشه پذیرفته می‌شود. شمارهٔ
+        // غیرصفر-پیشوند فقط وقتی پذیرفته می‌شود که نام سالِ چهاررقمی نداشته
+        // باشد — «12.Angry.Men.1957» یا «2.Fast.2.Furious.2003» فیلم‌اند.
+        let zero_padded = digits.len() >= 2 && digits.starts_with('0');
+        let has_year = contains_release_year(file_stem);
+        if bracketed || zero_padded || !has_year {
+            return Some(EpisodeMatch {
+                season: 1,
+                episode: digits.parse().ok()?,
+                token_start: 0,
+                explicit_season: false,
+            });
+        }
+    }
+    if let Some(c) = TRAILING_DASH_EPISODE_RE.captures(file_stem) {
+        let digits = c.get(2)?;
+        return Some(EpisodeMatch {
+            season: 1,
+            episode: digits.as_str().parse().ok()?,
+            token_start: digits.start(),
+            explicit_season: false,
+        });
+    }
+    if let Some(c) = TRAILING_ZERO_PAD_EPISODE_RE.captures(file_stem) {
+        let digits = c.get(2)?;
+        return Some(EpisodeMatch {
+            season: 1,
+            episode: digits.as_str().parse().ok()?,
+            token_start: digits.start(),
+            explicit_season: false,
+        });
+    }
+    let c = TRAILING_MARKER_EPISODE_RE.captures(file_stem)?;
+    let digits = c.get(1)?;
     Some(EpisodeMatch {
-        season: c[1].parse().ok()?,
-        episode: c[2].parse().ok()?,
-        token_start: whole.start(),
+        season: 1,
+        episode: digits.as_str().parse().ok()?,
+        token_start: c.get(0)?.start(),
+        explicit_season: false,
     })
 }
 
@@ -440,17 +529,22 @@ fn has_dangling_episode(text: &str) -> bool {
 /// هرگز به هم تبدیل نمی‌شوند. شناسه‌های خارج از پشتیبانی (مثلاً `E1000`)
 /// به‌جای کوتاه‌شدن، کل نتیجه را نامعتبر می‌کنند.
 pub fn parse_episode_identity(name: &str) -> Option<EpisodeIdentity> {
-    if let Some(c) = SE_RE.captures(name) {
-        let season: u32 = c[1].parse().ok()?;
-        let episode: u32 = c[2].parse().ok()?;
-        let token_end = c.get(2)?.end();
-        return parse_identity_tail(name, season, episode, token_end);
+    // الگوهای فقط-شماره (01. Show / Show - 01) بازه/زنجیره ندارند؛
+    // یک قسمت صریح‌اند و فصلشان از متن فایل نمی‌آید.
+    let anchor = parse_episode(name)?;
+    if !anchor.explicit_season {
+        return Some(EpisodeIdentity::Single {
+            season: anchor.season,
+            episode: anchor.episode,
+        });
     }
-    let c = X_RE.captures(name)?;
-    let season: u32 = c[1].parse().ok()?;
-    let episode: u32 = c[2].parse().ok()?;
-    let token_end = c.get(2)?.end();
-    parse_identity_tail(name, season, episode, token_end)
+    // انتهای شمارهٔ قسمت برای ادامهٔ زنجیره/بازه — همان الگوی SE/X.
+    let token_end = if let Some(c) = SE_RE.captures(name) {
+        c.get(2)?.end()
+    } else {
+        X_RE.captures(name)?.get(2)?.end()
+    };
+    parse_identity_tail(name, anchor.season, anchor.episode, token_end)
 }
 
 fn parse_identity_tail(
@@ -568,13 +662,145 @@ pub fn sub_matches_video_stem(sub_stem: &str, video_stem: &str) -> bool {
     }
 }
 
-/// نام سریال را از متن خام قبل از الگوی SxxEyy تمیز می‌کند.
+/// حذف تگ‌های گروه رلیز با پیشوند `@` — مثل `@Anime_Hub_Network`.
+/// تگ تا فاصله/کروشه ادامه دارد؛ `_` داخل خود تگ است، نه جداکننده.
+fn strip_at_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        if ch == '@' {
+            in_tag = true;
+            continue;
+        }
+        if in_tag {
+            if ch.is_whitespace() || matches!(ch, '[' | ']' | '(' | ')') {
+                in_tag = false;
+                out.push(ch);
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// حذف گروه‌های داخل کروشه/پرانتز که «تگ رلیز» هستند.
+/// گروه تک‌واژه‌ای (`[SubsPlease]`، `[1080p]`) یا شامل `@` حذف می‌شود؛
+/// عنوان چندواژه‌ای (`[Oshi no Ko]`) حفظ می‌شود.
+fn strip_bracketed_release_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut segment = String::new();
+    let mut depth = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '[' | '(' => {
+                if depth == 0 {
+                    segment.clear();
+                } else {
+                    segment.push(ch);
+                }
+                depth += 1;
+            }
+            ']' | ')' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    let content = segment.trim();
+                    let keep = !content.is_empty()
+                        && content.split_whitespace().count() > 1
+                        && !content.contains('@');
+                    if keep {
+                        out.push(' ');
+                        out.push_str(content);
+                        out.push(' ');
+                    }
+                    segment.clear();
+                } else {
+                    segment.push(ch);
+                }
+            }
+            _ => {
+                if depth > 0 {
+                    segment.push(ch);
+                } else {
+                    out.push(ch);
+                }
+            }
+        }
+    }
+    if depth > 0 {
+        // کروشهٔ نامتوازن — متن را دور نمی‌ریزیم؛ همان‌طور حفظ می‌شود.
+        out.push_str(&segment);
+    }
+    out
+}
+
+// عبارت‌های فنی چندتکه که پس از تبدیل جداکننده‌ها یک‌جا حذف می‌شوند —
+// «WEB-DL» نباید به «WEB DL» تبدیل شود و «Ray Donovan» نباید آسیب ببیند.
+static SHOW_NAME_RELEASE_PHRASE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:web[\s._-]?dl|web[\s._-]?rip|blu[\s._-]?ray|bd[\s._-]?rip|br[\s._-]?rip|dvd[\s._-]?rip|hd[\s._-]?tv|hd[\s._-]?rip|h[\s._-]?26[45]|x[\s._-]?26[45])",
+    )
+    .unwrap()
+});
+
+/// توکن‌های فنیِ **بی‌ابهام** برای نام سریال — برخلاف فهرست فیلم، واژه‌های
+/// عمومی مثل `web`/`ray`/`hd` حذف نمی‌شوند تا عنوان‌هایی مثل «Ray Donovan»
+/// یا «Web of Lies» سالم بمانند.
+const SHOW_NAME_NOISE_TOKENS: &[&str] = &[
+    "480p",
+    "576p",
+    "720p",
+    "1080p",
+    "1080i",
+    "2160p",
+    "4k",
+    "uhd",
+    "webdl",
+    "webrip",
+    "bluray",
+    "bdrip",
+    "brrip",
+    "dvdrip",
+    "dvdscr",
+    "hdtv",
+    "hdrip",
+    "remux",
+    "x264",
+    "x265",
+    "h264",
+    "h265",
+    "hevc",
+    "avc",
+    "av1",
+    "8bit",
+    "10bit",
+    "aac",
+    "ac3",
+    "eac3",
+    "dts",
+    "ddp",
+    "truehd",
+    "atmos",
+    "proper",
+    "repack",
+    "extended",
+    "unrated",
+    "remastered",
+    "imax",
+];
+
+/// نام سریال را از متن خام قبل از الگوی قسمت تمیز می‌کند.
+///
+/// تگ گروه (`[@Anime_Hub_Network]`، `[SubsPlease]`)، توکن‌های فنی رلیز
+/// (`1080p`، `WEB-DL`، `x264`) و جداکننده‌های نام‌گذاری حذف می‌شوند؛
+/// عنوان واقعی (شامل عنوان‌های فارسی و چندواژه‌ای داخل کروشه) حفظ می‌شود.
 pub fn clean_show_name(raw: &str) -> String {
-    let cleaned = raw.replace(['.', '_', '-', '[', ']', '(', ')'], " ");
-    let mut out = String::with_capacity(cleaned.len());
+    let stripped = strip_bracketed_release_tags(&strip_at_tags(raw));
+    let without_phrases = SHOW_NAME_RELEASE_PHRASE_RE.replace_all(&stripped, " ");
+    let mut out = String::with_capacity(without_phrases.len());
     let mut last_space = false;
-    for ch in cleaned.chars() {
-        if ch.is_whitespace() {
+    for ch in without_phrases.chars() {
+        if ch.is_whitespace() || matches!(ch, '.' | '_' | '-' | '[' | ']' | '(' | ')') {
             if !last_space && !out.is_empty() {
                 out.push(' ');
                 last_space = true;
@@ -584,7 +810,15 @@ pub fn clean_show_name(raw: &str) -> String {
             last_space = false;
         }
     }
-    out.trim().to_string()
+    // حذف توکن‌های نویز رلیز در سطح توکن — فقط تطبیق کامل.
+    let filtered: Vec<&str> = out
+        .split_whitespace()
+        .filter(|token| {
+            let lower = token.to_lowercase();
+            !SHOW_NAME_NOISE_TOKENS.contains(&lower.as_str())
+        })
+        .collect();
+    filtered.join(" ")
 }
 
 #[cfg(test)]
@@ -940,6 +1174,49 @@ mod tests {
         assert_eq!(clean_show_name("Show_Name-2020"), "Show Name 2020");
         assert_eq!(clean_show_name(""), "");
         assert_eq!(clean_show_name("..."), "");
+        // تگ گروه رلیز و توکن‌های فنی نباید وارد query شوند.
+        assert_eq!(clean_show_name("Odd Taxi [@Anime_Hub_Network]"), "Odd Taxi");
+        assert_eq!(clean_show_name("[SubsPlease] Odd Taxi - "), "Odd Taxi");
+        assert_eq!(clean_show_name("Odd Taxi 1080p WEB-DL x264"), "Odd Taxi");
+        // عنوان چندواژه‌ای داخل کروشه عنوان است، نه تگ رلیز.
+        assert_eq!(clean_show_name("[Oshi no Ko]"), "Oshi no Ko");
+        // واژه‌های عمومی عنوان نباید قربانی نویززدایی شوند.
+        assert_eq!(clean_show_name("Ray Donovan"), "Ray Donovan");
+        assert_eq!(clean_show_name("Web of Lies"), "Web of Lies");
+        assert_eq!(clean_show_name("Odd Taxi WEB-DL 1080p"), "Odd Taxi");
+    }
+
+    /// Odd Taxi — نام واقعی کاربر: شمارهٔ صفر-پیشوند + تگ گروه.
+    #[test]
+    fn parses_leading_episode_numbers_from_real_world_names() {
+        assert_eq!(ep("01. Odd Taxi [@Anime_Hub_Network]"), Some((1, 1)));
+        assert_eq!(ep("13. Odd Taxi [@Anime_Hub_Network]"), Some((1, 13)));
+        assert_eq!(ep("[SubsPlease] 02. Odd Taxi [1080p]"), Some((1, 2)));
+        // فرم انتهایی رایج
+        assert_eq!(ep("Odd Taxi - 01"), Some((1, 1)));
+        assert_eq!(ep("Odd Taxi - 12 [1080p]"), Some((1, 12)));
+        assert_eq!(ep("Odd Taxi.E03"), Some((1, 3)));
+        assert_eq!(ep("Odd Taxi Ep04"), Some((1, 4)));
+        assert_eq!(ep("Odd Taxi 05"), Some((1, 5)));
+        // فیلم‌هایی که شبیه شماره‌اند نباید قسمت شوند.
+        assert_eq!(ep("12.Angry.Men.1957.1080p"), None);
+        assert_eq!(ep("2.Fast.2.Furious.2003.1080p"), None);
+        assert_eq!(ep("Movie.2023.1080p"), None);
+        assert_eq!(ep("Movie.5.1.1080p"), None);
+        assert_eq!(ep("Movie - 1080p"), None);
+    }
+
+    #[test]
+    fn leading_episode_identity_is_single_and_show_name_is_clean() {
+        assert_eq!(
+            parse_episode_identity("01. Odd Taxi [@Anime_Hub_Network]"),
+            Some(EpisodeIdentity::Single {
+                season: 1,
+                episode: 1
+            })
+        );
+        // الگوی فقط-شماره هرگز بازه/زنجیره نمی‌سازد؛ فرم مبهم fail-closed است.
+        assert_eq!(parse_episode_identity("Odd Taxi - 01-02"), None);
     }
 
     /// هویت فیلم — دو رلیز متفاوت یک فیلم باید عنوان یکسان بسازند.

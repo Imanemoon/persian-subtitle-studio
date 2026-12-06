@@ -41,6 +41,13 @@ export interface SetupProgressPayload {
   message: string;
 }
 
+/** نتیجهٔ آماده‌سازی جست‌وجوی اینترنتی — قرینه internet_search::InternetSearchOutcome */
+export interface InternetSearchOutcome {
+  query: string;
+  launched: boolean;
+  message: string;
+}
+
 export const api = {
   getLibrary: () => invoke<VideoEntry[]>("get_library"),
   getLastScan: () => invoke<ScanSummary | null>("get_last_scan"),
@@ -157,9 +164,9 @@ export const api = {
   },
 
   // ---- Pipeline انتها-به-انتها — فرانت فقط شناسه‌های مات بک‌اند را می‌فرستد ----
-  startPipeline: (paths: string[]) =>
+  startPipeline: (paths: string[], userSubtitles: string[] = []) =>
     invoke<PipelineSnapshot>("start_pipeline", {
-      input: { kind: "files", paths },
+      input: { kind: "files", paths, userSubtitles },
     }),
   resolvePipelineDecision: (decisionId: string, optionId: string) =>
     invoke<void>("resolve_pipeline_decision", { decisionId, optionId }),
@@ -225,6 +232,12 @@ export const api = {
   /** استخراج زیرنویس سینک‌شدهٔ نهایی به <base>.fa.srt — جایگزین زیرنویس لوکال */
   extractSyncedSubtitle: (videoPath: string) =>
     invoke<string>("extract_synced_subtitle", { path: videoPath }),
+  /** پرس‌وجوی پیشنهادی «جستجو در اینترنت» — فقط تولید متن، بدون باز کردن مرورگر */
+  internetSearchQuery: (videoPath: string) =>
+    invoke<string>("internet_search_query", { videoPath }),
+  /** باز کردن Chrome و قرار دادن پرس‌وجو در نوار آدرس — بدون ارسال خودکار */
+  openInternetSearch: (videoPath: string) =>
+    invoke<InternetSearchOutcome>("open_internet_search", { videoPath }),
 
   /** انتخاب یک فایل زیرنویس (srt/ass/ssa/vtt) با دیالوگ بومی */
   pickSubtitle: async (): Promise<string | null> => {
@@ -234,6 +247,24 @@ export const api = {
         { name: "Subtitle", extensions: ["srt", "ass", "ssa", "vtt"] },
       ],
     });
+    return typeof picked === "string" ? picked : null;
+  },
+
+  /** انتخاب چند فایل زیرنویس یا ZIP برای افزودن به‌عنوان منبع کاربر */
+  pickSubtitleSources: async (): Promise<string[] | null> => {
+    const picked = await open({
+      multiple: true,
+      filters: [
+        { name: "Subtitle / ZIP", extensions: ["srt", "ass", "ssa", "vtt", "zip"] },
+      ],
+    });
+    if (!picked) return null;
+    return Array.isArray(picked) ? picked : [picked];
+  },
+
+  /** انتخاب پوشهٔ زیرنویس‌ها (فقط خواندنی؛ بک‌اند خودش فایل‌های معتبر را جدا می‌کند) */
+  pickSubtitleFolder: async (): Promise<string | null> => {
+    const picked = await open({ directory: true, multiple: false });
     return typeof picked === "string" ? picked : null;
   },
 };

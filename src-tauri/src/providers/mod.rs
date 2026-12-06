@@ -202,6 +202,10 @@ pub struct ProviderReport {
     pub results_count: usize,
     /// None = موفق؛ Some = دلیل شکست (شبکه/احراز هویت/محدودیت/…)
     pub error: Option<String>,
+    /// نوع ساختاریافتهٔ شکست — برای تشخیص «کلید لازم است» از «شبکه قطع است».
+    /// None یعنی موفق یا شکست نامشخص (سازگار با payloadهای قدیمی).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ProviderErrorKind>,
 }
 
 /// متن جست‌وجو از متادیتای واقعی ویدیو (اسکن) — هیچ حدسی اینجا نیست.

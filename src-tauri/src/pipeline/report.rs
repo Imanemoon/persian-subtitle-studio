@@ -133,6 +133,7 @@ mod tests {
             staged_paths: vec![],
             warnings: vec![],
             key_store_error: None,
+            search_hint: None,
             duration_ms: 1234,
             ephemeral: true,
         }

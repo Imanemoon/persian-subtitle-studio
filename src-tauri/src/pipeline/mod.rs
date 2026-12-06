@@ -12,6 +12,7 @@ pub mod discovery;
 pub mod engine;
 pub mod policy;
 pub mod report;
+pub mod series_assessment;
 pub mod types;
 
 pub use types::{
@@ -55,6 +56,7 @@ pub(crate) struct ControlState {
     pub staged_paths: Vec<String>,
     pub warnings: Vec<String>,
     pub key_store_error: Option<String>,
+    pub search_hint: Option<crate::pipeline::types::SearchHint>,
 }
 
 pub(crate) struct PendingDecisionState {
@@ -101,6 +103,7 @@ impl PipelineControl {
                 staged_paths: Vec::new(),
                 warnings: Vec::new(),
                 key_store_error: None,
+                search_hint: None,
             }),
             gate: Condvar::new(),
         }
@@ -148,6 +151,7 @@ impl PipelineControl {
             stage_progress: g.stage_progress,
             pending_decision: g.pending.as_ref().map(|p| p.decision.clone()),
             message: g.message.clone(),
+            search_hint: g.search_hint.clone(),
         }
     }
 
@@ -209,6 +213,16 @@ impl PipelineControl {
 
     pub(crate) fn set_key_store_error(&self, reason: Option<String>) {
         self.lock_inner().key_store_error = reason;
+    }
+
+    /// ثبت راهنمای پایان جست‌وجو — یک‌بار برای کل run.
+    pub(crate) fn set_search_hint(&self, hint: Option<crate::pipeline::types::SearchHint>) {
+        self.lock_inner().search_hint = hint;
+    }
+
+    /// کپی هشدارهای فعلی run — برای تشخیص خطای SubSource در راهنمای جست‌وجو.
+    pub(crate) fn warnings_snapshot(&self) -> Vec<String> {
+        self.lock_inner().warnings.clone()
     }
 
     /// جایگزینی/افزودن snapshot آیتم بر اساس مسیر ویدیو.

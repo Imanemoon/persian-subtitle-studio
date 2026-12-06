@@ -536,8 +536,12 @@ fn resolve_titles(
         }
     }
 
-    if season.is_none() {
-        season = parent_season;
+    // الگوهای فقط-شماره (01. Show / Show - 01) فصل را از خود نام نمی‌آورند؛
+    // فصل پوشه (Season 02) معتبرتر از پیش‌فرض ۱ است.
+    if season.is_none() || ep_match.as_ref().is_some_and(|m| !m.explicit_season) {
+        if let Some(parent_season) = parent_season {
+            season = Some(parent_season);
+        }
     }
 
     (season, episode, show)

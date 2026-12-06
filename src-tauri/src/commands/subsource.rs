@@ -1595,6 +1595,7 @@ pub fn reset_subtitle(
         let input = crate::pipeline::PipelineInput::Files {
             paths: vec![video_path.clone()],
             context_paths: Vec::new(),
+            user_subtitles: Vec::new(),
         };
         let st = app2.state::<AppState>();
         let started = crate::commands::pipeline::start_pipeline(app2.clone(), st, input);

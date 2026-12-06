@@ -251,6 +251,7 @@ fn summary_from_control(
         staged_paths: g.staged_paths.clone(),
         warnings: g.warnings.clone(),
         key_store_error: g.key_store_error.clone(),
+        search_hint: g.search_hint.clone(),
         duration_ms: control.started.elapsed().as_millis() as u64,
         ephemeral: true,
     }
@@ -414,11 +415,12 @@ pub(crate) fn run_pipeline_body(
     // ---- S0: Validating ----
     control.set_stage(PipelineStage::Validating);
     push_state!("اعتبارسنجی ورودی و ابزارها…");
-    let (paths, context_paths) = match &input {
+    let (paths, context_paths, user_subtitles) = match &input {
         PipelineInput::Files {
             paths,
             context_paths,
-        } if !paths.is_empty() => (paths.clone(), context_paths.clone()),
+            user_subtitles,
+        } if !paths.is_empty() => (paths.clone(), context_paths.clone(), user_subtitles.clone()),
         _ => return Err(PipelineError::Fatal("هیچ ویدیویی انتخاب نشده است.".into())),
     };
     let settings = state.settings.lock().unwrap().clone();
@@ -545,54 +547,240 @@ pub(crate) fn run_pipeline_body(
     set_counts_snapshot(control, &mut counts);
     ensure_running()?;
 
+    // ---- S2.5: زیرنویس‌های ارائه‌شده توسط کاربر ----
+    // فایل/پوشه/ZIP در workspace موقت کپی و نرمال می‌شوند؛ تطبیق فقط با هویت
+    // قسمت/فیلم انجام می‌شود. ابهام = هیچ انتخاب خودکاری، ادامهٔ مسیر عادی.
+    let mut _import_set: Option<crate::subtitle_import::ImportedSet> = None;
+    if !user_subtitles.is_empty() {
+        control.set_message("بررسی زیرنویس‌های ارائه‌شده توسط کاربر…");
+        match crate::subtitle_import::collect_sources(&user_subtitles, &cancel) {
+            Ok(set) => {
+                for warning in &set.warnings {
+                    control.push_warning(warning.clone());
+                }
+                let mut matched = 0usize;
+                for rt in items.iter_mut() {
+                    if rt.outcome.is_some() || !rt.sidecar_valid.is_empty() {
+                        continue; // زیرنویس موجود کاربر مقدم است
+                    }
+                    let Some(entry) = crate::commands::media::get_entry(state, &rt.video_path)
+                    else {
+                        continue;
+                    };
+                    match crate::subtitle_import::match_subtitle(&entry, &set.items) {
+                        crate::subtitle_import::ImportMatch::Matched { path, source_label } => {
+                            rt.artifacts.sync_input_path =
+                                Some(path.to_string_lossy().into_owned());
+                            rt.artifacts.imported_subtitle =
+                                Some(crate::pipeline::types::ImportedSubtitleArtifact {
+                                    status: crate::pipeline::types::ImportedSubtitleStatus::Matched,
+                                    source: source_label,
+                                    reason: None,
+                                });
+                            rt.has_sidecar = true;
+                            rt.stage_status = StageStatus::Done;
+                            matched += 1;
+                        }
+                        crate::subtitle_import::ImportMatch::Ambiguous { candidates, reason } => {
+                            rt.artifacts.imported_subtitle =
+                                Some(crate::pipeline::types::ImportedSubtitleArtifact {
+                                    status:
+                                        crate::pipeline::types::ImportedSubtitleStatus::Ambiguous,
+                                    source: candidates.join("، "),
+                                    reason: Some(reason.clone()),
+                                });
+                            control.push_warning(format!(
+                                "زیرنویس واردشده برای {} مبهم است — {}",
+                                rt.video_file_name, reason
+                            ));
+                        }
+                        crate::subtitle_import::ImportMatch::NoMatch => {}
+                    }
+                }
+                crate::logging::info(
+                    "pipeline",
+                    &format!(
+                        "زیرنویس‌های واردشده: {} فایل معتبر، {} تطبیق خودکار",
+                        set.items.len(),
+                        matched
+                    ),
+                );
+                // workspace تا پایان run زنده می‌ماند — ورودی سینک از همین‌جاست.
+                _import_set = Some(set);
+            }
+            Err(err) => {
+                if cancel.load(Ordering::SeqCst) {
+                    mark_all_cancelled(control);
+                    return Err(PipelineError::Cancelled);
+                }
+                control.push_warning(format!(
+                    "افزودن زیرنویس ارائه‌شده توسط کاربر ناموفق بود: {err}"
+                ));
+            }
+        }
+        sync_all(control, sink, &items);
+        ensure_running()?;
+    }
+
     // ---- S3: Analyzing ----
+    // ارزیابی سری‌سطح: برای سریال‌های چندقسمتی ابتدا یک نمونهٔ کوچک تحلیل و
+    // (در صورت نیاز) probe می‌شود. اگر همهٔ نمونه‌ها قطعاً بدون زیرنویس داخلی
+    // فارسی باشند، تحلیل بقیهٔ قسمت‌ها رد می‌شود و جست‌وجوی آنلاین ادامه می‌یابد.
+    // فیلم‌ها و گروه‌های کوچک همیشه با رفتار قبلی تحلیل می‌شوند.
     control.set_stage(PipelineStage::Analyzing);
     push_state!("تحلیل زیرنویس‌های داخلی…");
-    let analyze_total = items
+    let eligible_idxs: Vec<usize> = items
         .iter()
-        .filter(|rt| {
+        .enumerate()
+        .filter(|(_, rt)| {
             rt.outcome.is_none()
                 && !rt.inspection_failed
                 && (softsub_mode || rt.sidecar_valid.is_empty())
         })
-        .count() as u32;
+        .map(|(i, _)| i)
+        .collect();
+    let analyze_total = eligible_idxs.len() as u32;
     let mut analyze_done = 0u32;
     control.set_stage_progress(0, analyze_total);
-    for rt in items.iter_mut() {
-        if rt.outcome.is_some()
-            || rt.inspection_failed
-            || (!softsub_mode && !rt.sidecar_valid.is_empty())
+
+    let eligible_entries: Vec<VideoEntry> = eligible_idxs
+        .iter()
+        .filter_map(|&i| crate::commands::media::get_entry(state, &items[i].video_path))
+        .collect();
+    let cohort_plans = super::series_assessment::plan_cohorts(&eligible_entries);
+    // مسیرهایی که ارزیابی سریال برایشان «بدون زیرنویس داخلی» را قطعی کرد —
+    // مرحلهٔ کشف بین‌فایلی هم نباید دوباره آن‌ها را probe کند.
+    let mut series_no_embedded: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut handled: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for plan in &cohort_plans {
+        for sample in &plan.sample {
+            if cancel.load(Ordering::SeqCst) {
+                mark_all_cancelled(control);
+                return Err(PipelineError::Cancelled);
+            }
+            let Some(idx) = items.iter().position(|rt| rt.video_path == sample.path) else {
+                continue;
+            };
+            if analyze_item(state, control, sink, &mut items[idx], &cancel)? {
+                counts.analyzed += 1;
+            }
+            handled.insert(sample.path.clone());
+            analyze_done += 1;
+            control.set_stage_progress(analyze_done, analyze_total);
+        }
+
+        let mut verdicts = Vec::with_capacity(plan.sample.len());
+        for sample in &plan.sample {
+            if cancel.load(Ordering::SeqCst) {
+                mark_all_cancelled(control);
+                return Err(PipelineError::Cancelled);
+            }
+            let entry = crate::commands::media::get_entry(state, &sample.path)
+                .unwrap_or_else(|| sample.clone());
+            let mut verdict = super::series_assessment::metadata_verdict(&entry);
+            if verdict == super::series_assessment::SampleVerdict::NeedsContentProbe {
+                verdict = probe_series_sample(state, &entry, &cancel)?;
+            }
+            verdicts.push(verdict);
+        }
+
+        if let super::series_assessment::SeriesSampleDecision::NoUsableEmbedded { sampled } =
+            super::series_assessment::decide(&verdicts)
         {
-            continue; // این‌ها نیازی به تحلیل ندارند
+            crate::logging::info(
+                "pipeline",
+                &format!(
+                    "ارزیابی سریال «{}» فصل {}: هیچ‌یک از {} قسمت نمونه زیرنویس داخلی فارسی قابل‌استفاده نداشت — probe/استخراج محتوایی بقیهٔ قسمت‌ها رد شد",
+                    plan.key.show,
+                    plan.key.season,
+                    sampled
+                ),
+            );
+            control.set_message("نمونهٔ سریال زیرنویس داخلی فارسی نداشت — رفتن به جست‌وجوی آنلاین…");
+            // نمونه‌ها هم دوباره probe نمی‌شوند؛ نتیجهٔ probe همین‌جا قطعی شد.
+            for sample in &plan.sample {
+                series_no_embedded.insert(sample.path.clone());
+            }
+            let sample_signatures: Vec<Vec<String>> = plan
+                .sample
+                .iter()
+                .map(|sample| {
+                    crate::commands::media::get_entry(state, &sample.path)
+                        .map(|entry| super::series_assessment::layout_signature(&entry))
+                        .unwrap_or_default()
+                })
+                .collect();
+            let mut skipped_rest = 0usize;
+            for rest in &plan.rest {
+                let Some(idx) = items.iter().position(|rt| rt.video_path == rest.path) else {
+                    continue;
+                };
+                // تحلیل متادیتا (FFprobe) ارزان است و برای اطمینان از نبود
+                // Track فارسی در قسمت‌های بعدی انجام می‌شود؛ فقط probe محتوایی
+                // و استخراج تکراری رد می‌شود.
+                if analyze_item(state, control, sink, &mut items[idx], &cancel)? {
+                    counts.analyzed += 1;
+                }
+                handled.insert(rest.path.clone());
+                analyze_done += 1;
+                let entry = crate::commands::media::get_entry(state, &rest.path)
+                    .unwrap_or_else(|| rest.clone());
+                // Track متنی بدون tag فقط وقتی بر اساس نمونه رد می‌شود که
+                // چیدمان زیرنویسش با نمونه یکی باشد؛ چیدمان متفاوت = probe
+                // محافظه‌کارانه (ممکن است قسمت بعدی Track فارسی داشته باشد).
+                let skip_content_probe = match super::series_assessment::metadata_verdict(&entry) {
+                    super::series_assessment::SampleVerdict::NoUsable => true,
+                    super::series_assessment::SampleVerdict::NeedsContentProbe => sample_signatures
+                        .contains(&super::series_assessment::layout_signature(&entry)),
+                    _ => false,
+                };
+                if skip_content_probe {
+                    series_no_embedded.insert(rest.path.clone());
+                    skipped_rest += 1;
+                    let rt = &mut items[idx];
+                    rt.stage = PipelineStage::Analyzing;
+                    rt.stage_status = StageStatus::Skipped {
+                        reason: "نمونهٔ سریال زیرنویس داخلی فارسی نداشت — probe محتوایی/استخراج تکراری رد شد و جست‌وجوی آنلاین ادامه می‌یابد"
+                            .into(),
+                    };
+                    emit_item(control, sink, rt);
+                }
+                control.set_stage_progress(analyze_done, analyze_total);
+            }
+            if skipped_rest > 0 {
+                control.push_warning(format!(
+                    "ارزیابی نمونهٔ سریال «{}» فصل {} هیچ زیرنویس داخلی فارسی قابل‌استفاده‌ای نیافت — probe/استخراج محتوایی تکراری برای {} قسمت باقی‌مانده رد شد و جست‌وجوی آنلاین ادامه یافت.",
+                    plan.key.show, plan.key.season, skipped_rest
+                ));
+            }
+            // پیام نهایی این مرحله باید گذار به جست‌وجوی آنلاین را نشان دهد
+            // (حلقهٔ تحلیل پیام هر فایل را overwrite کرده است).
+            control.set_message("نمونهٔ سریال زیرنویس داخلی فارسی نداشت — جست‌وجوی آنلاین…");
+            super::emit_to(
+                sink,
+                PipelineEvent::State {
+                    snapshot: control.snapshot(),
+                },
+            );
+        }
+    }
+
+    // بقیهٔ واجدین: فیلم‌ها، گروه‌های کوچک، و قسمت‌هایی که نمونه شواهد کافی
+    // برای ردکردن نداشت (محافظه‌کارانه تحلیل می‌شوند).
+    for &idx in &eligible_idxs {
+        let path = items[idx].video_path.clone();
+        if handled.contains(&path) {
+            continue;
         }
         if cancel.load(Ordering::SeqCst) {
             mark_all_cancelled(control);
             return Err(PipelineError::Cancelled);
         }
-        rt.stage = PipelineStage::Analyzing;
-        rt.stage_status = StageStatus::InProgress;
-        control.set_current_file(Some(rt.video_file_name.clone()));
-        control.set_message(format!("تحلیل زیرنویس داخلی: {}", rt.video_file_name));
-        emit_item(control, sink, rt);
-        super::emit_to(
-            sink,
-            PipelineEvent::State {
-                snapshot: control.snapshot(),
-            },
-        );
-
-        match crate::commands::media::run_analyze_blocking(state, &rt.video_path, &cancel) {
-            Ok(_) => {
-                rt.stage_status = StageStatus::Done;
-                counts.analyzed += 1;
-            }
-            Err(err) => {
-                rt.stage_status = StageStatus::Failed {
-                    reason: err.clone(),
-                };
-            }
+        if analyze_item(state, control, sink, &mut items[idx], &cancel)? {
+            counts.analyzed += 1;
         }
-        emit_item(control, sink, rt);
         analyze_done += 1;
         control.set_stage_progress(analyze_done, analyze_total);
     }
@@ -606,10 +794,17 @@ pub(crate) fn run_pipeline_body(
     let extraction_library: Vec<VideoEntry> = library
         .iter()
         .filter(|entry| {
+            let runtime = items.iter().find(|rt| rt.video_path == entry.path);
+            // زیرنویس ارائه‌شده توسط کاربر مقدم است — استخراج داخلی آن را
+            // بازنویسی نمی‌کند.
+            if runtime
+                .map(|rt| rt.artifacts.imported_subtitle.is_some())
+                .unwrap_or(false)
+            {
+                return false;
+            }
             !softsub_mode
-                || items
-                    .iter()
-                    .find(|rt| rt.video_path == entry.path)
+                || runtime
                     .map(|rt| rt.sidecar_valid.is_empty())
                     .unwrap_or(true)
         })
@@ -711,6 +906,15 @@ pub(crate) fn run_pipeline_body(
             return Err(PipelineError::Cancelled);
         }
         rt.stage = PipelineStage::Extracting;
+        // ارزیابی سریال این قسمت را قطعاً «بدون زیرنویس داخلی» دانسته —
+        // هیچ probe/استخراج تکراری‌ای انجام نمی‌شود.
+        if series_no_embedded.contains(&rt.video_path) {
+            rt.stage_status = StageStatus::Skipped {
+                reason: "نمونهٔ سریال زیرنویس داخلی فارسی نداشت — جست‌وجوی آنلاین ادامه می‌یابد".into(),
+            };
+            emit_item(control, sink, rt);
+            continue;
+        }
         let Some(entry) = crate::commands::media::get_entry(state, &rt.video_path) else {
             continue;
         };
@@ -1073,7 +1277,7 @@ pub(crate) fn run_pipeline_body(
     // با دانلود/منابع آنلاین دست‌نخورده می‌ماند.
     let discovery_targets: Vec<String> = items
         .iter()
-        .filter(|rt| discovery_eligible(rt))
+        .filter(|rt| discovery_eligible(rt) && !series_no_embedded.contains(&rt.video_path))
         .map(|rt| rt.video_path.clone())
         .collect();
     if !discovery_targets.is_empty() {
@@ -1739,6 +1943,7 @@ pub(crate) fn run_pipeline_body(
                                 provider: provider.clone(),
                                 results_count: 0,
                                 error: Some(err.message.clone()),
+                                error_kind: Some(err.kind),
                             });
                         }
                         Ok((results, ())) => {
@@ -1759,6 +1964,7 @@ pub(crate) fn run_pipeline_body(
                                 provider: provider.clone(),
                                 results_count: results.len(),
                                 error: None,
+                                error_kind: None,
                             });
                             all_results.extend(results);
                         }
@@ -1894,6 +2100,13 @@ pub(crate) fn run_pipeline_body(
                 }
                 control.set_stage_progress(done as u32 + 1, total);
                 ensure_running()?;
+            }
+            // راهنمای یک‌بارهٔ پایان جست‌وجو — فقط وقتی هیچ زیرنویسی برای
+            // هیچ آیتمی پیدا نشد؛ نه برای هر قسمت.
+            let run_warnings = control.warnings_snapshot();
+            let hint = compute_search_hint(&items, config, &run_warnings);
+            if hint.is_some() {
+                control.set_search_hint(hint);
             }
             set_counts_snapshot(control, &mut counts);
             sync_all(control, sink, &items);
@@ -2387,6 +2600,7 @@ pub(crate) fn run_pipeline_body(
             staged_paths: g.staged_paths.clone(),
             warnings: g.warnings.clone(),
             key_store_error: g.key_store_error.clone(),
+            search_hint: g.search_hint.clone(),
             duration_ms,
             ephemeral: true,
         }
@@ -2836,6 +3050,82 @@ fn text_track_options(entry: &VideoEntry, fa_only: bool) -> Vec<DecisionOptionPa
         .unwrap_or_default()
 }
 
+/// تحلیل یک ویدیو در مرحلهٔ Analyzing — وضعیت/رویدادها را به‌روز می‌کند.
+/// خروجی `true` یعنی تحلیل موفق بود (شمارندهٔ analyzed فقط برای همین).
+fn analyze_item(
+    state: &AppState,
+    control: &PipelineControl,
+    sink: &super::SinkStore,
+    rt: &mut ItemRuntime,
+    cancel: &AtomicBool,
+) -> Result<bool, PipelineError> {
+    rt.stage = PipelineStage::Analyzing;
+    rt.stage_status = StageStatus::InProgress;
+    control.set_current_file(Some(rt.video_file_name.clone()));
+    control.set_message(format!("تحلیل زیرنویس داخلی: {}", rt.video_file_name));
+    emit_item(control, sink, rt);
+    super::emit_to(
+        sink,
+        PipelineEvent::State {
+            snapshot: control.snapshot(),
+        },
+    );
+    let ok = match crate::commands::media::run_analyze_blocking(state, &rt.video_path, cancel) {
+        Ok(_) => {
+            rt.stage_status = StageStatus::Done;
+            true
+        }
+        Err(err) => {
+            rt.stage_status = StageStatus::Failed {
+                reason: err.clone(),
+            };
+            false
+        }
+    };
+    emit_item(control, sink, rt);
+    Ok(ok)
+}
+
+/// ارزیابی محتوایی یک قسمت نمونه — فقط وقتی متادیتا Track متنی بدون tag
+/// فارسی نشان داده است. هر ابهام/شکست probe = `Inconclusive` (تحلیل همه).
+fn probe_series_sample(
+    state: &AppState,
+    entry: &VideoEntry,
+    cancel: &AtomicBool,
+) -> Result<super::series_assessment::SampleVerdict, PipelineError> {
+    use super::series_assessment::SampleVerdict;
+    let indexes: Vec<(u32, bool)> = entry
+        .analysis
+        .as_ref()
+        .map(|analysis| {
+            analysis
+                .streams
+                .iter()
+                .filter(|stream| stream.kind == SubtitleKind::Text)
+                .map(|stream| {
+                    (
+                        stream.stream_index,
+                        stream.persian_candidate || stream.persian_confirmed,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if indexes.is_empty() {
+        return Ok(SampleVerdict::NoUsable);
+    }
+    match super::policy::probe_and_score_tracks(state, Path::new(&entry.path), &indexes, cancel) {
+        Ok(scores) => match super::policy::decide_track(true, &scores, true) {
+            super::policy::TrackDecision::Auto(_) => Ok(SampleVerdict::Usable),
+            super::policy::TrackDecision::NoPersianEvidence { .. } => Ok(SampleVerdict::NoUsable),
+            super::policy::TrackDecision::NeedsReview { .. }
+            | super::policy::TrackDecision::Ask => Ok(SampleVerdict::Inconclusive),
+        },
+        Err(super::policy::ProbeError::Cancelled) => Err(PipelineError::Cancelled),
+        Err(super::policy::ProbeError::Failed(_)) => Ok(SampleVerdict::Inconclusive),
+    }
+}
+
 /// ایندکس‌های Track متنی با فلگ tag فارسی — ورودی probe امتیازدهی سیاست.
 fn fa_text_stream_indexes(entry: &VideoEntry, fa_only: bool) -> Vec<(u32, bool)> {
     entry
@@ -2950,6 +3240,119 @@ fn release_superseded_count(rt: &ItemRuntime, counts: &mut PipelineCounts) {
     }
 }
 
+/// راهنمای کوتاه و قابل‌اقدام پایان جست‌وجوی آنلاین — یک‌بار برای کل run.
+/// فقط وقتی هیچ آیتمی زیرنویس قابل‌استفاده ندارد؛ شبکه از نبود کلید و
+/// شکست احراز هویت از «نتیجه‌ای پیدا نشد» جدا می‌شود.
+fn compute_search_hint(
+    items: &[ItemRuntime],
+    config: &ProviderSearchIo<'_>,
+    run_warnings: &[String],
+) -> Option<crate::pipeline::types::SearchHint> {
+    use crate::pipeline::types::{SearchHint, SearchHintKind};
+    use crate::providers::ProviderErrorKind as K;
+
+    let any_subtitle = items.iter().any(|rt| {
+        rt.has_sidecar
+            || rt.artifacts.sync_input_path.is_some()
+            || !rt.sidecar_valid.is_empty()
+            || rt
+                .artifacts
+                .provider_search
+                .as_ref()
+                .is_some_and(|artifact| artifact.chosen_provider.is_some())
+            || rt.outcome.as_ref().is_some_and(|outcome| {
+                matches!(
+                    outcome,
+                    ItemOutcome::Synced { .. }
+                        | ItemOutcome::SoftSubbed { .. }
+                        | ItemOutcome::AlreadySynced
+                        | ItemOutcome::Hardsubbed
+                )
+            })
+    });
+    if any_subtitle {
+        return None;
+    }
+
+    let reports: Vec<&crate::providers::ProviderReport> = items
+        .iter()
+        .filter_map(|rt| rt.artifacts.provider_search.as_ref())
+        .flat_map(|artifact| artifact.reports.iter())
+        .collect();
+    if reports.is_empty() {
+        return None;
+    }
+
+    // خطای SubSource در S5 به‌صورت warning ثبت می‌شود و ممکن است در outcome
+    // نهایی آیتم باقی نماند؛ برای تشخیص درست «کلید نامعتبر» آن را هم می‌خوانیم.
+    let subsource_auth = run_warnings.iter().any(|warning| {
+        warning.contains("SubSource")
+            && (warning.contains("401")
+                || warning.contains("احراز هویت")
+                || warning.contains("کلید API"))
+    });
+    let subsource_network = run_warnings.iter().any(|warning| {
+        warning.contains("SubSource")
+            && (warning.contains("شبکه") || warning.to_lowercase().contains("dns"))
+    });
+    let auth = subsource_auth
+        || reports
+            .iter()
+            .any(|r| r.error_kind == Some(K::AuthenticationRequired));
+    let network = subsource_network || reports.iter().any(|r| r.error_kind == Some(K::Network));
+    let rate = reports.iter().any(|r| r.error_kind == Some(K::RateLimited));
+    let any_ok = reports.iter().any(|r| r.error.is_none());
+    let keys_missing = config.os_api_key.trim().is_empty()
+        || config
+            .subdl_api_key
+            .as_deref()
+            .map(|k| k.trim().is_empty())
+            .unwrap_or(true);
+
+    let (kind, message, open_settings) = if auth && network {
+        (
+            SearchHintKind::Authentication,
+            "کلید API یک منبع معتبر نیست و دسترسی شبکه به منبع دیگر برقرار نشد. کلید را در تنظیمات بررسی کنید و اتصال اینترنت را هم ببینید.",
+            true,
+        )
+    } else if auth {
+        (
+            SearchHintKind::Authentication,
+            "کلید API یک منبع معتبر نیست یا منقضی شده است. برای ادامهٔ جست‌وجو، کلید را در تنظیمات بررسی کنید.",
+            true,
+        )
+    } else if network && !any_ok {
+        (
+            SearchHintKind::Network,
+            "دسترسی به منابع آنلاین برقرار نشد (شبکه یا DNS). افزودن کلید API این مشکل را حل نمی‌کند؛ اتصال اینترنت را بررسی کنید.",
+            false,
+        )
+    } else if keys_missing {
+        (
+            SearchHintKind::NeedsApiKey,
+            "زیرنویس مناسبی پیدا نشد. برای افزایش منابع جست‌وجو، می‌توانید در تنظیمات کلید API اضافه کنید.",
+            true,
+        )
+    } else if rate {
+        (
+            SearchHintKind::RateLimited,
+            "منابع آنلاین موقتاً محدودیت درخواست دارند؛ کمی بعد دوباره تلاش کنید.",
+            false,
+        )
+    } else {
+        (
+            SearchHintKind::NoResults,
+            "زیرنویس مناسبی در منابع آنلاین پیدا نشد.",
+            false,
+        )
+    };
+    Some(SearchHint {
+        kind,
+        message: message.into(),
+        open_settings,
+    })
+}
+
 /// گزارش SubSource از آنچه تا اینجا رخ داده — برای شفافیت هر دو منبع در UI.
 fn subsource_report_for(rt: &ItemRuntime) -> crate::providers::ProviderReport {
     let (count, error) = match &rt.outcome {
@@ -2962,10 +3365,36 @@ fn subsource_report_for(rt: &ItemRuntime) -> crate::providers::ProviderReport {
         }
         _ => (0, Some(String::from("جریان SubSource کامل نشده بود"))),
     };
+    let error_kind = error.as_deref().and_then(classify_provider_error_text);
     crate::providers::ProviderReport {
         provider: "subsource".into(),
         results_count: count,
         error,
+        error_kind,
+    }
+}
+
+/// تشخیص نوع شکست از متن گزارش — فقط برای گزارش‌هایی که kind ساختاریافته
+/// ندارند (مثل خروجی CLI SubSource).
+fn classify_provider_error_text(text: &str) -> Option<crate::providers::ProviderErrorKind> {
+    use crate::providers::ProviderErrorKind as K;
+    let lower = text.to_lowercase();
+    if text.contains("401")
+        || text.contains("403")
+        || text.contains("احراز هویت")
+        || text.contains("کلید API")
+    {
+        Some(K::AuthenticationRequired)
+    } else if text.contains("429") || text.contains("محدودیت درخواست") {
+        Some(K::RateLimited)
+    } else if lower.contains("dns")
+        || text.contains("شبکه")
+        || text.contains("اتصال")
+        || text.contains("resolve dns")
+    {
+        Some(K::Network)
+    } else {
+        None
     }
 }
 

@@ -3,6 +3,7 @@
 pub mod commands;
 pub mod hardsub;
 pub mod history;
+pub mod internet_search;
 pub mod logging;
 pub mod media;
 pub mod models;
@@ -16,6 +17,7 @@ pub mod setup;
 pub mod state;
 pub mod subsource;
 pub mod subtitle;
+pub mod subtitle_import;
 pub mod sync;
 pub mod tools;
 pub mod update;
@@ -175,6 +177,8 @@ pub fn run() {
             commands::pipeline::is_pipeline_active,
             commands::pipeline::play_video,
             commands::pipeline::reveal_in_explorer,
+            commands::internet_search::internet_search_query,
+            commands::internet_search::open_internet_search,
             commands::history::get_history,
             commands::history::check_history_precheck,
             commands::history::validate_history_retry,

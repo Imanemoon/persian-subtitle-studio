@@ -494,6 +494,7 @@ fn run_pipeline_core(
     let input = PipelineInput::Files {
         paths,
         context_paths,
+        user_subtitles: Vec::new(),
     };
 
     // تصمیم باز فقط داخل snapshotِ رویداد State می‌آید (بدون رویداد Decision
@@ -2437,6 +2438,7 @@ fn run_pipeline_with_provider(
     let input = PipelineInput::Files {
         paths,
         context_paths: Vec::new(),
+        user_subtitles: Vec::new(),
     };
 
     let events_for_sink = Arc::clone(&events);
