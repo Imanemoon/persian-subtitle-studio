@@ -79,6 +79,7 @@ export interface ProviderSearchArtifact {
 /** راهنمای کوتاه پایان جست‌وجوی آنلاین — قرینه pipeline::SearchHint */
 export type SearchHintKind =
   | "noResults"
+  | "noAutomaticSource"
   | "needsApiKey"
   | "authentication"
   | "network"
@@ -130,6 +131,12 @@ export interface ItemArtifacts {
     status: "matched" | "ambiguous";
     source: string;
     reason?: string;
+  };
+  /** اقدام‌های جایگزین — فقط پس از ناکامی مسیر داخلی و آنلاین */
+  recovery?: {
+    internetSearch: boolean;
+    importSubtitle: boolean;
+    message: string;
   };
 }
 

@@ -37,7 +37,8 @@ fn base_weight(provider: &str) -> f64 {
         // SubSource: منبع اصلی فارسی، دانلود batch پایدار؛ کلید اختیاری است
         // ولی سرویس ممکن است اجرای ناشناس را با 401 رد کند (صادقانه گزارش می‌شود).
         "subsource" => 0.95,
-        // Podnapisi: کلید-آزاد، پوشش جهانی فیلم+سریال، API مستند
+        // Podnapisi: فعلاً خارج از چرخهٔ خودکار (DNS ندارد)؛ وزن برای
+        // بازگشت آینده و سازگاری آمار قدیمی حفظ شده است.
         "podnapisi" => 0.90,
         // OpenSubtitles: بزرگ‌ترین آرشیو، کلید رایگان لازم دارد
         "opensubtitles" => 0.85,
@@ -234,16 +235,8 @@ mod tests {
 
     #[test]
     fn empty_stats_give_deterministic_default_order() {
-        let order = ProviderStats::default().ranked_order(&[
-            "opensubtitles",
-            "subdl",
-            "subsource",
-            "podnapisi",
-        ]);
-        assert_eq!(
-            order,
-            vec!["subsource", "podnapisi", "opensubtitles", "subdl"]
-        );
+        let order = ProviderStats::default().ranked_order(&["opensubtitles", "subdl", "subsource"]);
+        assert_eq!(order, vec!["subsource", "opensubtitles", "subdl"]);
     }
 
     #[test]

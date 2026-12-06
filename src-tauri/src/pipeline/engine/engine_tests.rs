@@ -363,10 +363,11 @@ fn search_io(os_key: &'static str, subdl_key: Option<&'static str>) -> ProviderS
 }
 
 #[test]
-fn search_hint_distinguishes_auth_network_and_missing_keys() {
+fn search_hint_distinguishes_auth_network_and_no_automatic_source() {
     use crate::providers::ProviderErrorKind as K;
 
-    // احراز هویت + شبکه: پیام احراز هویت با اقدام تنظیمات.
+    // هیچ کلیدی تنظیم نشده → حتی با خطای SubSource نباید پیام «کلید را
+    // تنظیم کن» یا «همهٔ منابع بررسی شد» نشان داده شود.
     let items = vec![hint_runtime(
         r"D:\v\Show.S01E01.mkv",
         vec![
@@ -377,6 +378,14 @@ fn search_hint_distinguishes_auth_network_and_missing_keys() {
     let hint = compute_search_hint(&items, &search_io("", None), &[]).expect("hint");
     assert_eq!(
         hint.kind,
+        crate::pipeline::types::SearchHintKind::NoAutomaticSource
+    );
+    assert!(!hint.open_settings);
+
+    // با کلید، احراز هویت + شبکه: پیام احراز هویت با اقدام تنظیمات.
+    let hint = compute_search_hint(&items, &search_io("key", None), &[]).expect("hint");
+    assert_eq!(
+        hint.kind,
         crate::pipeline::types::SearchHintKind::Authentication
     );
     assert!(hint.open_settings);
@@ -384,25 +393,21 @@ fn search_hint_distinguishes_auth_network_and_missing_keys() {
     // فقط شبکه و هیچ منبع موفقی: پیام شبکه و بدون دکمهٔ تنظیمات.
     let items = vec![hint_runtime(
         r"D:\v\Show.S01E01.mkv",
-        vec![report("podnapisi", Some("dns failed"), Some(K::Network))],
+        vec![report(
+            "opensubtitles",
+            Some("dns failed"),
+            Some(K::Network),
+        )],
     )];
-    let hint = compute_search_hint(&items, &search_io("", None), &[]).expect("hint");
+    let hint = compute_search_hint(&items, &search_io("key", None), &[]).expect("hint");
     assert_eq!(hint.kind, crate::pipeline::types::SearchHintKind::Network);
     assert!(!hint.open_settings);
 
-    // منابع سالم ولی نتیجهٔ مطمئن نبود + کلیدهای اختیاری خالی → پیشنهاد کلید.
+    // کلیدها پیکربندی شده‌اند ولی نتیجه‌ای نیست → NoResults بدون اقدام.
     let items = vec![hint_runtime(
         r"D:\v\Show.S01E01.mkv",
-        vec![report("podnapisi", None, None)],
+        vec![report("opensubtitles", None, None)],
     )];
-    let hint = compute_search_hint(&items, &search_io("", None), &[]).expect("hint");
-    assert_eq!(
-        hint.kind,
-        crate::pipeline::types::SearchHintKind::NeedsApiKey
-    );
-    assert!(hint.open_settings);
-
-    // کلیدها پیکربندی شده‌اند ولی نتیجه‌ای نیست → NoResults بدون اقدام.
     let hint = compute_search_hint(&items, &search_io("key", Some("key")), &[]).expect("hint");
     assert_eq!(hint.kind, crate::pipeline::types::SearchHintKind::NoResults);
     assert!(!hint.open_settings);
@@ -410,7 +415,7 @@ fn search_hint_distinguishes_auth_network_and_missing_keys() {
     // محدودیت درخواست.
     let items = vec![hint_runtime(
         r"D:\v\Show.S01E01.mkv",
-        vec![report("podnapisi", Some("429"), Some(K::RateLimited))],
+        vec![report("opensubtitles", Some("429"), Some(K::RateLimited))],
     )];
     let hint = compute_search_hint(&items, &search_io("key", Some("key")), &[]).expect("hint");
     assert_eq!(

@@ -68,17 +68,6 @@ function hardsubEligible(item: PipelineItemSnapshot): boolean {
   );
 }
 
-/** آیتم‌هایی که جست‌وجوی اینترنتی برایشان معنا دارد — بدون زیرنویس نهایی. */
-function internetSearchEligible(item: PipelineItemSnapshot): boolean {
-  const kind = item.outcome?.kind;
-  return (
-    kind === "skipped" ||
-    kind === "needsReview" ||
-    kind === "failed" ||
-    kind === "needsApiKey"
-  );
-}
-
 /**
  * نمای اجرای pipeline — همهٔ داده‌ها از بک‌اند می‌آید؛ هیچ درصد یا موفقیتی
  * ساختگی نیست. تمرکز این نما: «الان چه خبر است؟» و «چه چیزی از من می‌خواهد؟»
@@ -96,6 +85,7 @@ export function PipelinePanel({
     runActive,
     busy,
     actionError,
+    startPipeline,
     resolveDecision,
     cancelPipeline,
     dismissSummary,
@@ -117,6 +107,10 @@ export function PipelinePanel({
   // ---- تنظیم دوباره زیرنویس ----
   const [redoBusy, setRedoBusy] = useState<Set<string>>(new Set());
   const [redoError, setRedoError] = useState<string | null>(null);
+  // ---- افزودن زیرنویس جایگزین پس از ناکامی مسیر خودکار ----
+  const [importTarget, setImportTarget] = useState<PipelineItemSnapshot | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
   // ---- استخراج زیرنویس سینک‌شده (تکی و گروهی) ----
   const [extractBusy, setExtractBusy] = useState(false);
   const [extractMessage, setExtractMessage] = useState<string | null>(null);
@@ -249,6 +243,38 @@ export function PipelinePanel({
       setPlan(null);
       setChecked(new Set());
     }
+  };
+
+  /**
+   * زیرنویس جایگزین برای همهٔ مواردی که مسیر خودکارشان ناکام مانده است.
+   * انتخاب یک ZIP فصل، همهٔ قسمت‌های نیازمند را پوشش می‌دهد؛ تطبیق هر عضو
+   * با قسمت خودش در بک‌اند انجام می‌شود و هیچ عضوی به زور به قسمت اول نمی‌رود.
+   */
+  const beginImport = async (sources: string[]) => {
+    if (sources.length === 0 || !importTarget) return;
+    setImportBusy(true);
+    setImportError(null);
+    const targets = items
+      .filter((item) => item.recovery?.importSubtitle)
+      .map((item) => item.videoPath);
+    const scopedTargets = targets.length > 0 ? targets : [importTarget.videoPath];
+    const ok = await startPipeline(scopedTargets, sources);
+    setImportBusy(false);
+    if (ok) {
+      setImportTarget(null);
+    } else {
+      setImportError("شروع پردازش زیرنویس جایگزین ناموفق بود؛ دوباره تلاش کنید.");
+    }
+  };
+
+  const pickImportFiles = async () => {
+    const picked = await api.pickSubtitleSources();
+    if (picked && picked.length > 0) await beginImport(picked);
+  };
+
+  const pickImportFolder = async () => {
+    const picked = await api.pickSubtitleFolder();
+    if (picked) await beginImport([picked]);
   };
 
   const status: PipelineStatus | undefined = summary?.status ?? snapshot?.status;
@@ -522,8 +548,8 @@ export function PipelinePanel({
         </Card>
       )}
 
-      {/* ---- فایل‌ها: فقط برای اجراهای چندفایلی — تک‌فایلی از خلاصه بالا پوشش داده می‌شود ---- */}
-      {items.length > 1 && (
+      {/* ---- فایل‌ها: چندفایلی یا تک‌فایلیِ پایان‌یافته — برای نمایش اقدام جایگزین ---- */}
+      {(items.length > 1 || (summary !== null && items.length > 0)) && (
         <Card className="overflow-hidden">
           <div className="flex items-center justify-between border-b border-line px-5 py-3">
             <span className="text-sm font-semibold text-ink-1">فایل‌های این اجرا</span>
@@ -569,7 +595,7 @@ export function PipelinePanel({
                 showRedo={!runActive && redoEligible(item)}
                 redoBusy={redoBusy.has(item.videoPath)}
                 onRedo={() => void redoSubtitle(item.videoPath)}
-                showInternetSearch={!runActive && internetSearchEligible(item)}
+                onImport={() => setImportTarget(item)}
               />
             ))}
           </div>
@@ -708,6 +734,61 @@ export function PipelinePanel({
         )}
       </Modal>
 
+      {/* ---- افزودن زیرنویس جایگزین — فقط برای موارد بدون نتیجهٔ خودکار ---- */}
+      <Modal
+        open={importTarget !== null}
+        title="افزودن زیرنویس فارسی"
+        onClose={() => {
+          if (importBusy) return;
+          setImportTarget(null);
+          setImportError(null);
+        }}
+      >
+        <div className="space-y-4 text-sm">
+          <p className="leading-6 text-ink-2">
+            یک فایل زیرنویس، یک پوشه یا یک ZIP انتخاب کنید. برنامه خودش
+            زیرنویس‌های فارسی معتبر را پیدا می‌کند، هر فایل را به قسمت خودش
+            نسبت می‌دهد و سپس سینک و خروجی را ادامه می‌دهد.
+          </p>
+          {importTarget && (
+            <div className="rounded-lg border border-line bg-surface-2/60 px-3 py-2">
+              <div className="text-[11px] text-ink-3">ویدیوی نیازمند زیرنویس</div>
+              <div dir="ltr" className="truncate text-start font-mono text-xs text-ink-1">
+                {importTarget.videoFileName}
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <Button
+              variant="primary"
+              disabled={importBusy}
+              loading={importBusy}
+              onClick={() => void pickImportFiles()}
+            >
+              <Captions className="size-4" />
+              انتخاب فایل یا ZIP
+            </Button>
+            <Button
+              disabled={importBusy}
+              onClick={() => void pickImportFolder()}
+            >
+              <FolderOpen className="size-4" />
+              انتخاب پوشه
+            </Button>
+          </div>
+          <p className="text-[11px] leading-5 text-ink-3">
+            فقط زیرنویس فارسی معتبر استفاده می‌شود؛ فایل‌های اصلی شما هرگز
+            بازنویسی نمی‌شوند.
+          </p>
+          {importError && (
+            <p className="flex items-start gap-1.5 text-xs leading-5 text-red-300">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+              {importError}
+            </p>
+          )}
+        </div>
+      </Modal>
+
       {/* ---- خلاصهٔ پایان: تیتر واضح + اقدام بعدی (پخش/تنظیم دوباره) ---- */}
       {summary && !runActive && counts && (
         <Card className="space-y-4 p-6">
@@ -829,11 +910,6 @@ export function PipelinePanel({
             </div>
           )}
 
-          {counts.needsApiKey > 0 && (
-            <Button variant="primary" onClick={() => onNavigate("settings")}>
-              تنظیم کلید API SubSource
-            </Button>
-          )}
           {summary.keyStoreError && (
             <p className="flex items-start gap-1.5 text-xs leading-5 text-red-300">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
@@ -892,7 +968,9 @@ function SearchHintBanner({
   onSettings: () => void;
 }) {
   const tone =
-    hint.kind === "network" || hint.kind === "rateLimited"
+    hint.kind === "network" ||
+    hint.kind === "rateLimited" ||
+    hint.kind === "noAutomaticSource"
       ? "border-sky-500/30 bg-sky-500/10 text-sky-200/90"
       : "border-amber-500/30 bg-amber-500/10 text-amber-200/90";
   return (
@@ -1001,7 +1079,7 @@ function ItemRow({
   showRedo,
   redoBusy,
   onRedo,
-  showInternetSearch,
+  onImport,
 }: {
   item: PipelineItemSnapshot;
   showActions: boolean;
@@ -1013,7 +1091,7 @@ function ItemRow({
   showRedo: boolean;
   redoBusy: boolean;
   onRedo: () => void;
-  showInternetSearch: boolean;
+  onImport: () => void;
 }) {
   const [searchMessage, setSearchMessage] = useState<string | null>(null);
   const openInternetSearch = async () => {
@@ -1124,6 +1202,44 @@ function ItemRow({
           <ChevronDown className="size-3.5 shrink-0 text-ink-3 transition-transform group-open:rotate-180" />
         )}
       </summary>
+      {item.recovery && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-line/40 bg-surface-2/25 px-5 py-2 ps-9">
+          <p className="min-w-0 flex-1 text-[11px] leading-5 text-ink-2">
+            {item.recovery.message}
+          </p>
+          {item.recovery.internetSearch && (
+            <Button
+              variant="ghost"
+              className="h-7 shrink-0 px-2.5 text-xs"
+              onClick={(e) => {
+                e.stopPropagation();
+                void openInternetSearch();
+              }}
+              title="پرس‌وجوی آماده در Chrome — جست‌وجو خودکار ارسال نمی‌شود"
+            >
+              <Search className="size-3.5" />
+              جست‌وجو در اینترنت
+            </Button>
+          )}
+          {item.recovery.importSubtitle && (
+            <Button
+              variant="primary"
+              className="h-7 shrink-0 px-2.5 text-xs"
+              onClick={(e) => {
+                e.stopPropagation();
+                onImport();
+              }}
+              title="افزودن فایل، پوشه یا ZIP زیرنویس برای همین قسمت"
+            >
+              <Captions className="size-3.5" />
+              افزودن زیرنویس
+            </Button>
+          )}
+          {searchMessage && (
+            <p className="w-full text-[11px] leading-5 text-ink-3">{searchMessage}</p>
+          )}
+        </div>
+      )}
       <div className="space-y-1 px-5 pb-3 ps-9 text-xs leading-6 text-ink-3">
         <div>مرحله: {PIPELINE_STAGE_LABELS[item.stage]}</div>
         {showRedo && (
@@ -1142,25 +1258,6 @@ function ItemRow({
               <RotateCcw className="size-3.5" />
               تنظیم دوباره
             </Button>
-          </div>
-        )}
-        {showInternetSearch && (
-          <div className="space-y-1 pt-1">
-            <Button
-              variant="ghost"
-              className="h-7 px-2.5 text-xs"
-              onClick={(e) => {
-                e.stopPropagation();
-                void openInternetSearch();
-              }}
-              title="پرس‌وجوی آماده در Chrome — جست‌وجو خودکار ارسال نمی‌شود"
-            >
-              <Search className="size-3.5" />
-              جستجو در اینترنت
-            </Button>
-            {searchMessage && (
-              <p className="text-[11px] leading-5 text-ink-2">{searchMessage}</p>
-            )}
           </div>
         )}
         {detail && <div>{detail}</div>}
@@ -1204,26 +1301,6 @@ function ItemRow({
                   ` — آفست ${formatOffset(attempt.offsetSeconds)}`}
               </div>
             ))}
-          </div>
-        )}
-        {item.providerSearch && (
-          <div>
-            {item.providerSearch.reports.map((report, i) => (
-              <div key={i} className="text-ink-3">
-                {report.provider}: {report.error ?? `${report.resultsCount} نتیجه`}
-              </div>
-            ))}
-            {item.providerSearch.chosenProvider && (
-              <div className="text-sky-300">
-                منبع جایگزین: {item.providerSearch.chosenProvider}
-                {item.providerSearch.chosenRelease && (
-                  <span dir="ltr" className="font-mono">
-                    {" "}— {item.providerSearch.chosenRelease}
-                  </span>
-                )}
-              </div>
-            )}
-            <div className="text-ink-3">{item.providerSearch.reason}</div>
           </div>
         )}
         {item.sidecarConflicts?.map((conflict, index) => (

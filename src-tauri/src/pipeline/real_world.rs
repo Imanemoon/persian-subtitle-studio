@@ -180,6 +180,25 @@ fn run_real_pipeline(
     paths: Vec<String>,
     resolver: Option<Resolver>,
 ) -> RealRun {
+    run_real_pipeline_core(state, paths, resolver, Vec::new())
+}
+
+/// اجرای real-world با زیرنویس ارائه‌شده توسط کاربر (فایل/پوشه/ZIP) —
+/// برای پذیرش Import با ابزارهای واقعی.
+fn run_real_pipeline_with_import(
+    state: Arc<AppState>,
+    paths: Vec<String>,
+    user_subtitles: Vec<String>,
+) -> RealRun {
+    run_real_pipeline_core(state, paths, None, user_subtitles)
+}
+
+fn run_real_pipeline_core(
+    state: Arc<AppState>,
+    paths: Vec<String>,
+    resolver: Option<Resolver>,
+    user_subtitles: Vec<String>,
+) -> RealRun {
     let guard = acquire_batch_op(&state.ops).expect("admission باید موفق باشد");
     let run_id = format!("run-real-{}", unique_token());
     let control = Arc::new(PipelineControl::from_guard(
@@ -196,7 +215,7 @@ fn run_real_pipeline(
     let input = PipelineInput::Files {
         paths,
         context_paths: Vec::new(),
-        user_subtitles: Vec::new(),
+        user_subtitles,
     };
 
     let seen_decisions: Arc<Mutex<std::collections::HashSet<String>>> =
@@ -1449,4 +1468,227 @@ fn real_odd_taxi_series_assessment_skips_embedded_probe() {
         "هشدار ارزیابی سریال نیامد: {:?}",
         run.summary.warnings
     );
+}
+
+/// پذیرش واقعی زیرنویس داخلی: یک قسمت Odd Taxi با Track فارسی واقعی mux شده
+/// باید بدون هیچ Import/دانلود، Track فارسی را انتخاب، استخراج و سینک کند.
+#[test]
+#[ignore = "پذیرش واقعی: نیازمند SUBSYNC_ODD_TAXI_DIR و SUBSYNC_ODD_TAXI_ZIP و ابزارهای واقعی"]
+fn real_odd_taxi_internal_persian_track_syncs() {
+    use std::io::Read as _;
+
+    let Ok(src_dir) = std::env::var("SUBSYNC_ODD_TAXI_DIR") else {
+        eprintln!("SKIP: SUBSYNC_ODD_TAXI_DIR تنظیم نشده");
+        return;
+    };
+    let Ok(zip_path) = std::env::var("SUBSYNC_ODD_TAXI_ZIP") else {
+        eprintln!("SKIP: SUBSYNC_ODD_TAXI_ZIP تنظیم نشده");
+        return;
+    };
+    let src_dir = PathBuf::from(src_dir);
+    let zip_path = PathBuf::from(zip_path);
+    let source = fs::read_dir(&src_dir)
+        .expect("خواندن پوشهٔ Odd Taxi")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("mkv"))
+        })
+        .expect("حداقل یک MKV در پوشهٔ Odd Taxi");
+    let source_hash = sha256_file(&source);
+
+    let h = RealHarness::new("odd-taxi-internal", SubtitleOutputMode::Sidecar, false);
+    {
+        let mut settings = h.state.settings.lock().unwrap();
+        settings.tool_paths.subsource = Some(r"Z:\missing\sub-rs.exe".into());
+    }
+    let fa_srt = h.run_root.join("odd-taxi.fa.srt");
+    {
+        let file = fs::File::open(&zip_path).expect("باز کردن ZIP زیرنویس");
+        let mut archive = zip::ZipArchive::new(file).expect("ZIP معتبر");
+        let mut member = (0..archive.len())
+            .find_map(|index| {
+                let member = archive.by_index(index).ok()?;
+                let name = member.name().to_ascii_lowercase();
+                name.ends_with(".srt").then_some(index)
+            })
+            .and_then(|index| archive.by_index(index).ok())
+            .expect("عضو SRT در ZIP");
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes).expect("خواندن SRT");
+        fs::write(&fa_srt, bytes).expect("نوشتن SRT موقت");
+    }
+
+    let video = h.run_root.join("Odd.Taxi.internal-fa.mkv");
+    let output = Command::new(real_ffmpeg())
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(&source)
+        .arg("-i")
+        .arg(&fa_srt)
+        .args([
+            "-map",
+            "0",
+            "-map",
+            "1",
+            "-c",
+            "copy",
+            "-metadata:s:s:2",
+            "language=fas",
+            "-metadata:s:s:2",
+            "title=Persian",
+        ])
+        .arg(&video)
+        .stdin(Stdio::null())
+        .output()
+        .expect("اجرای ffmpeg برای mux زیرنویس داخلی");
+    assert!(
+        output.status.success(),
+        "mux زیرنویس داخلی ناموفق: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let remux_hash = sha256_file(&video);
+
+    let run = run_real_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert_eq!(run.summary.counts.synced, 1);
+    assert_eq!(run.summary.counts.failed, 0);
+    assert!(
+        run.decisions.is_empty(),
+        "Track فارسی یکتا نباید تصمیم بسازد"
+    );
+    let item = run.summary.items.first().expect("آیتم نتیجه");
+    assert!(
+        item.artifacts.sync_input_path.is_some(),
+        "Track داخلی فارسی انتخاب/استخراج نشد"
+    );
+    assert!(matches!(item.outcome, Some(ItemOutcome::Synced { .. })));
+    let output_path = item
+        .artifacts
+        .placed_path
+        .as_deref()
+        .expect("مسیر خروجی سینک‌شده");
+    assert!(Path::new(output_path).is_file());
+    assert_eq!(
+        sha256_file(&source),
+        source_hash,
+        "منبع اصلی نباید تغییر کند"
+    );
+    assert_eq!(
+        sha256_file(&video),
+        remux_hash,
+        "ویدیوی آزمایشی نباید تغییر کند"
+    );
+    let text = fs::read_to_string(output_path).expect("خواندن خروجی");
+    assert!(
+        text.chars()
+            .any(|ch| ('\u{0600}'..='\u{06FF}').contains(&ch)),
+        "خروجی باید فارسی باشد"
+    );
+}
+
+/// پذیرش واقعی Import: ZIP فصل Odd Taxi (۱۳ عضو) روی ۱۳ ویدیوی واقعی،
+/// با FFmpeg/FFprobe/FFsubsync واقعی. هر عضو باید به قسمت خودش برسد،
+/// سینک شود و ویدیوی منبع دست‌نخورده بماند.
+///
+/// متغیرهای محیطی:
+/// - `SUBSYNC_ODD_TAXI_DIR`: پوشهٔ ۱۳ ویدیوی Odd Taxi
+/// - `SUBSYNC_ODD_TAXI_ZIP`: ZIP زیرنویس فارسی همان فصل
+#[test]
+#[ignore = "پذیرش واقعی: نیازمند SUBSYNC_ODD_TAXI_DIR و SUBSYNC_ODD_TAXI_ZIP و ابزارهای واقعی"]
+fn real_odd_taxi_zip_import_syncs_all_13_episodes() {
+    let Ok(src_dir) = std::env::var("SUBSYNC_ODD_TAXI_DIR") else {
+        eprintln!("SKIP: SUBSYNC_ODD_TAXI_DIR تنظیم نشده");
+        return;
+    };
+    let Ok(zip_path) = std::env::var("SUBSYNC_ODD_TAXI_ZIP") else {
+        eprintln!("SKIP: SUBSYNC_ODD_TAXI_ZIP تنظیم نشده");
+        return;
+    };
+    let src_dir = PathBuf::from(src_dir);
+    let zip_path = PathBuf::from(zip_path);
+    assert!(src_dir.is_dir(), "پوشهٔ Odd Taxi موجود نیست");
+    assert!(zip_path.is_file(), "ZIP زیرنویس موجود نیست");
+
+    let h = RealHarness::new("odd-taxi-import", SubtitleOutputMode::Sidecar, false);
+    {
+        let mut settings = h.state.settings.lock().unwrap();
+        settings.tool_paths.subsource = Some(r"Z:\missing\sub-rs.exe".into());
+        settings.processing.sync_workers = 3;
+    }
+
+    let series_dir = h.run_root.join("Odd Taxi");
+    fs::create_dir_all(&series_dir).expect("ساخت پوشهٔ workspace");
+    let mut paths = Vec::new();
+    let mut originals = Vec::new();
+    for entry in fs::read_dir(&src_dir).expect("خواندن پوشهٔ Odd Taxi") {
+        let path = entry.expect("ورودی پوشه").path();
+        let is_mkv = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mkv"));
+        if !is_mkv {
+            continue;
+        }
+        let dest = series_dir.join(path.file_name().unwrap());
+        fs::hard_link(&path, &dest).expect("هاردلینک ویدیو به workspace");
+        paths.push(dest.to_string_lossy().into_owned());
+        originals.push(path);
+    }
+    assert_eq!(paths.len(), 13, "انتظار ۱۳ قسمت Odd Taxi");
+    let before: Vec<String> = originals.iter().map(|p| sha256_file(p)).collect();
+
+    let run = run_real_pipeline_with_import(
+        Arc::clone(&h.state),
+        paths.clone(),
+        vec![zip_path.to_string_lossy().into_owned()],
+    );
+
+    for (path, hash) in originals.iter().zip(before) {
+        assert_eq!(
+            sha256_file(path),
+            hash,
+            "فایل اصلی نباید تغییر کند: {}",
+            path.display()
+        );
+    }
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert_eq!(run.summary.counts.synced, 13, "همهٔ ۱۳ قسمت باید سینک شوند");
+    assert_eq!(run.summary.counts.failed, 0);
+    assert!(run.decisions.is_empty(), "Import نباید تصمیم دستی بسازد");
+    for path in &paths {
+        let item = run
+            .summary
+            .items
+            .iter()
+            .find(|item| item.video_path == *path)
+            .unwrap_or_else(|| panic!("آیتم در خلاصه نیست: {path}"));
+        assert!(
+            matches!(
+                item.artifacts.imported_subtitle.as_ref().map(|i| i.status),
+                Some(crate::pipeline::types::ImportedSubtitleStatus::Matched)
+            ),
+            "زیرنویس واردشده تطبیق نشد: {path} — {:?}",
+            item.artifacts.imported_subtitle
+        );
+        match &item.outcome {
+            Some(ItemOutcome::Synced { output_path }) => {
+                assert!(
+                    Path::new(output_path).is_file(),
+                    "خروجی سینک‌شده موجود نیست: {output_path}"
+                );
+            }
+            other => panic!("قسمت {path} سینک نشد: {other:?}"),
+        }
+        assert!(
+            item.artifacts.recovery.is_none(),
+            "قسمت موفق نباید اقدام جایگزین بگیرد: {path}"
+        );
+    }
 }

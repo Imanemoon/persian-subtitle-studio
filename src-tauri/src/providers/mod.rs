@@ -10,9 +10,10 @@
 //!   ترتیب `archive::matching::quality_of`. زیر آستانه → NeedsReview.
 //! - HTTP از یک seam تزریقی می‌آید (`HttpFetchKind`) — تست‌ها هرگز شبکه
 //!   نمی‌زنند؛ production همان `ureq_fetch` است (timeout دار، بدون retry).
-//! - منابع: Podnapisi (کلید-آزاد)، OpenSubtitles و SubDL (کلید اختیاری در
-//!   Credential Manager). ترتیب جست‌وجو از `ranking` می‌آید: وزن پایهٔ ثابت
-//!   + آمار محدود اخیر؛ هیچ منبعی حذف دائمی نمی‌شود.
+//! - منابع فعال: OpenSubtitles و SubDL (کلید اختیاری در Credential Manager).
+//!   Podnapisi تا تأیید مجدد دسترسی در چرخهٔ خودکار نیست (دامنهٔ آن DNS ندارد)؛
+//!   کدش برای بازگشت آینده حفظ شده است. ترتیب جست‌وجو از `ranking` می‌آید:
+//!   وزن پایهٔ ثابت + آمار محدود اخیر؛ هیچ منبع فعالی حذف دائمی نمی‌شود.
 //!
 //! جایگاه در pipeline: مرحلهٔ `ProviderSearch` بعد از آرشیوها فقط برای
 //! ویدیوهایی که هنوز زیرنویسی ندارند؛ SubSource قبلاً در S5 batch اجرا
@@ -192,7 +193,11 @@ pub struct NormalizedSubtitleResult {
 }
 
 /// ترتیب پیش‌فرض قطعی منابع وقتی دادهٔ تاریخی کافی نیست — قوی‌تر اول.
-pub const DEFAULT_PROVIDER_ORDER: [&str; 4] = ["subsource", "podnapisi", "opensubtitles", "subdl"];
+///
+/// Podnapisi عمداً در این فهرست نیست: دامنهٔ آن در تست واقعی DNS ندارد و
+/// هر اجرا یک شکست شبکهٔ قطعی تولید می‌کرد. کد آن برای بازگشت آینده حفظ شده
+/// است، ولی تا تأیید مجدد دسترسی وارد چرخهٔ خودکار نمی‌شود.
+pub const DEFAULT_PROVIDER_ORDER: [&str; 3] = ["subsource", "opensubtitles", "subdl"];
 
 /// گزارش وضعیت یک Provider برای این جست‌وجو — خطا نتیجهٔ بقیه را نمی‌شکند.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

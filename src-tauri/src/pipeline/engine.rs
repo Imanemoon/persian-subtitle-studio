@@ -19,7 +19,7 @@ use crate::subsource::plan::{
 use super::types::{
     AutoDecisionRecord, DecisionKind, DecisionOptionPayload, ItemArtifacts, ItemOutcome,
     ItemRuntime, PipelineCounts, PipelineEvent, PipelineInput, PipelineItemSnapshot, PipelineStage,
-    PipelineStatus, PipelineSummary, PreSelectionArtifact, StageStatus,
+    PipelineStatus, PipelineSummary, PreSelectionArtifact, RecoveryActions, StageStatus,
 };
 use super::{PipelineControl, WaitExit};
 
@@ -552,12 +552,13 @@ pub(crate) fn run_pipeline_body(
     // قسمت/فیلم انجام می‌شود. ابهام = هیچ انتخاب خودکاری، ادامهٔ مسیر عادی.
     let mut _import_set: Option<crate::subtitle_import::ImportedSet> = None;
     if !user_subtitles.is_empty() {
-        control.set_message("بررسی زیرنویس‌های ارائه‌شده توسط کاربر…");
+        control.set_message("بررسی فایل‌های زیرنویس انتخاب‌شده…");
         match crate::subtitle_import::collect_sources(&user_subtitles, &cancel) {
             Ok(set) => {
                 for warning in &set.warnings {
                     control.push_warning(warning.clone());
                 }
+                control.set_message("تطبیق زیرنویس‌ها با قسمت‌ها…");
                 let mut matched = 0usize;
                 for rt in items.iter_mut() {
                     if rt.outcome.is_some() || !rt.sidecar_valid.is_empty() {
@@ -1846,8 +1847,9 @@ pub(crate) fn run_pipeline_body(
         } else if let Some(config) = io.provider_search.as_ref() {
             let total = eligible_idxs.len() as u32;
             control.set_stage_progress(0, total);
-            // منابع بدون کلید اصلاً وارد چرخش نمی‌شوند (بدون درخواست بیهوده)
-            let mut available: Vec<&str> = vec!["podnapisi"];
+            // منابع بدون کلید اصلاً وارد چرخش نمی‌شوند (بدون درخواست بیهوده).
+            // Podnapisi عمداً این‌جا نیست؛ دامنهٔ آن در تست واقعی DNS ندارد.
+            let mut available: Vec<&str> = Vec::new();
             if !config.os_api_key.trim().is_empty() {
                 available.push("opensubtitles");
             }
@@ -1858,12 +1860,16 @@ pub(crate) fn run_pipeline_body(
             {
                 available.push("subdl");
             }
+            let any_automatic_source = !available.is_empty();
             let ranked = config
                 .stats
                 .map(|stats| stats.borrow().ranked_order(&available))
                 .unwrap_or_else(|| {
                     crate::providers::ranking::ProviderStats::default().ranked_order(&available)
                 });
+            if !any_automatic_source {
+                push_state!("منبع خودکار فعالی برای جست‌وجو در دسترس نیست…");
+            }
 
             for (done, &idx) in eligible_idxs.iter().enumerate() {
                 if cancel.load(Ordering::SeqCst) {
@@ -1989,7 +1995,11 @@ pub(crate) fn run_pipeline_body(
                 match best {
                     None => {
                         let best_score = ranked_results.first().map(|s| s.score);
-                        let reason = if raw_count == 0 {
+                        let reason = if !any_automatic_source {
+                            String::from(
+                                "هیچ منبع خودکاری برای جست‌وجوی آنلاین فعال نیست — گزینه‌های جایگزین را از کنار همین ویدیو انتخاب کنید.",
+                            )
+                        } else if raw_count == 0 {
                             String::from("هیچ نتیجه‌ای از منابع جایگزین یافت نشد.")
                         } else {
                             format!(
@@ -2578,6 +2588,15 @@ pub(crate) fn run_pipeline_body(
         }
         emit_item(control, sink, rt);
     }
+
+    // ---- اقدام‌های جایگزین — فقط پس از پایان کامل مسیر خودکار ----
+    // این پرچم‌ها به UI می‌گویند «هر دو مسیر داخلی و آنلاین تمام شده و
+    // نتیجه‌ای نبوده»؛ نه صرفاً «یک مرحله رد شد». پیام‌ها غیرفنی‌اند و
+    // جزئیات Provider در artifact/report می‌ماند.
+    for rt in items.iter_mut() {
+        rt.artifacts.recovery = recovery_actions_for(rt);
+    }
+    sync_all(control, sink, &items);
 
     // ---- Done ----
     control.set_stage(PipelineStage::Done);
@@ -3192,6 +3211,72 @@ fn provider_fallback_eligible(rt: &ItemRuntime) -> bool {
     supersedeable_outcome(rt)
 }
 
+/// اقدام‌های جایگزین یک ویدیو — فقط پس از تمام‌شدن مسیر خودکار.
+///
+/// عمداً از `outcome` نهایی استفاده می‌کند، نه صرفِ `Skipped` یک مرحله؛
+/// ویدیویی که در مرحلهٔ میانی رد شده ولی بعداً Provider/Import آن را حل
+/// کرده، این‌جا هیچ اقدام جایگزینی نمی‌گیرد.
+fn recovery_actions_for(rt: &ItemRuntime) -> Option<RecoveryActions> {
+    match rt.outcome.as_ref() {
+        None
+        | Some(ItemOutcome::AlreadySynced)
+        | Some(ItemOutcome::Synced { .. })
+        | Some(ItemOutcome::SoftSubbed { .. })
+        | Some(ItemOutcome::Hardsubbed)
+        | Some(ItemOutcome::OutputConflict { .. })
+        | Some(ItemOutcome::Cancelled) => return None,
+        Some(ItemOutcome::Skipped { .. })
+        | Some(ItemOutcome::Failed { .. })
+        | Some(ItemOutcome::NeedsReview { .. })
+        | Some(ItemOutcome::NeedsApiKey)
+        | Some(ItemOutcome::KeyStoreUnavailable { .. })
+        | Some(ItemOutcome::UnchangedLowQuality { .. }) => {}
+    }
+
+    let no_automatic_source = rt
+        .artifacts
+        .provider_search
+        .as_ref()
+        .is_some_and(|artifact| artifact.reason.contains("هیچ منبع خودکاری"));
+    let ambiguous_import = rt
+        .artifacts
+        .imported_subtitle
+        .as_ref()
+        .is_some_and(|imported| {
+            imported.status == crate::pipeline::types::ImportedSubtitleStatus::Ambiguous
+        });
+
+    let message = if ambiguous_import {
+        "زیرنویس واردشده به‌طور قطعی به این قسمت نسبت داده نشد؛ می‌توانید زیرنویس دیگری اضافه کنید یا در اینترنت جست‌وجو کنید."
+    } else if no_automatic_source {
+        "منبع خودکار فعالی برای جست‌وجوی آنلاین وجود ندارد؛ می‌توانید در اینترنت جست‌وجو کنید یا زیرنویس فارسی اضافه کنید."
+    } else {
+        match rt.outcome.as_ref() {
+            Some(ItemOutcome::NeedsReview { .. }) => {
+                "نتیجهٔ خودکار برای این ویدیو قطعی نبود؛ می‌توانید در اینترنت جست‌وجو کنید یا زیرنویس فارسی اضافه کنید."
+            }
+            Some(ItemOutcome::UnchangedLowQuality { .. }) => {
+                "کیفیت زیرنویس موجود کافی نبود؛ می‌توانید زیرنویس دیگری اضافه کنید یا در اینترنت جست‌وجو کنید."
+            }
+            Some(ItemOutcome::NeedsApiKey) | Some(ItemOutcome::KeyStoreUnavailable { .. }) => {
+                "جست‌وجوی خودکار کامل انجام نشد؛ می‌توانید در اینترنت جست‌وجو کنید یا زیرنویس فارسی اضافه کنید."
+            }
+            Some(ItemOutcome::Failed { .. }) => {
+                "پردازش خودکار برای این ویدیو کامل نشد؛ می‌توانید در اینترنت جست‌وجو کنید یا زیرنویس فارسی اضافه کنید."
+            }
+            _ => {
+                "زیرنویس فارسی قابل‌استفاده‌ای برای این ویدیو پیدا نشد؛ می‌توانید در اینترنت جست‌وجو کنید یا زیرنویس اضافه کنید."
+            }
+        }
+    };
+
+    Some(RecoveryActions {
+        internet_search: true,
+        import_subtitle: true,
+        message: message.to_string(),
+    })
+}
+
 /// کاندیدای کشف بین‌فایلی — ویدیویی که از فایل خودش هیچ منبع زیرنویس
 /// قابل‌استفاده نگرفته و هیچ نتیجهٔ نهایی‌ای ندارد. ویدیوهای با نشانهٔ
 /// هاردساب فارسی کشف نمی‌شوند (زیرنویس جایگزین برایشان بی‌معناست — هم‌راستا
@@ -3281,6 +3366,24 @@ fn compute_search_hint(
         .collect();
     if reports.is_empty() {
         return None;
+    }
+
+    // بدون هیچ کلید، هیچ Provider خودکاری در چرخه نیست؛ پیام «نتیجه پیدا نشد»
+    // یا «کلید نامعتبر» این واقعیت را پنهان می‌کند. جایگزین‌های دستی کنار
+    // همان ویدیو نمایش داده می‌شوند و این راهنما فقط وضعیت را صادقانه می‌گوید.
+    let any_automatic_source = !config.os_api_key.trim().is_empty()
+        || config
+            .subdl_api_key
+            .as_deref()
+            .is_some_and(|key| !key.trim().is_empty());
+    if !any_automatic_source {
+        return Some(SearchHint {
+            kind: SearchHintKind::NoAutomaticSource,
+            message: String::from(
+                "منبع خودکار فعالی برای جست‌وجوی آنلاین وجود ندارد؛ از گزینه‌های جایگزین کنار همان ویدیو استفاده کنید.",
+            ),
+            open_settings: false,
+        });
     }
 
     // خطای SubSource در S5 به‌صورت warning ثبت می‌شود و ممکن است در outcome

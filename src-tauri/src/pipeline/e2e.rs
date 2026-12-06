@@ -437,6 +437,7 @@ fn run_pipeline(
         false,
         None,
         None,
+        Vec::new(),
     )
 }
 
@@ -460,6 +461,27 @@ fn run_pipeline_with_context(
         false,
         None,
         None,
+        Vec::new(),
+    )
+}
+
+/// اجرای pipeline با زیرنویس ارائه‌شده توسط کاربر (فایل/پوشه/ZIP).
+fn run_pipeline_with_import(
+    state: Arc<AppState>,
+    paths: Vec<String>,
+    user_subtitles: Vec<String>,
+) -> Run {
+    run_pipeline_core(
+        state,
+        paths,
+        Vec::new(),
+        None,
+        KeyChoice::Missing,
+        None,
+        false,
+        None,
+        None,
+        user_subtitles,
     )
 }
 
@@ -476,6 +498,7 @@ fn run_pipeline_core(
     auto_mode: bool,
     report_dir: Option<PathBuf>,
     history: Option<(PathBuf, Option<String>)>,
+    user_subtitles: Vec<String>,
 ) -> Run {
     // admission اتمیک — همان مسیر start_pipeline
     let guard = acquire_batch_op(&state.ops).expect("admission باید موفق باشد");
@@ -494,7 +517,7 @@ fn run_pipeline_core(
     let input = PipelineInput::Files {
         paths,
         context_paths,
-        user_subtitles: Vec::new(),
+        user_subtitles,
     };
 
     // تصمیم باز فقط داخل snapshotِ رویداد State می‌آید (بدون رویداد Decision
@@ -1999,6 +2022,7 @@ fn run_auto(
         true,
         report_dir,
         None,
+        Vec::new(),
     )
 }
 
@@ -2264,6 +2288,7 @@ fn run_sidecar(h: &Harness, video: &Path) -> Run {
         false,
         None,
         None,
+        Vec::new(),
     )
 }
 
@@ -2618,6 +2643,10 @@ fn provider_fallback_succeeds_when_subsource_fails() {
     assert_eq!(os.results_count, 1);
     assert!(os.error.is_none());
     assert_eq!(run.summary.counts.provider_downloaded, 1);
+    assert!(
+        run.artifacts(&video).recovery.is_none(),
+        "ویدیوی موفق نباید اقدام جایگزین بگیرد"
+    );
     // زیرنویس جانمایی‌شده باید واقعاً کنار ویدیو باشد و برای sync استفاده شده
     let synced = video
         .parent()
@@ -2809,11 +2838,83 @@ fn provider_mismatched_episode_becomes_needs_review() {
     );
 }
 
-/// کلید OpenSubtitles تنظیم نشده → این منبع وارد چرخش نمی‌شود (بدون درخواست
-/// بیهوده)، ولی منبع کلید-آزاد جست‌وجو می‌شود؛ آیتم بدون تغییر باقی می‌ماند و
-/// pipeline کامل می‌شود (هیچ صف retryای شروع نمی‌شود).
+/// بدون هیچ کلید، هیچ Provider خودکاری وارد چرخش نمی‌شود؛ نه درخواست
+/// بیهوده‌ای زده می‌شود و نه پیام «همهٔ منابع بررسی شد». آیتم با اقدام
+/// جایگزین صادقانه برمی‌گردد و pipeline کامل می‌شود.
+/// ZIP واقعی‌شکل Odd Taxi: هر عضو باید به قسمت خودش برسد، سینک شود و
+/// ویدیوی اصلی دست‌نخورده بماند. این تست مسیر Import → Matching → Sync →
+/// Sidecar را کامل طی می‌کند (با ابزارهای جعلی، بدون شبکه).
 #[test]
-fn provider_without_key_is_reported_not_fatal() {
+fn user_zip_import_matches_and_syncs_each_episode() {
+    use std::io::Write;
+
+    let h = Harness::sidecar_mode("import-zip");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    let videos: Vec<PathBuf> = (1..=2)
+        .map(|episode| {
+            let video = h.video(&format!("{episode:02}. Odd Taxi [@Anime_Hub_Network].mkv"));
+            h.probe_json(&video, JSON_NONE);
+            video
+        })
+        .collect();
+    let original_bytes: Vec<Vec<u8>> = videos.iter().map(|video| h.video_bytes(video)).collect();
+
+    let zip_path = h.dir.join("Odd Taxi E1-13.zip");
+    {
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        for episode in 1..=2 {
+            writer
+                .start_file(format!("Odd_Taxi_-_{episode:02}_[AnimDL.ir]_.srt"), options)
+                .unwrap();
+            writer.write_all(SRT_FA_A.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    let run = run_pipeline_with_import(
+        Arc::clone(&h.state),
+        videos
+            .iter()
+            .map(|video| video.to_string_lossy().into_owned())
+            .collect(),
+        vec![zip_path.to_string_lossy().into_owned()],
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    for (index, video) in videos.iter().enumerate() {
+        let artifacts = run.artifacts(video);
+        assert!(
+            matches!(
+                artifacts.imported_subtitle.as_ref().map(|item| item.status),
+                Some(crate::pipeline::types::ImportedSubtitleStatus::Matched)
+            ),
+            "قسمت {} باید از ZIP تطبیق شده باشد: {:?}",
+            index + 1,
+            artifacts.imported_subtitle
+        );
+        match run.outcome(video) {
+            ItemOutcome::Synced { output_path } => {
+                assert!(Path::new(output_path).is_file(), "خروجی سینک‌شده موجود نیست");
+            }
+            other => panic!("قسمت {}: انتظار Synced، دریافت {other:?}", index + 1),
+        }
+        assert_eq!(
+            h.video_bytes(video),
+            original_bytes[index],
+            "فایل ویدیوی اصلی نباید تغییر کند"
+        );
+        assert!(
+            artifacts.recovery.is_none(),
+            "قسمت موفق نباید اقدام جایگزین بگیرد"
+        );
+    }
+}
+
+#[test]
+fn provider_without_key_reports_no_automatic_source_not_fatal() {
     let h = Harness::new("p4-provider-no-key");
     h.set_ffs("success");
     h.set_ffmpeg_mode("success");
@@ -2845,18 +2946,23 @@ fn provider_without_key_is_reported_not_fatal() {
         artifact
             .reports
             .iter()
-            .all(|r| r.provider != "opensubtitles"),
-        "منبع بی‌کلید نباید وارد چرخش شود: {:?}",
+            .all(|r| r.provider != "opensubtitles" && r.provider != "podnapisi"),
+        "منبع بی‌کلید/حذف‌شده نباید وارد چرخش شود: {:?}",
         artifact.reports
     );
-    let podnapisi = artifact
-        .reports
-        .iter()
-        .find(|r| r.provider == "podnapisi")
-        .expect("منبع کلید-آزاد باید جست‌وجو شود");
-    assert!(podnapisi.error.is_none(), "{:?}", podnapisi.error);
-    assert_eq!(podnapisi.results_count, 0);
     assert_eq!(artifact.chosen_provider, None);
+    assert!(
+        artifact.reason.contains("هیچ منبع خودکاری"),
+        "دلیل باید نبود منبع خودکار باشد: {}",
+        artifact.reason
+    );
+    let recovery = run
+        .artifacts(&video)
+        .recovery
+        .as_ref()
+        .expect("اقدام جایگزین برای آیتم بدون زیرنویس");
+    assert!(recovery.internet_search);
+    assert!(recovery.import_subtitle);
     assert!(run.decisions.is_empty(), "مانع تصمیمی اضافه نمی‌شود");
 }
 
@@ -2882,6 +2988,7 @@ fn history_records_written_for_completed_run_with_retry_link() {
         false,
         None,
         Some((history_dir.clone(), Some("orig-entry-1".into()))),
+        Vec::new(),
     );
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
