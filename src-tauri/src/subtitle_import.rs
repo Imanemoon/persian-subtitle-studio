@@ -11,7 +11,9 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use walkdir::WalkDir;
 
 use crate::archive::types::{MAX_ARCHIVE_MEMBERS, MAX_ARCHIVE_UNPACKED_BYTES, MAX_SUBTITLE_BYTES};
@@ -24,6 +26,19 @@ use crate::scanner::naming::{
 const WORKSPACE_PREFIX: &str = "subsync-import-";
 const MAX_FOLDER_DEPTH: usize = 4;
 const MAX_FOLDER_FILES: usize = 2000;
+
+/// پیشوند «شمارهٔ قسمت در ابتدای نام» — برای جدا کردن عنوان واقعی پس از
+/// شماره در نام‌هایی مثل `01. Show` یا `[Group] 01 - Show`.
+static LEADING_EPISODE_PREFIX_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:\[[^\]]*\]\s*)?\d{1,3}\s*[._\-]\s*").unwrap());
+
+/// بستهٔ چندقسمتی بدون الگوی SxxExx — مثل `Odd Taxi E1-13` یا `Show EP01-13`.
+/// این‌ها هرگز به قسمت اول نسبت داده نمی‌شوند؛ فقط به‌عنوان بستهٔ مبهم گزارش
+/// می‌شوند تا کاربر بداند چرا خودکار استفاده نشد.
+static RANGE_PACK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[\s._\-])e(?:p|pisode)?\s*(\d{1,3})\s*[-–—]\s*(?:e)?(\d{1,3})\s*$")
+        .unwrap()
+});
 
 /// یک زیرنویس پذیرفته‌شده — مسیر workspace (UTF-8) + نام اصلی برای تطبیق.
 #[derive(Debug, Clone)]
@@ -393,26 +408,47 @@ pub fn match_subtitle(video: &VideoEntry, imported: &[ImportedSubtitle]) -> Impo
             }
         };
         let video_season = video.season.unwrap_or_else(|| identity_season(identity));
-        let video_title = video
-            .show_name
-            .as_deref()
-            .map(clean_show_name)
-            .unwrap_or_default();
+        let mut video_titles: Vec<String> = Vec::new();
+        if let Some(show) = video.show_name.as_deref() {
+            let cleaned = clean_show_name(show);
+            if !cleaned.is_empty() {
+                video_titles.push(cleaned);
+            }
+        }
+        // نام فایل هم مرجع عنوان است — به‌خصوص برای `01. Show` که اسکنر
+        // ممکن است به نام پوشهٔ والد (مثلاً «lib») تکیه کند.
+        if let Some(episode_match) = parse_episode(&stem) {
+            let file_title = imported_title_for(&stem, episode_match.token_start);
+            if !file_title.is_empty() && !video_titles.iter().any(|title| title == &file_title) {
+                video_titles.push(file_title);
+            }
+        }
 
         let mut candidates: Vec<&ImportedSubtitle> = Vec::new();
+        let mut range_candidates: Vec<&ImportedSubtitle> = Vec::new();
         for item in imported {
-            let Some(imported_stem) = Path::new(&item.original_name)
+            let Some(raw_stem) = Path::new(&item.original_name)
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
             else {
                 continue;
             };
-            let imported_stem = strip_subtitle_suffixes(&imported_stem);
+            let imported_stem = prepare_imported_stem(&raw_stem);
             // فقط قسمت تکی — بازه/زنجیره برای یک ویدیو مبهم است.
-            if !matches!(
-                parse_episode_identity(&imported_stem),
-                Some(EpisodeIdentity::Single { .. })
-            ) {
+            let single = match parse_episode_identity(&imported_stem) {
+                Some(EpisodeIdentity::Single { .. }) => true,
+                Some(EpisodeIdentity::Range { .. } | EpisodeIdentity::Sequence { .. }) => false,
+                None => {
+                    // بستهٔ بدون SxxExx مثل `Odd Taxi E1-13` — یک زیرنویس
+                    // برای قسمت اول نیست و باید مبهم بماند.
+                    if RANGE_PACK_RE.is_match(&imported_stem) {
+                        range_candidates.push(item);
+                    }
+                    continue;
+                }
+            };
+            if !single {
+                range_candidates.push(item);
                 continue;
             }
             let Some(m) = parse_episode(&imported_stem) else {
@@ -429,14 +465,28 @@ pub fn match_subtitle(video: &VideoEntry, imported: &[ImportedSubtitle]) -> Impo
             if imported_season != video_season {
                 continue;
             }
-            let prefix = &imported_stem[..m.token_start.min(imported_stem.len())];
-            let imported_title = clean_show_name(prefix);
-            if !title_compatible(&video_title, &imported_title) {
+            let imported_title = imported_title_for(&imported_stem, m.token_start);
+            if !video_titles.is_empty()
+                && !video_titles
+                    .iter()
+                    .any(|video_title| title_compatible(video_title, &imported_title))
+            {
                 continue;
             }
             candidates.push(item);
         }
 
+        if candidates.is_empty() && !range_candidates.is_empty() {
+            return ImportMatch::Ambiguous {
+                candidates: range_candidates
+                    .iter()
+                    .map(|item| item.source_label.clone())
+                    .collect(),
+                reason: String::from(
+                    "فایل زیرنویس یک بستهٔ چندقسمتی است، نه زیرنویس یک قسمت — برای جلوگیری از تخصیص اشتباه خودکار استفاده نشد",
+                ),
+            };
+        }
         return finish_match(candidates);
     }
 
@@ -446,13 +496,13 @@ pub fn match_subtitle(video: &VideoEntry, imported: &[ImportedSubtitle]) -> Impo
     };
     let mut candidates: Vec<&ImportedSubtitle> = Vec::new();
     for item in imported {
-        let Some(imported_stem) = Path::new(&item.original_name)
+        let Some(raw_stem) = Path::new(&item.original_name)
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
         else {
             continue;
         };
-        let imported_stem = strip_subtitle_suffixes(&imported_stem);
+        let imported_stem = prepare_imported_stem(&raw_stem);
         let Some(imported_identity) = parse_movie_identity(&imported_stem) else {
             continue;
         };
@@ -465,6 +515,49 @@ pub fn match_subtitle(video: &VideoEntry, imported: &[ImportedSubtitle]) -> Impo
         candidates.push(item);
     }
     finish_match(candidates)
+}
+
+/// نرمال‌سازی نام اصلی زیرنویس برای تطبیق:
+/// - پسوندهای زبان/کیفیت/فرمت را حذف می‌کند.
+/// - تگ‌های گروه را از انتها حذف می‌کند (`[AnimDL.ir]_`، `(Group)`).
+/// - جداکننده‌های انتهایی را جمع می‌کند.
+///
+/// این کار باعث می‌شود `Odd_Taxi_-_01_[AnimDL.ir]_.srt` به `Odd_Taxi_-_01`
+/// تبدیل شود و شمارهٔ قسمت واقعی پارس شود. مسیر/محتوای فایل تغییر نمی‌کند.
+fn prepare_imported_stem(raw: &str) -> String {
+    let mut candidate = strip_subtitle_suffixes(raw);
+    loop {
+        let trimmed = candidate.trim_end_matches(['.', '_', '-', ' ']);
+        if trimmed.len() != candidate.len() {
+            candidate = trimmed.to_string();
+            continue;
+        }
+        let Some(last) = candidate.chars().last() else {
+            break;
+        };
+        let open = match last {
+            ']' => '[',
+            ')' => '(',
+            _ => break,
+        };
+        let Some(index) = candidate.rfind(open) else {
+            break;
+        };
+        candidate.truncate(index);
+        candidate = candidate.trim_end_matches(['.', '_', '-', ' ']).to_string();
+    }
+    candidate
+}
+
+/// عنوان زیرنویس واردشده — برای نام‌های شماره‌اول مثل `01. Show` عنوان پس از
+/// شماره است، نه پیش از آن. برای نام‌های `Show - 01` عنوان پیش از شماره است.
+fn imported_title_for(stem: &str, token_start: usize) -> String {
+    let title_source = if token_start == 0 {
+        LEADING_EPISODE_PREFIX_RE.replace(stem, "").into_owned()
+    } else {
+        stem[..token_start.min(stem.len())].to_string()
+    };
+    clean_show_name(&title_source)
 }
 
 fn finish_match(candidates: Vec<&ImportedSubtitle>) -> ImportMatch {
@@ -799,6 +892,99 @@ mod tests {
         let set = collect_sources(&[path.to_string_lossy().into_owned()], &cancel).unwrap();
         assert!(set.items.is_empty());
         assert!(set.warnings.iter().any(|w| w.contains("فارسی معتبر")));
+        drop(set);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_zip_is_rejected_honestly() {
+        let dir = temp_dir("corrupt-zip");
+        let zip_path = dir.join("broken.zip");
+        std::fs::write(&zip_path, b"this is not a zip").unwrap();
+        let cancel = AtomicBool::new(false);
+        let err = collect_sources(&[zip_path.to_string_lossy().into_owned()], &cancel)
+            .expect_err("ZIP خراب باید خطا بدهد");
+        assert!(err.contains("ZIP"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matches_real_odd_taxi_pack_names_for_all_13_episodes() {
+        let items: Vec<ImportedSubtitle> = (1..=13)
+            .map(|episode| imported(&format!("Odd_Taxi_-_{episode:02}_[AnimDL.ir]_.srt")))
+            .collect();
+        for episode in 1..=13u32 {
+            let v = video(
+                &format!("{episode:02}. Odd Taxi [@Anime_Hub_Network].mkv"),
+                Some("Odd Taxi"),
+                Some(1),
+                Some(episode),
+            );
+            match match_subtitle(&v, &items) {
+                ImportMatch::Matched { path, .. } => assert!(
+                    path.to_string_lossy()
+                        .contains(&format!("Odd_Taxi_-_{episode:02}_")),
+                    "قسمت {episode} به فایل اشتباه وصل شد: {path:?}"
+                ),
+                other => panic!("قسمت {episode}: انتظار Matched، دریافت {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn leading_episode_name_still_requires_matching_show_title() {
+        let v = video(
+            "01. Odd Taxi [@Anime_Hub_Network].mkv",
+            Some("Odd Taxi"),
+            Some(1),
+            Some(1),
+        );
+        let items = vec![imported("01. Other Show [@Group].fa.srt")];
+        assert_eq!(match_subtitle(&v, &items), ImportMatch::NoMatch);
+    }
+
+    #[test]
+    fn range_pack_is_ambiguous_not_assigned_to_episode_one() {
+        let v = video("01. Odd Taxi.mkv", Some("Odd Taxi"), Some(1), Some(1));
+        let items = vec![imported("Odd.Taxi.E1-13.fa.srt")];
+        assert!(matches!(
+            match_subtitle(&v, &items),
+            ImportMatch::Ambiguous { .. }
+        ));
+    }
+
+    #[test]
+    fn collects_real_13_member_zip_and_matches_every_episode() {
+        use std::io::Write;
+        let dir = temp_dir("odd-taxi-pack");
+        let zip_path = dir.join("Odd Taxi E1-13.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            for episode in 1..=13 {
+                writer
+                    .start_file(format!("Odd_Taxi_-_{episode:02}_[AnimDL.ir]_.srt"), options)
+                    .unwrap();
+                writer.write_all(FA_SRT.as_bytes()).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let set = collect_sources(&[zip_path.to_string_lossy().into_owned()], &cancel).unwrap();
+        assert_eq!(set.items.len(), 13, "warnings: {:?}", set.warnings);
+        for episode in 1..=13u32 {
+            let v = video(
+                &format!("{episode:02}. Odd Taxi [@Anime_Hub_Network].mkv"),
+                Some("Odd Taxi"),
+                Some(1),
+                Some(episode),
+            );
+            assert!(matches!(
+                match_subtitle(&v, &set.items),
+                ImportMatch::Matched { .. }
+            ));
+        }
         drop(set);
         let _ = std::fs::remove_dir_all(&dir);
     }

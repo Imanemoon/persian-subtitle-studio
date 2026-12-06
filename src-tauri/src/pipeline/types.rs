@@ -175,6 +175,10 @@ pub struct ItemArtifacts {
     /// نتیجهٔ تطبیق زیرنویس ارائه‌شده توسط کاربر — تأیید یا ابهام.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_subtitle: Option<ImportedSubtitleArtifact>,
+    /// اقدام‌های جایگزین این ویدیو — فقط وقتی زیرنویس قابل‌استفاده‌ای
+    /// از Track داخلی یا منابع آنلاین به دست نیامده باشد.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryActions>,
 }
 
 /// وضعیت تطبیق زیرنویس واردشده.
@@ -194,6 +198,20 @@ pub struct ImportedSubtitleArtifact {
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// اقدام‌های جایگزین یک ویدیو پس از ناکامی مسیر خودکار.
+///
+/// این ساختار فقط در پایان run و پس از جست‌وجوی آنلاین پر می‌شود؛ UI از آن
+/// برای نمایش «جست‌وجو در اینترنت» و «افزودن زیرنویس» کنار همان ویدیو
+/// استفاده می‌کند. پیام کوتاه و غیرفنی است و جزئیات Provider را افشا نمی‌کند.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryActions {
+    pub internet_search: bool,
+    pub import_subtitle: bool,
+    /// پیام کوتاه فارسی برای توضیح اینکه چرا اقدام جایگزین لازم است.
+    pub message: String,
 }
 
 /// گزارش جست‌وجوی چندمنبعهٔ یک ویدیو — شفافیت کامل منابع و دلیل انتخاب.
@@ -218,6 +236,8 @@ pub struct ProviderSearchArtifact {
 pub enum SearchHintKind {
     /// منابع پاسخ دادند ولی نتیجهٔ مطمئنی نبود.
     NoResults,
+    /// هیچ منبع خودکار فعالی برای جست‌وجو وجود ندارد (نه خطای شبکه/نتیجه).
+    NoAutomaticSource,
     /// منابع کلیددار پیکربندی نشده‌اند و افزودن کلید می‌تواند پوشش را زیاد کند.
     NeedsApiKey,
     /// کلید تنظیم‌شده معتبر نیست/منقضی شده است.

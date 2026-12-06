@@ -34,12 +34,12 @@ export const PIPELINE_STAGE_LABELS: Record<PipelineStage, string> = {
   validating: "اعتبارسنجی",
   scanning: "اسکن فایل‌ها",
   evaluatingExisting: "بررسی زیرنویس‌های موجود",
-  analyzing: "تحلیل زیرنویس داخلی",
-  extracting: "استخراج زیرنویس",
-  downloading: "دانلود از SubSource",
+  analyzing: "بررسی زیرنویس داخلی",
+  extracting: "آماده‌سازی زیرنویس",
+  downloading: "دریافت زیرنویس",
   planningArchives: "بررسی آرشیوها",
   extractingArchives: "استخراج از آرشیو",
-  providerSearch: "جست‌وجوی منبع جایگزین",
+  providerSearch: "جست‌وجوی منابع آنلاین",
   selectingSyncInput: "انتخاب ورودی سینک",
   syncing: "همگام‌سازی",
   finalizing: "جانمایی خروجی",
@@ -205,7 +205,7 @@ export function outcomeDetail(outcome: ItemOutcome): string | null {
     case "needsReview":
       return text(outcome.reason);
     case "needsApiKey":
-      return "برای دانلود از SubSource، کلید API را در تنظیمات ذخیره کنید و دوباره تلاش کنید.";
+      return "زیرنویس فارسی خودکار پیدا نشد؛ از گزینه‌های جایگزین کنار همین ویدیو استفاده کنید.";
     default:
       return null;
   }
