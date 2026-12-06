@@ -427,7 +427,40 @@ fn run_pipeline(
     key: KeyChoice,
     staging_base: Option<PathBuf>,
 ) -> Run {
-    run_pipeline_core(state, paths, resolver, key, staging_base, false, None, None)
+    run_pipeline_core(
+        state,
+        paths,
+        Vec::new(),
+        resolver,
+        key,
+        staging_base,
+        false,
+        None,
+        None,
+    )
+}
+
+/// اجرای pipeline با «زمینهٔ library» اضافی — فقط برای تست کشف بین‌فایلی
+/// بدون پردازش خودِ فایل‌های زمینه.
+fn run_pipeline_with_context(
+    state: Arc<AppState>,
+    paths: Vec<String>,
+    context_paths: Vec<String>,
+    resolver: Option<Resolver>,
+    key: KeyChoice,
+    staging_base: Option<PathBuf>,
+) -> Run {
+    run_pipeline_core(
+        state,
+        paths,
+        context_paths,
+        resolver,
+        key,
+        staging_base,
+        false,
+        None,
+        None,
+    )
 }
 
 /// نسخهٔ کامل — حالت خودکار و مقصد گزارش batch برای سناریوهای فاز اتوماسیون.
@@ -436,6 +469,7 @@ fn run_pipeline(
 fn run_pipeline_core(
     state: Arc<AppState>,
     paths: Vec<String>,
+    context_paths: Vec<String>,
     resolver: Option<Resolver>,
     key: KeyChoice,
     staging_base: Option<PathBuf>,
@@ -457,7 +491,10 @@ fn run_pipeline_core(
     }
 
     let events: Arc<Mutex<Vec<PipelineEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let input = PipelineInput::Files { paths };
+    let input = PipelineInput::Files {
+        paths,
+        context_paths,
+    };
 
     // تصمیم باز فقط داخل snapshotِ رویداد State می‌آید (بدون رویداد Decision
     // جداگانه) — resolver با dedup روی تصمیم‌های قبلاً پاسخ‌داده صدا زده می‌شود.
@@ -1954,6 +1991,7 @@ fn run_auto(
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
+        Vec::new(),
         None,
         KeyChoice::Missing,
         staging,
@@ -2218,6 +2256,7 @@ fn run_sidecar(h: &Harness, video: &Path) -> Run {
     run_pipeline_core(
         Arc::clone(&h.state),
         vec![video.to_string_lossy().into_owned()],
+        Vec::new(),
         None,
         KeyChoice::Missing,
         None,
@@ -2395,7 +2434,10 @@ fn run_pipeline_with_provider(
         *published = Some(Arc::clone(&control));
     }
     let events: Arc<Mutex<Vec<PipelineEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let input = PipelineInput::Files { paths };
+    let input = PipelineInput::Files {
+        paths,
+        context_paths: Vec::new(),
+    };
 
     let events_for_sink = Arc::clone(&events);
     let sink = Arc::new(Mutex::new(Box::new(move |event: PipelineEvent| {
@@ -2831,6 +2873,7 @@ fn history_records_written_for_completed_run_with_retry_link() {
     let run = run_pipeline_core(
         Arc::clone(&h.state),
         vec![video.to_string_lossy().into_owned()],
+        Vec::new(),
         None,
         KeyChoice::Missing,
         None,
@@ -3161,6 +3204,42 @@ fn cross_file_movie_discovery_inspects_every_same_title_release() {
 }
 
 /// کش درون-run: یک کاندیدا برای چند هدف هم‌قسمت فقط یک‌بار استخراج می‌شود.
+/// Watch Folder: فایل زمینه (کپی هم‌قسمت) بدون پردازش شدن، مرجع کشف می‌شود.
+#[test]
+fn cross_file_series_discovery_uses_watch_context_without_processing_source() {
+    let h = Harness::sidecar_mode("xfile-watch-context");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("dialogue");
+    let target = h.video("Show.S01E05.720p.mkv");
+    let source = h.video("Show.S01E05.1080p.mkv");
+    h.probe_json(&target, JSON_NONE);
+    h.probe_duration(&target, 2700.0);
+    h.sidecar(&source, ".fa.srt", SRT_DIALOGUE);
+    h.probe_json(&source, JSON_ONE_FA);
+    h.probe_duration(&source, 2700.0);
+    let source_before = h.video_bytes(&source);
+
+    let run = run_pipeline_with_context(
+        Arc::clone(&h.state),
+        vec![target.to_string_lossy().into_owned()],
+        vec![source.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(run.outcome(&target), ItemOutcome::Synced { .. }));
+    assert_eq!(run.summary.items.len(), 1, "زمینه نباید آیتم بسازد");
+    assert_eq!(h.video_bytes(&source), source_before);
+    let decision = run
+        .artifacts(&target)
+        .auto_decision
+        .as_ref()
+        .expect("تصمیم کشف از زمینه");
+    assert!(decision.chosen.contains("Show.S01E05.1080p.mkv"));
+}
+
 #[test]
 fn cross_file_discovery_extracts_candidate_once_for_multiple_targets() {
     let h = Harness::sidecar_mode("xfile-cache");

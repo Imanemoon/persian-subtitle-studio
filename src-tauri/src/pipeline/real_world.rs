@@ -193,7 +193,10 @@ fn run_real_pipeline(
     }
 
     let events: Arc<Mutex<Vec<PipelineEvent>>> = Arc::new(Mutex::new(Vec::new()));
-    let input = PipelineInput::Files { paths };
+    let input = PipelineInput::Files {
+        paths,
+        context_paths: Vec::new(),
+    };
 
     let seen_decisions: Arc<Mutex<std::collections::HashSet<String>>> =
         Arc::new(Mutex::new(std::collections::HashSet::new()));

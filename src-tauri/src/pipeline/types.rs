@@ -17,7 +17,13 @@ use crate::subsource::plan::SidecarConflict;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PipelineInput {
-    Files { paths: Vec<String> },
+    Files {
+        paths: Vec<String>,
+        /// ویدیوهای زمینه (مثلاً هم‌پوشه‌های Watch Folder) که فقط برای کشف
+        /// بین‌فایلی در library حاضرند و خودشان پردازش نمی‌شوند.
+        #[serde(default)]
+        context_paths: Vec<String>,
+    },
 }
 
 /// مراحل pipeline — barrier: هر مرحله تا همهٔ ویدیوها resolved نشوند جلوتر نمی‌رود.

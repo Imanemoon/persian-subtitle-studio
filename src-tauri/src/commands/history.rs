@@ -70,6 +70,7 @@ pub fn retry_history_entry(
     );
     let input = crate::pipeline::PipelineInput::Files {
         paths: vec![entry.video_path],
+        context_paths: Vec::new(),
     };
     super::pipeline::start_pipeline_core(app, state, input, Some(entry.id))
 }

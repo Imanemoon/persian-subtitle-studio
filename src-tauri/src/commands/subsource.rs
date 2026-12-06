@@ -1594,6 +1594,7 @@ pub fn reset_subtitle(
         drop(guard); // اسلات reset آزاد تا pipeline اسلات تازه بگیرد
         let input = crate::pipeline::PipelineInput::Files {
             paths: vec![video_path.clone()],
+            context_paths: Vec::new(),
         };
         let st = app2.state::<AppState>();
         let started = crate::commands::pipeline::start_pipeline(app2.clone(), st, input);

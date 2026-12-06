@@ -107,6 +107,7 @@ fn pipeline_without_key_fails_download_honestly() {
             v1.to_string_lossy().into_owned(),
             v2.to_string_lossy().into_owned(),
         ],
+        context_paths: Vec::new(),
     };
     let (sink, events) = events_store();
     let io = PipelineIo {
@@ -170,6 +171,7 @@ fn cancelled_pipeline_returns_cancelled_error() {
     control.cancel_flag().store(true, Ordering::SeqCst);
     let input = PipelineInput::Files {
         paths: vec![v1.to_string_lossy().into_owned()],
+        context_paths: Vec::new(),
     };
     let (sink, _events) = events_store();
     let io = PipelineIo {
@@ -250,6 +252,7 @@ fn live_pipeline_extracts_syncs_and_places_tagged_track() {
     let control = control_for(&state);
     let input = PipelineInput::Files {
         paths: vec![video.to_string_lossy().into_owned()],
+        context_paths: Vec::new(),
     };
     let (sink, _events) = events_store();
     let io = PipelineIo {

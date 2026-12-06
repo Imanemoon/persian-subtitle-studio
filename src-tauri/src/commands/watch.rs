@@ -80,13 +80,18 @@ pub(crate) fn start_watcher(app: &AppHandle) -> Result<(), String> {
     let stop = Arc::new(crate::watch::StopSignal::new());
     let loop_stop = Arc::clone(&stop);
     let app_for_submit = app.clone();
+    let folder_for_submit = folder.clone();
 
     // seam ارسال production — همان هستهٔ مشترک pipeline (admission/لغو/timeout/
     // no-overwrite و ثبت تاریخچهٔ خودکار همه از همان مسیر عادی می‌آیند)
     let submit = move |paths: &[String]| -> Result<(), String> {
         let state = app_for_submit.state::<AppState>();
+        // زمینهٔ هم‌پوشه برای کشف بین‌فایلی — خود فایل‌ها پردازش نمی‌شوند.
+        let context_paths =
+            crate::watch::folder_video_paths(std::path::Path::new(&folder_for_submit));
         let input = crate::pipeline::PipelineInput::Files {
             paths: paths.to_vec(),
+            context_paths,
         };
         crate::commands::pipeline::start_pipeline_core(app_for_submit.clone(), state, input, None)
             .map(|_| ())
