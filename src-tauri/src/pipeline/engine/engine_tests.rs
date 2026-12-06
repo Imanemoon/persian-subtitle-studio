@@ -108,6 +108,7 @@ fn pipeline_without_key_fails_download_honestly() {
             v2.to_string_lossy().into_owned(),
         ],
         context_paths: Vec::new(),
+        user_subtitles: Vec::new(),
     };
     let (sink, events) = events_store();
     let io = PipelineIo {
@@ -172,6 +173,7 @@ fn cancelled_pipeline_returns_cancelled_error() {
     let input = PipelineInput::Files {
         paths: vec![v1.to_string_lossy().into_owned()],
         context_paths: Vec::new(),
+        user_subtitles: Vec::new(),
     };
     let (sink, _events) = events_store();
     let io = PipelineIo {
@@ -253,6 +255,7 @@ fn live_pipeline_extracts_syncs_and_places_tagged_track() {
     let input = PipelineInput::Files {
         paths: vec![video.to_string_lossy().into_owned()],
         context_paths: Vec::new(),
+        user_subtitles: Vec::new(),
     };
     let (sink, _events) = events_store();
     let io = PipelineIo {
@@ -300,4 +303,146 @@ fn live_pipeline_extracts_syncs_and_places_tagged_track() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------
+// راهنمای پایان جست‌وجو — تشخیص شبکه از کلید/احراز هویت
+// ---------------------------------------------------------------------
+
+fn hint_runtime(path: &str, reports: Vec<crate::providers::ProviderReport>) -> ItemRuntime {
+    ItemRuntime {
+        video_path: path.into(),
+        video_file_name: "Show.S01E01.mkv".into(),
+        stage: PipelineStage::ProviderSearch,
+        stage_status: StageStatus::Done,
+        outcome: Some(ItemOutcome::Skipped {
+            reason: "زیرنویس آنلاین پیدا نشد".into(),
+        }),
+        artifacts: ItemArtifacts {
+            provider_search: Some(crate::pipeline::types::ProviderSearchArtifact {
+                reports,
+                chosen_provider: None,
+                chosen_release: None,
+                chosen_score: None,
+                result_count: 0,
+                reason: "نتیجه‌ای نبود".into(),
+            }),
+            ..Default::default()
+        },
+        sidecar_valid: Vec::new(),
+        sidecar_conflicts: Vec::new(),
+        inspection_failed: false,
+        has_sidecar: false,
+        embedded_stream_index: None,
+        generated_sync_input: false,
+        archive_sources: Vec::new(),
+    }
+}
+
+fn report(
+    provider: &str,
+    error: Option<&str>,
+    kind: Option<crate::providers::ProviderErrorKind>,
+) -> crate::providers::ProviderReport {
+    crate::providers::ProviderReport {
+        provider: provider.into(),
+        results_count: 0,
+        error: error.map(Into::into),
+        error_kind: kind,
+    }
+}
+
+fn search_io(os_key: &'static str, subdl_key: Option<&'static str>) -> ProviderSearchIo<'static> {
+    ProviderSearchIo {
+        os_api_key: os_key.into(),
+        subdl_api_key: subdl_key.map(Into::into),
+        fetch: crate::providers::HttpFetchKind::Production,
+        stats: None,
+        stats_dir: None,
+    }
+}
+
+#[test]
+fn search_hint_distinguishes_auth_network_and_missing_keys() {
+    use crate::providers::ProviderErrorKind as K;
+
+    // احراز هویت + شبکه: پیام احراز هویت با اقدام تنظیمات.
+    let items = vec![hint_runtime(
+        r"D:\v\Show.S01E01.mkv",
+        vec![
+            report("subsource", Some("401"), Some(K::AuthenticationRequired)),
+            report("podnapisi", Some("dns failed"), Some(K::Network)),
+        ],
+    )];
+    let hint = compute_search_hint(&items, &search_io("", None), &[]).expect("hint");
+    assert_eq!(
+        hint.kind,
+        crate::pipeline::types::SearchHintKind::Authentication
+    );
+    assert!(hint.open_settings);
+
+    // فقط شبکه و هیچ منبع موفقی: پیام شبکه و بدون دکمهٔ تنظیمات.
+    let items = vec![hint_runtime(
+        r"D:\v\Show.S01E01.mkv",
+        vec![report("podnapisi", Some("dns failed"), Some(K::Network))],
+    )];
+    let hint = compute_search_hint(&items, &search_io("", None), &[]).expect("hint");
+    assert_eq!(hint.kind, crate::pipeline::types::SearchHintKind::Network);
+    assert!(!hint.open_settings);
+
+    // منابع سالم ولی نتیجهٔ مطمئن نبود + کلیدهای اختیاری خالی → پیشنهاد کلید.
+    let items = vec![hint_runtime(
+        r"D:\v\Show.S01E01.mkv",
+        vec![report("podnapisi", None, None)],
+    )];
+    let hint = compute_search_hint(&items, &search_io("", None), &[]).expect("hint");
+    assert_eq!(
+        hint.kind,
+        crate::pipeline::types::SearchHintKind::NeedsApiKey
+    );
+    assert!(hint.open_settings);
+
+    // کلیدها پیکربندی شده‌اند ولی نتیجه‌ای نیست → NoResults بدون اقدام.
+    let hint = compute_search_hint(&items, &search_io("key", Some("key")), &[]).expect("hint");
+    assert_eq!(hint.kind, crate::pipeline::types::SearchHintKind::NoResults);
+    assert!(!hint.open_settings);
+
+    // محدودیت درخواست.
+    let items = vec![hint_runtime(
+        r"D:\v\Show.S01E01.mkv",
+        vec![report("podnapisi", Some("429"), Some(K::RateLimited))],
+    )];
+    let hint = compute_search_hint(&items, &search_io("key", Some("key")), &[]).expect("hint");
+    assert_eq!(
+        hint.kind,
+        crate::pipeline::types::SearchHintKind::RateLimited
+    );
+}
+
+#[test]
+fn search_hint_reads_subsource_auth_warning_even_after_outcome_superseded() {
+    use crate::providers::ProviderErrorKind as K;
+    let items = vec![hint_runtime(
+        r"D:\v\Show.S01E01.mkv",
+        vec![report("podnapisi", Some("dns failed"), Some(K::Network))],
+    )];
+    let warnings = vec!["دانلود با خطا مواجه شد: SubSource با خطای احراز هویت (401)".to_string()];
+    let hint =
+        compute_search_hint(&items, &search_io("key", Some("key")), &warnings).expect("hint");
+    assert_eq!(
+        hint.kind,
+        crate::pipeline::types::SearchHintKind::Authentication
+    );
+    assert!(hint.open_settings);
+}
+
+#[test]
+fn search_hint_is_suppressed_when_a_subtitle_exists() {
+    use crate::providers::ProviderErrorKind as K;
+    let mut item = hint_runtime(
+        r"D:\v\Show.S01E01.mkv",
+        vec![report("podnapisi", Some("dns failed"), Some(K::Network))],
+    );
+    item.has_sidecar = true;
+    assert!(compute_search_hint(&[item], &search_io("", None), &[]).is_none());
 }

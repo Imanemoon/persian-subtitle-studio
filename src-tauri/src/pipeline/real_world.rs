@@ -196,6 +196,7 @@ fn run_real_pipeline(
     let input = PipelineInput::Files {
         paths,
         context_paths: Vec::new(),
+        user_subtitles: Vec::new(),
     };
 
     let seen_decisions: Arc<Mutex<std::collections::HashSet<String>>> =
@@ -863,11 +864,9 @@ fn real_b1_no_key_downloads_anonymously() {
         "بدون کلید دیگر NeedsApiKey تولید نمی‌شود: {outcome:?}"
     );
     // اگر دانلود ناشناس خروجی واقعی داشت → SoftSubbed؛ وگرنه شکست/پرش صادقانه
-    let has_output = run
-        .summary
-        .items
-        .iter()
-        .any(|item| item.video_path == video && item.artifacts.placed_path.is_some());
+    let has_output = run.summary.items.iter().any(|item| {
+        item.video_path == video.to_string_lossy().as_ref() && item.artifacts.placed_path.is_some()
+    });
     if has_output {
         assert!(
             matches!(outcome, ItemOutcome::SoftSubbed { .. }),
@@ -1373,5 +1372,81 @@ fn real_full_loop_sync_verify_extract_redo() {
     assert!(
         offset2.abs() <= 30.0,
         "آفست صوتی باید داخل گیت کیفیت باشد: {offset2}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Odd Taxi — اعتبارسنجی واقعی ارزیابی سری‌سطح بدون تغییر منبع
+// ---------------------------------------------------------------------------
+
+/// پوشهٔ واقعی Odd Taxi از `SUBSYNC_ODD_TAXI_DIR` خوانده می‌شود؛ ویدیوها فقط
+/// با hardlink به workspace موقت می‌آیند و هیچ فایلی در منبع تغییر نمی‌کند.
+/// SubSource برای تمرکز روی ارزیابی داخلی غیرفعال است؛ جست‌وجوی آنلاین در این
+/// تست فعال نیست (تست‌های Provider جداگانه‌اند).
+#[test]
+#[ignore = "نیازمند SUBSYNC_ODD_TAXI_DIR و ابزارهای واقعی FFmpeg/FFprobe/FFsubsync"]
+fn real_odd_taxi_series_assessment_skips_embedded_probe() {
+    let Ok(src_dir) = std::env::var("SUBSYNC_ODD_TAXI_DIR") else {
+        eprintln!("SKIP: SUBSYNC_ODD_TAXI_DIR تنظیم نشده");
+        return;
+    };
+    let src_dir = PathBuf::from(src_dir);
+    assert!(
+        src_dir.is_dir(),
+        "پوشهٔ Odd Taxi پیدا نشد: {}",
+        src_dir.display()
+    );
+
+    let h = RealHarness::new("odd-taxi", SubtitleOutputMode::Sidecar, false);
+    // SubSource در این تست غیرفعال است تا فقط ارزیابی سری‌سطح سنجیده شود.
+    {
+        let mut settings = h.state.settings.lock().unwrap();
+        settings.tool_paths.subsource = Some(r"Z:\missing\sub-rs.exe".into());
+    }
+
+    let series_dir = h.run_root.join("Odd Taxi");
+    fs::create_dir_all(&series_dir).expect("ساخت پوشهٔ سریال در workspace");
+    let mut paths = Vec::new();
+    let mut originals = Vec::new();
+    for entry in fs::read_dir(&src_dir).expect("خواندن پوشهٔ Odd Taxi") {
+        let entry = entry.expect("ورودی پوشه");
+        let path = entry.path();
+        let is_mkv = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("mkv"))
+            .unwrap_or(false);
+        if !is_mkv {
+            continue;
+        }
+        let dest = series_dir.join(path.file_name().unwrap());
+        fs::hard_link(&path, &dest).expect("هاردلینک ویدیو به workspace");
+        paths.push(dest.to_string_lossy().into_owned());
+        originals.push(path);
+    }
+    assert_eq!(paths.len(), 13, "انتظار ۱۳ قسمت Odd Taxi");
+    let before: Vec<String> = originals.iter().map(|p| sha256_file(p)).collect();
+
+    let run = run_real_pipeline(Arc::clone(&h.state), paths, None);
+
+    // منبع باید بایت‌به‌بایت دست‌نخورده بماند.
+    for (path, hash) in originals.iter().zip(before) {
+        assert_eq!(
+            sha256_file(path),
+            hash,
+            "فایل اصلی نباید تغییر کند: {}",
+            path.display()
+        );
+    }
+    assert_eq!(run.summary.items.len(), 13);
+    assert_eq!(run.summary.counts.softsubbed, 0);
+    // ارزیابی نمونه باید انجام شده باشد؛ این پیام فقط از مسیر early-exit می‌آید.
+    assert!(
+        run.summary
+            .warnings
+            .iter()
+            .any(|w| w.contains("ارزیابی نمونهٔ سریال")),
+        "هشدار ارزیابی سریال نیامد: {:?}",
+        run.summary.warnings
     );
 }

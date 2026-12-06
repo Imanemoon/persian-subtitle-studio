@@ -11,6 +11,7 @@ import {
   Film,
   Info,
   Loader2,
+  Search,
   Square,
   XCircle,
 } from "lucide-react";
@@ -39,6 +40,7 @@ import type {
   PipelineItemSnapshot,
   PipelineStatus,
   PipelineSummary,
+  SearchHint,
 } from "../../types/pipeline";
 import type { HardsubPlan } from "../../types/hardsub";
 import type { OpsProgress, PageId } from "../../types";
@@ -66,6 +68,17 @@ function hardsubEligible(item: PipelineItemSnapshot): boolean {
   );
 }
 
+/** آیتم‌هایی که جست‌وجوی اینترنتی برایشان معنا دارد — بدون زیرنویس نهایی. */
+function internetSearchEligible(item: PipelineItemSnapshot): boolean {
+  const kind = item.outcome?.kind;
+  return (
+    kind === "skipped" ||
+    kind === "needsReview" ||
+    kind === "failed" ||
+    kind === "needsApiKey"
+  );
+}
+
 /**
  * نمای اجرای pipeline — همهٔ داده‌ها از بک‌اند می‌آید؛ هیچ درصد یا موفقیتی
  * ساختگی نیست. تمرکز این نما: «الان چه خبر است؟» و «چه چیزی از من می‌خواهد؟»
@@ -88,6 +101,9 @@ export function PipelinePanel({
     dismissSummary,
   } = usePipeline();
   const { startHardsub } = useHardsub();
+  /** راهنمای پایان جست‌وجو — snapshot حین اجرا، summary پس از پایان. */
+  const searchHint: SearchHint | null =
+    snapshot?.searchHint ?? summary?.searchHint ?? null;
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   // ---- هاردساب: انتخاب گروهی + پلن تأیید ----
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -553,6 +569,7 @@ export function PipelinePanel({
                 showRedo={!runActive && redoEligible(item)}
                 redoBusy={redoBusy.has(item.videoPath)}
                 onRedo={() => void redoSubtitle(item.videoPath)}
+                showInternetSearch={!runActive && internetSearchEligible(item)}
               />
             ))}
           </div>
@@ -577,6 +594,12 @@ export function PipelinePanel({
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
               {redoError}
             </p>
+          )}
+          {searchHint && (
+            <SearchHintBanner
+              hint={searchHint}
+              onSettings={() => onNavigate("settings")}
+            />
           )}
         </Card>
       )}
@@ -826,6 +849,12 @@ export function PipelinePanel({
               ))}
             </div>
           )}
+          {searchHint && (
+            <SearchHintBanner
+              hint={searchHint}
+              onSettings={() => onNavigate("settings")}
+            />
+          )}
           {summary.warnings.length > 0 && (
             <details className="group text-xs">
               <summary className="cursor-pointer text-ink-3 hover:text-ink-2">
@@ -853,6 +882,33 @@ export function PipelinePanel({
   );
 }
 
+
+/** راهنمای کوتاه پایان جست‌وجو — پیام + اقدام مستقیم به تنظیمات کلیدها. */
+function SearchHintBanner({
+  hint,
+  onSettings,
+}: {
+  hint: SearchHint;
+  onSettings: () => void;
+}) {
+  const tone =
+    hint.kind === "network" || hint.kind === "rateLimited"
+      ? "border-sky-500/30 bg-sky-500/10 text-sky-200/90"
+      : "border-amber-500/30 bg-amber-500/10 text-amber-200/90";
+  return (
+    <div
+      className={`flex flex-wrap items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-5 ${tone}`}
+    >
+      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1">{hint.message}</span>
+      {hint.openSettings && (
+        <Button className="h-7 px-2 text-[11px]" onClick={onSettings}>
+          تنظیمات کلید API
+        </Button>
+      )}
+    </div>
+  );
+}
 
 function StatusIcon({
   status,
@@ -945,6 +1001,7 @@ function ItemRow({
   showRedo,
   redoBusy,
   onRedo,
+  showInternetSearch,
 }: {
   item: PipelineItemSnapshot;
   showActions: boolean;
@@ -956,7 +1013,18 @@ function ItemRow({
   showRedo: boolean;
   redoBusy: boolean;
   onRedo: () => void;
+  showInternetSearch: boolean;
 }) {
+  const [searchMessage, setSearchMessage] = useState<string | null>(null);
+  const openInternetSearch = async () => {
+    setSearchMessage("در حال آماده‌سازی جست‌وجو…");
+    try {
+      const outcome = await api.openInternetSearch(item.videoPath);
+      setSearchMessage(`${outcome.message} — «${outcome.query}»`);
+    } catch (e) {
+      setSearchMessage(`آماده‌سازی جست‌وجو ناموفق بود: ${String(e)}`);
+    }
+  };
   const state = itemRowState(item);
   const detail = item.outcome ? outcomeDetail(item.outcome) : null;
   const reason =
@@ -1076,8 +1144,40 @@ function ItemRow({
             </Button>
           </div>
         )}
+        {showInternetSearch && (
+          <div className="space-y-1 pt-1">
+            <Button
+              variant="ghost"
+              className="h-7 px-2.5 text-xs"
+              onClick={(e) => {
+                e.stopPropagation();
+                void openInternetSearch();
+              }}
+              title="پرس‌وجوی آماده در Chrome — جست‌وجو خودکار ارسال نمی‌شود"
+            >
+              <Search className="size-3.5" />
+              جستجو در اینترنت
+            </Button>
+            {searchMessage && (
+              <p className="text-[11px] leading-5 text-ink-2">{searchMessage}</p>
+            )}
+          </div>
+        )}
         {detail && <div>{detail}</div>}
         {reason && <div>{reason}</div>}
+        {item.importedSubtitle && (
+          <div
+            className={
+              item.importedSubtitle.status === "matched"
+                ? "text-emerald-300/90"
+                : "text-amber-300/90"
+            }
+          >
+            {item.importedSubtitle.status === "matched"
+              ? `زیرنویس واردشده استفاده شد: ${fileBaseName(item.importedSubtitle.source)}`
+              : `زیرنویس واردشده مبهم بود — ${item.importedSubtitle.reason ?? "بدون تطبیق خودکار"}`}
+          </div>
+        )}
         {item.offsetSeconds != null && (
           <div dir="ltr" className="font-mono text-start">
             آفست: {formatOffset(item.offsetSeconds)}

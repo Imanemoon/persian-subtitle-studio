@@ -23,6 +23,10 @@ pub enum PipelineInput {
         /// بین‌فایلی در library حاضرند و خودشان پردازش نمی‌شوند.
         #[serde(default)]
         context_paths: Vec<String>,
+        /// زیرنویس‌های ارائه‌شده توسط کاربر — فایل، پوشه یا ZIP. این مسیرها
+        /// فقط خوانده می‌شوند و کپی امن در workspace موقت ساخته می‌شود.
+        #[serde(default, rename = "userSubtitles")]
+        user_subtitles: Vec<String>,
     },
 }
 
@@ -168,6 +172,28 @@ pub struct ItemArtifacts {
     /// رکورد همهٔ تلاش‌های سینک — هر استراتژی با وضعیت و آفستش (شفافیت حلقهٔ سینک)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sync_attempts: Vec<crate::sync::SyncAttemptRecord>,
+    /// نتیجهٔ تطبیق زیرنویس ارائه‌شده توسط کاربر — تأیید یا ابهام.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_subtitle: Option<ImportedSubtitleArtifact>,
+}
+
+/// وضعیت تطبیق زیرنویس واردشده.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportedSubtitleStatus {
+    Matched,
+    Ambiguous,
+}
+
+/// نتیجهٔ تطبیق یک زیرنویس واردشده برای نمایش در UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedSubtitleArtifact {
+    pub status: ImportedSubtitleStatus,
+    /// مسیر/برچسب منبع (بدون محتوای حساس)
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// گزارش جست‌وجوی چندمنبعهٔ یک ویدیو — شفافیت کامل منابع و دلیل انتخاب.
@@ -184,6 +210,33 @@ pub struct ProviderSearchArtifact {
     pub result_count: usize,
     /// دلیل نهایی به فارسی — چرا انتخاب شد / چرا نشد
     pub reason: String,
+}
+
+/// نوع راهنمای پایان جست‌وجوی آنلاین — برای پیام کوتاه و قابل‌اقدام.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchHintKind {
+    /// منابع پاسخ دادند ولی نتیجهٔ مطمئنی نبود.
+    NoResults,
+    /// منابع کلیددار پیکربندی نشده‌اند و افزودن کلید می‌تواند پوشش را زیاد کند.
+    NeedsApiKey,
+    /// کلید تنظیم‌شده معتبر نیست/منقضی شده است.
+    Authentication,
+    /// دسترسی شبکه/DNS به منابع برقرار نشد — افزودن کلید این را حل نمی‌کند.
+    Network,
+    /// منابع موقتاً محدودیت درخواست دارند.
+    RateLimited,
+}
+
+/// راهنمای یک‌بارهٔ پایان جست‌وجو — نه برای هر قسمت، فقط برای کل run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHint {
+    pub kind: SearchHintKind,
+    /// پیام کوتاه فارسی و غیرفنی.
+    pub message: String,
+    /// آیا دکمهٔ «تنظیمات» (بخش کلیدهای API) باید نمایش داده شود؟
+    pub open_settings: bool,
 }
 
 /// رکورد یک تصمیم خودکار سیاست — برای UI و گزارش batch؛ هیچ secretای ندارد.
@@ -284,6 +337,9 @@ pub struct PipelineSnapshot {
     /// بازیابی کند و کاربر راهی برای پاسخ ندارد.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_decision: Option<PendingDecision>,
+    /// راهنمای کوتاه پایان جست‌وجوی آنلاین — یک‌بار برای کل run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_hint: Option<SearchHint>,
 }
 
 /// شمارندهٔ مرحلهٔ جاری — فقط از شمارش واقعی آیتم‌های تمام‌شدهٔ همان مرحله
@@ -362,12 +418,19 @@ pub struct PipelineSummary {
     /// خطای مخزن کلید (جدا از «کلید تنظیم نشده») در صورت وقوع
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_store_error: Option<String>,
+    /// راهنمای کوتاه پایان جست‌وجوی آنلاین — یک‌بار برای کل run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_hint: Option<SearchHint>,
     pub duration_ms: u64,
     /// همهٔ منابع درون‌حافظه‌ای (provenance/workspace) با پایان process از بین می‌روند
     pub ephemeral: bool,
 }
 
 /// رویدادهای pipeline — mapping مستقیم به رویدادهای Tauri در command layer.
+///
+/// enum عمداً بدون Box است: این payloadها قرارداد سریال‌سازی هستند و رویدادها
+/// کوتاه‌عمر و کم‌تعدادند؛ indirection فقط پیچیدگی و کپی اضافه می‌آورد.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "event")]
 pub enum PipelineEvent {

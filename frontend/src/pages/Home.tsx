@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Captions,
   Check,
   FileVideo,
   Folder,
+  FolderPlus,
   Loader2,
   Square,
   X,
@@ -112,6 +114,8 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
   const { focus, setFocus } = useTaskFocus();
   const hardsub = useHardsub();
   const [notice, setNotice] = useState<string | null>(null);
+  /** زیرنویس‌های ارائه‌شده توسط کاربر — فایل/ZIP/پوشه برای همین اجرا */
+  const [userSubtitles, setUserSubtitles] = useState<string[]>([]);
   /** هشدار «قبلاً پردازش‌شده» در انتظار تصمیم کاربر — مشاوره‌ای، نه مانع */
   const [precheck, setPrecheck] = useState<{
     paths: string[];
@@ -179,6 +183,24 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
     }
   };
 
+  const addSubtitleFiles = async () => {
+    setNotice(null);
+    const picked = await api.pickSubtitleSources();
+    if (!picked || picked.length === 0) return;
+    setUserSubtitles((prev) => Array.from(new Set([...prev, ...picked])));
+  };
+
+  const addSubtitleFolder = async () => {
+    setNotice(null);
+    const picked = await api.pickSubtitleFolder();
+    if (!picked) return;
+    setUserSubtitles((prev) => (prev.includes(picked) ? prev : [...prev, picked]));
+  };
+
+  const removeSubtitleSource = (path: string) => {
+    setUserSubtitles((prev) => prev.filter((item) => item !== path));
+  };
+
   // نمای تسک — فقط وقتی کاربر روی همان تسک فوکوس دارد؛ ترک آن با دکمهٔ
   // «خانه» (کار در پس‌زمینه ادامه می‌یابد و از جعبهٔ تسک‌ها دوباره باز می‌شود)
   if (focus === "pipeline" && (runActive || summary)) {
@@ -239,7 +261,7 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
     } catch {
       // precheck مشاوره‌ای است — خطای آن پردازش را مانع نمی‌شود
     }
-    void startPipeline(paths).then((ok) => {
+    void startPipeline(paths, userSubtitles).then((ok) => {
       if (ok) setFocus("pipeline");
     });
   };
@@ -248,7 +270,7 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
     if (!precheck) return;
     const { paths } = precheck;
     setPrecheck(null);
-    void startPipeline(paths).then((ok) => {
+    void startPipeline(paths, userSubtitles).then((ok) => {
       if (ok) setFocus("pipeline");
     });
   };
@@ -369,6 +391,64 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
               </div>
             </div>
           )}
+
+          {/* منبع زیرنویس کاربر — فایل/پوشه/ZIP؛ اختیاری و فقط خواندنی */}
+          <div className="mt-4 rounded-xl border border-white/10 bg-surface-1/70 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-ink-1">
+                  زیرنویس از فایل یا پوشه
+                </div>
+                <div className="text-[11px] leading-5 text-ink-3">
+                  اگر زیرنویس فارسی دارید، همین حالا اضافه کنید تا جای جست‌وجوی
+                  آنلاین استفاده شود.
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap gap-2">
+                <button
+                  onClick={() => void addSubtitleFiles()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-ink-2 transition-colors hover:border-ink-3 hover:text-ink-1"
+                >
+                  <Captions className="size-3.5" />
+                  افزودن فایل/ZIP
+                </button>
+                <button
+                  onClick={() => void addSubtitleFolder()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-ink-2 transition-colors hover:border-ink-3 hover:text-ink-1"
+                >
+                  <FolderPlus className="size-3.5" />
+                  افزودن پوشه
+                </button>
+              </div>
+            </div>
+            {userSubtitles.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {userSubtitles.map((path) => (
+                  <span
+                    key={path}
+                    className="inline-flex max-w-full items-center gap-1 rounded-md bg-surface-2 px-2 py-1 text-[11px] text-ink-2"
+                    title={path}
+                  >
+                    <span className="max-w-[18rem] truncate">
+                      {path.includes("\\") || path.includes("/")
+                        ? path.split(/[\\/]/).filter(Boolean).pop() ?? path
+                        : path}
+                    </span>
+                    <button
+                      onClick={() => removeSubtitleSource(path)}
+                      className="text-ink-3 transition-colors hover:text-ink-1"
+                      title="حذف این منبع"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </span>
+                ))}
+                <span className="self-center text-[11px] text-ink-3">
+                  {faNum(userSubtitles.length)} منبع
+                </span>
+              </div>
+            )}
+          </div>
 
           {actionError && (
             <p className="mt-4 flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-400">

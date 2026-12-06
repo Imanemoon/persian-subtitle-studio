@@ -1,0 +1,805 @@
+//! افزودن زیرنویس ارائه‌شده توسط کاربر — فایل، پوشه یا ZIP.
+//!
+//! قراردادهای امنیتی:
+//! - هیچ فایل اصلی/ZIP بازنویسی نمی‌شود؛ همهٔ ورودی‌ها به یک workspace موقت
+//!   کپی/نرمال‌سازی می‌شوند و با Drop پاک می‌شوند.
+//! - ZIP هرگز مسیر عضو را روی دیسک بازنمی‌سازد: مسیرها اعتبارسنجی می‌شوند،
+//!   سپس بایت‌ها با نام امن تولیدی در workspace نوشته می‌شوند (Zip Slip بی‌اثر).
+//! - سقف تعداد/حجم عضو، رد symlink/reparse، رد آرشیو تودرتو و رد فرمت ناشناخته.
+//! - تطبیق فقط با هویت قسمت/فیلم انجام می‌شود؛ ابهام = بدون حدس.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use walkdir::WalkDir;
+
+use crate::archive::types::{MAX_ARCHIVE_MEMBERS, MAX_ARCHIVE_UNPACKED_BYTES, MAX_SUBTITLE_BYTES};
+use crate::models::VideoEntry;
+use crate::scanner::naming::{
+    clean_show_name, file_extension, is_subtitle_file, parse_episode, parse_episode_identity,
+    parse_movie_identity, EpisodeIdentity, SUBTITLE_EXTENSIONS,
+};
+
+const WORKSPACE_PREFIX: &str = "subsync-import-";
+const MAX_FOLDER_DEPTH: usize = 4;
+const MAX_FOLDER_FILES: usize = 2000;
+
+/// یک زیرنویس پذیرفته‌شده — مسیر workspace (UTF-8) + نام اصلی برای تطبیق.
+#[derive(Debug, Clone)]
+pub struct ImportedSubtitle {
+    /// مسیر فایل نرمال‌شده در workspace موقت.
+    pub path: PathBuf,
+    /// نام اصلی فایل/عضو ZIP — فقط برای استخراج هویت قسمت/فیلم.
+    pub original_name: String,
+    /// برچسب قابل‌نمایش منبع (مسیر فایل یا «archive.zip:member.srt»).
+    pub source_label: String,
+}
+
+/// مجموعهٔ واردشده + مالکیت workspace موقت (با Drop پاک می‌شود).
+#[derive(Debug)]
+pub struct ImportedSet {
+    pub items: Vec<ImportedSubtitle>,
+    pub warnings: Vec<String>,
+    workspace: Option<PathBuf>,
+    /// مجموع بایت‌های واقعی نوشته‌شده — سقف ضد decompression bomb.
+    total_bytes: u64,
+}
+
+impl Drop for ImportedSet {
+    fn drop(&mut self) {
+        if let Some(root) = self.workspace.take() {
+            if let Err(err) = std::fs::remove_dir_all(&root) {
+                crate::logging::warn(
+                    "pipeline",
+                    &format!("پاک‌سازی workspace زیرنویس واردشده ناموفق بود: {err}"),
+                );
+            }
+        }
+    }
+}
+
+/// نتیجهٔ تطبیق یک ویدیو با زیرنویس‌های واردشده.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportMatch {
+    Matched {
+        path: PathBuf,
+        source_label: String,
+    },
+    Ambiguous {
+        candidates: Vec<String>,
+        reason: String,
+    },
+    NoMatch,
+}
+
+/// جمع‌آوری امن فایل/پوشه/ZIP و ساخت کپی UTF-8 در workspace.
+pub fn collect_sources(paths: &[String], cancel: &AtomicBool) -> Result<ImportedSet, String> {
+    let root = std::env::temp_dir().join(format!(
+        "{WORKSPACE_PREFIX}{}",
+        crate::subtitle::extraction::unique_probe_token()
+    ));
+    std::fs::create_dir_all(&root)
+        .map_err(|err| format!("ساخت workspace زیرنویس واردشده: {err}"))?;
+
+    let mut set = ImportedSet {
+        items: Vec::new(),
+        warnings: Vec::new(),
+        workspace: Some(root.clone()),
+        total_bytes: 0,
+    };
+    let mut counter = 0usize;
+
+    for raw in paths {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(String::from("افزودن زیرنویس لغو شد"));
+        }
+        let path = PathBuf::from(raw.trim());
+        if !path.is_absolute() {
+            set.warnings
+                .push(format!("مسیر «{raw}» مطلق نیست — نادیده گرفته شد"));
+            continue;
+        }
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(_) => {
+                set.warnings
+                    .push(format!("مسیر «{raw}» پیدا نشد — نادیده گرفته شد"));
+                continue;
+            }
+        };
+        if crate::archive::listing::is_link_or_reparse(&meta) {
+            set.warnings.push(format!(
+                "«{raw}» پیوند/Reparse است — به دلایل امنیتی نادیده گرفته شد"
+            ));
+            continue;
+        }
+
+        if meta.is_dir() {
+            collect_folder(&path, &root, &mut counter, cancel, &mut set)?;
+        } else if meta.is_file() {
+            let ext = file_extension(&path.to_string_lossy());
+            if ext == "zip" {
+                collect_zip(&path, &root, &mut counter, cancel, &mut set)?;
+            } else if is_subtitle_file(&path.to_string_lossy()) {
+                add_bytes_from_file(&path, &root, &mut counter, &mut set)?;
+            } else {
+                set.warnings.push(format!(
+                    "«{raw}» فرمت پشتیبانی‌شده‌ای ندارد (srt/ass/ssa/vtt یا zip)"
+                ));
+            }
+        } else {
+            set.warnings.push(format!(
+                "«{raw}» فایل یا پوشهٔ معمولی نیست — نادیده گرفته شد"
+            ));
+        }
+    }
+
+    if set.items.is_empty() {
+        set.warnings.push(String::from(
+            "هیچ زیرنویس فارسی معتبری در منابع انتخاب‌شده پیدا نشد.",
+        ));
+    }
+    Ok(set)
+}
+
+fn collect_folder(
+    dir: &Path,
+    root: &Path,
+    counter: &mut usize,
+    cancel: &AtomicBool,
+    set: &mut ImportedSet,
+) -> Result<(), String> {
+    let mut seen = 0usize;
+    for entry in WalkDir::new(dir)
+        .max_depth(MAX_FOLDER_DEPTH)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(String::from("افزودن زیرنویس لغو شد"));
+        }
+        if entry.depth() == 0 {
+            continue;
+        }
+        let meta = match std::fs::symlink_metadata(entry.path()) {
+            Ok(meta) => meta,
+            Err(_) => continue,
+        };
+        if crate::archive::listing::is_link_or_reparse(&meta) {
+            set.warnings.push(format!(
+                "«{}» پیوند/Reparse است — رد شد",
+                entry.path().display()
+            ));
+            continue;
+        }
+        if meta.is_dir() {
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        seen += 1;
+        if seen > MAX_FOLDER_FILES {
+            set.warnings.push(format!(
+                "پوشهٔ «{}» بیش از {} فایل دارد — بقیه نادیده گرفته شد",
+                dir.display(),
+                MAX_FOLDER_FILES
+            ));
+            break;
+        }
+        if is_subtitle_file(&entry.path().to_string_lossy()) {
+            add_bytes_from_file(entry.path(), root, counter, set)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_zip(
+    zip_path: &Path,
+    root: &Path,
+    counter: &mut usize,
+    cancel: &AtomicBool,
+    set: &mut ImportedSet,
+) -> Result<(), String> {
+    let file = std::fs::File::open(zip_path)
+        .map_err(|err| format!("باز کردن ZIP «{}» ناموفق بود: {err}", zip_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|err| format!("ZIP «{}» معتبر نیست: {err}", zip_path.display()))?;
+    if archive.len() > MAX_ARCHIVE_MEMBERS {
+        return Err(format!(
+            "ZIP «{}» بیش از حد عضو دارد ({} عضو)",
+            zip_path.display(),
+            archive.len()
+        ));
+    }
+
+    let mut total: u64 = 0;
+    let mut accepted = 0usize;
+    let mut rejected_paths = 0usize;
+    for index in 0..archive.len() {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(String::from("افزودن زیرنویس لغو شد"));
+        }
+        let mut member = archive
+            .by_index(index)
+            .map_err(|err| format!("خواندن عضو ZIP ناموفق بود: {err}"))?;
+        if member.is_dir() {
+            continue;
+        }
+        let member_name = member.name().to_string();
+        // اعتبارسنجی مسیر — حتی با اینکه مسیر عضو را بازنمی‌سازیم.
+        if crate::archive::listing::validate_member_path(&member_name).is_err() {
+            rejected_paths += 1;
+            continue;
+        }
+        let ext = file_extension(&member_name);
+        if ext == "zip" {
+            set.warnings
+                .push(format!("آرشیو تودرتو «{member_name}» در ZIP رد شد"));
+            continue;
+        }
+        if !SUBTITLE_EXTENSIONS.contains(&ext.as_str()) {
+            continue;
+        }
+        if member.size() > MAX_SUBTITLE_BYTES {
+            set.warnings
+                .push(format!("عضو «{member_name}» بیش از حد بزرگ است — رد شد"));
+            continue;
+        }
+        total = total
+            .checked_add(member.size())
+            .ok_or_else(|| String::from("جمع حجم اعضای ZIP سرریز کرد"))?;
+        if total > MAX_ARCHIVE_UNPACKED_BYTES {
+            return Err(format!(
+                "حجم بازشدهٔ ZIP «{}» از حد مجاز بیشتر است",
+                zip_path.display()
+            ));
+        }
+        let mut bytes = Vec::new();
+        member
+            .by_ref()
+            .take(MAX_SUBTITLE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|err| format!("خواندن عضو «{member_name}» ناموفق بود: {err}"))?;
+        if bytes.len() as u64 > MAX_SUBTITLE_BYTES {
+            set.warnings
+                .push(format!("عضو «{member_name}» بیش از حد بزرگ است — رد شد"));
+            continue;
+        }
+        let source_label = format!("{}:{member_name}", zip_path.display());
+        if store_subtitle(
+            &bytes,
+            &ext,
+            &member_name,
+            &source_label,
+            root,
+            counter,
+            set,
+        )? {
+            accepted += 1;
+        }
+    }
+    if rejected_paths > 0 {
+        set.warnings.push(format!(
+            "{} عضو ZIP مسیر ناامن داشت و رد شد",
+            rejected_paths
+        ));
+    }
+    if accepted == 0 {
+        set.warnings.push(format!(
+            "در ZIP «{}» زیرنویس فارسی معتبری پیدا نشد",
+            zip_path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn add_bytes_from_file(
+    path: &Path,
+    root: &Path,
+    counter: &mut usize,
+    set: &mut ImportedSet,
+) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|err| format!("خواندن متادیتای «{}» ناموفق بود: {err}", path.display()))?;
+    if !meta.is_file() || crate::archive::listing::is_link_or_reparse(&meta) {
+        return Ok(());
+    }
+    if meta.len() > MAX_SUBTITLE_BYTES {
+        set.warnings
+            .push(format!("«{}» بیش از حد بزرگ است — رد شد", path.display()));
+        return Ok(());
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|err| format!("خواندن «{}» ناموفق بود: {err}", path.display()))?;
+    let ext = file_extension(&path.to_string_lossy());
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| String::from("subtitle"));
+    let source_label = path.to_string_lossy().into_owned();
+    let _ = store_subtitle(&bytes, &ext, &name, &source_label, root, counter, set)?;
+    Ok(())
+}
+
+/// اعتبارسنجی + نرمال‌سازی cp1256 + نوشتن کپی UTF-8 در workspace.
+/// خروجی `true` یعنی زیرنویس فارسی معتبر پذیرفته شد.
+fn store_subtitle(
+    bytes: &[u8],
+    ext: &str,
+    original_name: &str,
+    source_label: &str,
+    root: &Path,
+    counter: &mut usize,
+    set: &mut ImportedSet,
+) -> Result<bool, String> {
+    if !SUBTITLE_EXTENSIONS.contains(&ext) {
+        return Ok(false);
+    }
+    let validation = crate::subtitle::validation::validate_bytes_for_extension(bytes, ext);
+    if !validation.valid || !validation.has_persian {
+        set.warnings.push(format!(
+            "«{source_label}» زیرنویس فارسی معتبری نیست — رد شد ({})",
+            validation.error.unwrap_or_else(|| String::from("نامشخص"))
+        ));
+        return Ok(false);
+    }
+    let normalized = crate::subtitle::encoding::convert_windows1256_if_needed(bytes)
+        .map(|text| text.into_bytes())
+        .unwrap_or_else(|| bytes.to_vec());
+    // سقف مجموع بایت واقعی — حتی اگر ZIP اندازهٔ اعلامی کمتری داده باشد.
+    set.total_bytes = set
+        .total_bytes
+        .checked_add(normalized.len() as u64)
+        .ok_or_else(|| String::from("جمع حجم زیرنویس‌های واردشده سرریز کرد"))?;
+    if set.total_bytes > MAX_ARCHIVE_UNPACKED_BYTES {
+        return Err(format!(
+            "حجم کل زیرنویس‌های واردشده از حد مجاز ({} MiB) بیشتر است",
+            MAX_ARCHIVE_UNPACKED_BYTES / (1024 * 1024)
+        ));
+    }
+
+    *counter += 1;
+    let safe_name = format!("import-{:05}.{ext}", *counter);
+    let dest = root.join(safe_name);
+    std::fs::write(&dest, &normalized)
+        .map_err(|err| format!("نوشتن زیرنویس واردشده در workspace: {err}"))?;
+    set.items.push(ImportedSubtitle {
+        path: dest,
+        original_name: original_name.to_string(),
+        source_label: source_label.to_string(),
+    });
+    Ok(true)
+}
+
+/// تطبیق یک ویدیو با زیرنویس‌های واردشده — فقط هویت قسمت/فیلم، بدون حدس.
+pub fn match_subtitle(video: &VideoEntry, imported: &[ImportedSubtitle]) -> ImportMatch {
+    let Some(stem) = Path::new(&video.file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+    else {
+        return ImportMatch::NoMatch;
+    };
+
+    let episode_identity = parse_episode_identity(&stem);
+    if let Some(identity) = episode_identity.as_ref() {
+        let video_episode = match identity {
+            EpisodeIdentity::Single { episode, .. } => *episode,
+            // بستهٔ چندقسمتی/بازه به یک قسمت نسبت داده نمی‌شود.
+            EpisodeIdentity::Range { .. } | EpisodeIdentity::Sequence { .. } => {
+                return ImportMatch::NoMatch
+            }
+        };
+        let video_season = video.season.unwrap_or_else(|| identity_season(identity));
+        let video_title = video
+            .show_name
+            .as_deref()
+            .map(clean_show_name)
+            .unwrap_or_default();
+
+        let mut candidates: Vec<&ImportedSubtitle> = Vec::new();
+        for item in imported {
+            let Some(imported_stem) = Path::new(&item.original_name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+            else {
+                continue;
+            };
+            let imported_stem = strip_subtitle_suffixes(&imported_stem);
+            // فقط قسمت تکی — بازه/زنجیره برای یک ویدیو مبهم است.
+            if !matches!(
+                parse_episode_identity(&imported_stem),
+                Some(EpisodeIdentity::Single { .. })
+            ) {
+                continue;
+            }
+            let Some(m) = parse_episode(&imported_stem) else {
+                continue;
+            };
+            if m.episode != video_episode {
+                continue;
+            }
+            let imported_season = if m.explicit_season {
+                m.season
+            } else {
+                video_season
+            };
+            if imported_season != video_season {
+                continue;
+            }
+            let prefix = &imported_stem[..m.token_start.min(imported_stem.len())];
+            let imported_title = clean_show_name(prefix);
+            if !title_compatible(&video_title, &imported_title) {
+                continue;
+            }
+            candidates.push(item);
+        }
+
+        return finish_match(candidates);
+    }
+
+    // فیلم — عنوان + جزء؛ سال‌های متناقض رد می‌شوند.
+    let Some(video_identity) = parse_movie_identity(&stem) else {
+        return ImportMatch::NoMatch;
+    };
+    let mut candidates: Vec<&ImportedSubtitle> = Vec::new();
+    for item in imported {
+        let Some(imported_stem) = Path::new(&item.original_name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+        else {
+            continue;
+        };
+        let imported_stem = strip_subtitle_suffixes(&imported_stem);
+        let Some(imported_identity) = parse_movie_identity(&imported_stem) else {
+            continue;
+        };
+        if imported_identity.part != video_identity.part {
+            continue;
+        }
+        if !title_compatible(&video_identity.title, &imported_identity.title) {
+            continue;
+        }
+        candidates.push(item);
+    }
+    finish_match(candidates)
+}
+
+fn finish_match(candidates: Vec<&ImportedSubtitle>) -> ImportMatch {
+    match candidates.len() {
+        0 => ImportMatch::NoMatch,
+        1 => ImportMatch::Matched {
+            path: candidates[0].path.clone(),
+            source_label: candidates[0].source_label.clone(),
+        },
+        _ => ImportMatch::Ambiguous {
+            candidates: candidates
+                .iter()
+                .map(|item| item.source_label.clone())
+                .collect(),
+            reason: format!(
+                "{} زیرنویس هم‌قسمت برای این ویدیو پیدا شد — برای جلوگیری از انتخاب اشتباه، خودکار استفاده نشد",
+                candidates.len()
+            ),
+        },
+    }
+}
+
+fn identity_season(identity: &EpisodeIdentity) -> u32 {
+    match identity {
+        EpisodeIdentity::Single { season, .. }
+        | EpisodeIdentity::Range { season, .. }
+        | EpisodeIdentity::Sequence { season, .. } => *season,
+    }
+}
+
+/// حذف پسوندهای رایج نام زیرنویس از انتهای نام — تا شمارهٔ قسمت/عنوان فیلم
+/// درست پارس شود (`Odd.Taxi.01.fa` → `Odd.Taxi.01`).
+fn strip_subtitle_suffixes(stem: &str) -> String {
+    const SUFFIXES: &[&str] = &[
+        "fa",
+        "fas",
+        "per",
+        "farsi",
+        "persian",
+        "فارسی",
+        "sub",
+        "subs",
+        "subtitle",
+        "subtitles",
+        "synced",
+        "sync",
+        "srt",
+        "ass",
+        "ssa",
+        "vtt",
+        "utf8",
+        "utf-8",
+        "forced",
+        "sdh",
+        "hi",
+        "hearing",
+        "impaired",
+        "1080p",
+        "720p",
+        "480p",
+        "576p",
+        "2160p",
+        "4k",
+        "uhd",
+        "web",
+        "webdl",
+        "webrip",
+        "bluray",
+        "blu",
+        "ray",
+        "x264",
+        "x265",
+        "h264",
+        "h265",
+        "hevc",
+        "aac",
+        "ac3",
+        "eac3",
+        "dts",
+        "ddp",
+        "proper",
+        "repack",
+        "extended",
+        "remastered",
+        "imax",
+        "dual",
+    ];
+    let mut candidate = stem.to_string();
+    for _ in 0..8 {
+        let Some((prefix, last)) = candidate.rsplit_once(['.', '_', ' ', '-']) else {
+            break;
+        };
+        let token = last
+            .trim_matches(|ch| matches!(ch, '[' | ']' | '(' | ')'))
+            .to_lowercase();
+        if !SUFFIXES.contains(&token.as_str()) {
+            break;
+        }
+        candidate = prefix.trim_end_matches(['.', '_', ' ', '-']).to_string();
+    }
+    candidate
+}
+
+/// تطبیق عنوان — پایهٔ عنوان باید دقیقاً یکی باشد؛ فقط اختلاف «سال» مجاز است
+/// (یک طرف سال دارد و طرف دیگر ندارد). این کار از تطبیق «Show» با
+/// «Other Show» یا دو سریال هم‌نام جلوگیری می‌کند.
+fn title_compatible(a: &str, b: &str) -> bool {
+    let a = a.trim().to_lowercase();
+    let b = b.trim().to_lowercase();
+    if a.is_empty() || b.is_empty() {
+        return true; // نام بدون عنوان — تطبیق فقط بر اساس قسمت انجام می‌شود
+    }
+    let (base_a, year_a) = split_trailing_year(&a);
+    let (base_b, year_b) = split_trailing_year(&b);
+    if base_a != base_b {
+        return false;
+    }
+    match (year_a, year_b) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
+fn split_trailing_year(title: &str) -> (String, Option<u32>) {
+    let mut tokens: Vec<&str> = title.split_whitespace().collect();
+    if let Some(last) = tokens.last().copied() {
+        if last.len() == 4 && last.chars().all(|ch| ch.is_ascii_digit()) {
+            if let Ok(year) = last.parse::<u32>() {
+                tokens.pop();
+                return (tokens.join(" "), Some(year));
+            }
+        }
+    }
+    (title.to_string(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::VideoEntry;
+
+    fn video(
+        name: &str,
+        show: Option<&str>,
+        season: Option<u32>,
+        episode: Option<u32>,
+    ) -> VideoEntry {
+        VideoEntry {
+            id: name.into(),
+            path: format!(r"D:\Media\{name}"),
+            file_name: name.into(),
+            size_bytes: 0,
+            modified_ms: None,
+            parent_dir: r"D:\Media".into(),
+            show_name: show.map(Into::into),
+            season,
+            episode,
+            sibling_subtitles: Vec::new(),
+            analysis: None,
+        }
+    }
+
+    fn imported(name: &str) -> ImportedSubtitle {
+        ImportedSubtitle {
+            path: PathBuf::from(format!(r"C:\temp\{name}")),
+            original_name: name.into(),
+            source_label: name.into(),
+        }
+    }
+
+    #[test]
+    fn matches_odd_taxi_episode_by_number_and_title() {
+        let v = video(
+            "01. Odd Taxi [@Anime_Hub_Network].mkv",
+            Some("Odd Taxi"),
+            Some(1),
+            Some(1),
+        );
+        let items = vec![
+            imported("Odd.Taxi.01.fa.srt"),
+            imported("Odd.Taxi.02.fa.srt"),
+        ];
+        // پسوند زبان/کیفیت نباید پارس شمارهٔ قسمت را بشکند.
+        match match_subtitle(&v, &items) {
+            ImportMatch::Matched { path, .. } => {
+                assert!(path.to_string_lossy().contains("Odd.Taxi.01.fa.srt"));
+            }
+            other => panic!("انتظار Matched، دریافت {other:?}"),
+        }
+    }
+
+    #[test]
+    fn never_assigns_another_episode() {
+        let v = video("Show.S01E01.mkv", Some("Show"), Some(1), Some(1));
+        let items = vec![imported("Show.S01E02.fa.srt")];
+        assert_eq!(match_subtitle(&v, &items), ImportMatch::NoMatch);
+    }
+
+    #[test]
+    fn different_show_is_not_matched() {
+        let v = video("Show.S01E01.mkv", Some("Show"), Some(1), Some(1));
+        let items = vec![imported("Other.Show.S01E01.fa.srt")];
+        assert_eq!(match_subtitle(&v, &items), ImportMatch::NoMatch);
+    }
+
+    #[test]
+    fn multiple_candidates_are_ambiguous_not_guessed() {
+        let v = video("Show.S01E01.mkv", Some("Show"), Some(1), Some(1));
+        let items = vec![
+            imported("Show.S01E01.1080p.fa.srt"),
+            imported("Show.S01E01.720p.fa.srt"),
+        ];
+        assert!(matches!(
+            match_subtitle(&v, &items),
+            ImportMatch::Ambiguous { .. }
+        ));
+    }
+
+    #[test]
+    fn movie_matches_title_and_rejects_other_year() {
+        let v = video("Movie.A.2023.1080p.mkv", Some("Movies"), None, None);
+        let items = vec![imported("Movie.A.2023.fa.srt")];
+        assert!(matches!(
+            match_subtitle(&v, &items),
+            ImportMatch::Matched { .. }
+        ));
+        let other = vec![imported("Movie.A.2019.fa.srt")];
+        assert_eq!(match_subtitle(&v, &other), ImportMatch::NoMatch);
+    }
+
+    #[test]
+    fn zip_traversal_member_is_rejected() {
+        // مسیر ناامن نباید به دیسک برسد؛ اعتبارسنجی مستقل هم آن را رد می‌کند.
+        assert!(crate::archive::listing::validate_member_path("../evil.srt").is_err());
+        assert!(crate::archive::listing::validate_member_path("C:\\evil.srt").is_err());
+    }
+
+    // ---------------------------------------------------------------------
+    // جمع‌آوری امن فایل/پوشه/ZIP
+    // ---------------------------------------------------------------------
+
+    const FA_SRT: &str = "1\n00:00:01,000 --> 00:00:02,000\nسلام دنیا\n";
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "subsync-import-test-{tag}-{}-{}",
+            std::process::id(),
+            crate::subsource::staging::new_uid()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn collects_valid_zip_and_matches_episode() {
+        use std::io::Write;
+        let dir = temp_dir("zip");
+        let zip_path = dir.join("subs.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("Odd.Taxi.01.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let set = collect_sources(&[zip_path.to_string_lossy().into_owned()], &cancel).unwrap();
+        assert_eq!(set.items.len(), 1, "warnings: {:?}", set.warnings);
+        let v = video(
+            "01. Odd Taxi [@Anime_Hub_Network].mkv",
+            Some("Odd Taxi"),
+            Some(1),
+            Some(1),
+        );
+        assert!(matches!(
+            match_subtitle(&v, &set.items),
+            ImportMatch::Matched { .. }
+        ));
+        drop(set);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_zip_slip_members_without_writing_them() {
+        use std::io::Write;
+        let dir = temp_dir("zip-slip");
+        let zip_path = dir.join("evil.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("../evil.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let set = collect_sources(&[zip_path.to_string_lossy().into_owned()], &cancel).unwrap();
+        assert!(set.items.is_empty());
+        assert!(set.warnings.iter().any(|w| w.contains("ناامن")));
+        // هیچ فایل خارج از workspace نوشته نشده است.
+        assert!(!dir.join("..").join("evil.fa.srt").exists());
+        drop(set);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collects_folder_and_file_sources() {
+        let dir = temp_dir("folder");
+        std::fs::write(dir.join("Show.S01E01.fa.srt"), FA_SRT).unwrap();
+        std::fs::write(dir.join("notes.txt"), "not a subtitle").unwrap();
+        let cancel = AtomicBool::new(false);
+        let set = collect_sources(&[dir.to_string_lossy().into_owned()], &cancel).unwrap();
+        assert_eq!(set.items.len(), 1);
+        assert!(set.items[0].original_name.contains("Show.S01E01.fa.srt"));
+        drop(set);
+
+        let single = dir.join("Show.S01E02.fa.srt");
+        std::fs::write(&single, FA_SRT).unwrap();
+        let set = collect_sources(&[single.to_string_lossy().into_owned()], &cancel).unwrap();
+        assert_eq!(set.items.len(), 1);
+        drop(set);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_persian_subtitle_is_rejected() {
+        let dir = temp_dir("non-fa");
+        let path = dir.join("Show.S01E01.srt");
+        std::fs::write(&path, "1\n00:00:01,000 --> 00:00:02,000\nHello world\n").unwrap();
+        let cancel = AtomicBool::new(false);
+        let set = collect_sources(&[path.to_string_lossy().into_owned()], &cancel).unwrap();
+        assert!(set.items.is_empty());
+        assert!(set.warnings.iter().any(|w| w.contains("فارسی معتبر")));
+        drop(set);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

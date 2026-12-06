@@ -76,6 +76,20 @@ export interface ProviderSearchArtifact {
   reason: string;
 }
 
+/** راهنمای کوتاه پایان جست‌وجوی آنلاین — قرینه pipeline::SearchHint */
+export type SearchHintKind =
+  | "noResults"
+  | "needsApiKey"
+  | "authentication"
+  | "network"
+  | "rateLimited";
+
+export interface SearchHint {
+  kind: SearchHintKind;
+  message: string;
+  openSettings: boolean;
+}
+
 /** تصمیم خودکار سیاست در حالت Auto — قرینه pipeline::AutoDecisionRecord */
 export interface ProviderSearchArtifact {
   reports: { provider: string; resultsCount: number; error?: string }[];
@@ -111,6 +125,12 @@ export interface ItemArtifacts {
   providerSearch?: ProviderSearchArtifact;
   /** رکورد تلاش‌های سینک — هر استراتژی با وضعیت و آفستش */
   syncAttempts?: SyncAttemptRecord[];
+  /** نتیجهٔ تطبیق زیرنویس ارائه‌شده توسط کاربر */
+  importedSubtitle?: {
+    status: "matched" | "ambiguous";
+    source: string;
+    reason?: string;
+  };
 }
 
 /** snapshot یک ویدیو در pipeline */
@@ -196,6 +216,8 @@ export interface PipelineSnapshot {
   stageProgress?: { completed: number; total: number } | null;
   /** فقط حین انتظار تصمیم حاضر است (skip_serializing_if) */
   pendingDecision?: PendingDecision;
+  /** راهنمای کوتاه پایان جست‌وجوی آنلاین — یک‌بار برای کل run */
+  searchHint?: SearchHint;
 }
 
 /** خلاصهٔ نهایی run — رویداد pipeline:done */
@@ -209,6 +231,8 @@ export interface PipelineSummary {
   stagedPaths: string[];
   warnings: string[];
   keyStoreError?: string;
+  /** راهنمای کوتاه پایان جست‌وجوی آنلاین — یک‌بار برای کل run */
+  searchHint?: SearchHint;
   durationMs: number;
   ephemeral: boolean;
 }
