@@ -1,0 +1,314 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ScanSummary, VideoEntry } from "../types";
+import { Home } from "./Home";
+
+const mocks = vi.hoisted(() => {
+  const setFocus = vi.fn();
+  const startPipeline = vi.fn(async (_paths: string[]) => true);
+  const checkHistoryPrecheck = vi.fn(async (_paths: string[]) => [] as never[]);
+  const classifyDroppedPaths = vi.fn(async (_paths: string[]) => ({
+    videos: [] as string[],
+    folders: [] as string[],
+    rejected: [] as Array<{ path: string; reason: string }>,
+  }));
+  const pickVideos = vi.fn(async () => null as string[] | null);
+  const pickFolder = vi.fn(async () => null as string | null);
+  const getLibrary = vi.fn(async () => [] as VideoEntry[]);
+  const startScan = vi.fn(async (_root: string) => {});
+  const stopScan = vi.fn(async () => {});
+  return {
+    setFocus,
+    startPipeline,
+    checkHistoryPrecheck,
+    classifyDroppedPaths,
+    pickVideos,
+    pickFolder,
+    getLibrary,
+    startScan,
+    stopScan,
+    dropHandler: null as ((paths: string[]) => void) | null,
+    scanDone: null as ((event: { payload: ScanSummary }) => void) | null,
+    appData: {
+      setFolderSelection: vi.fn(),
+      setFileSelection: vi.fn(),
+      clearSelection: vi.fn(),
+      scanning: false,
+      progress: null,
+      startScan,
+      stopScan,
+    },
+    pipeline: {
+      runActive: false,
+      summary: null,
+      busy: false,
+      startPipeline,
+      actionError: null as string | null,
+      clearActionError: vi.fn(),
+    },
+  };
+});
+
+vi.mock("../hooks/useAppData", () => ({
+  useAppData: () => mocks.appData,
+}));
+
+vi.mock("../hooks/usePipeline", () => ({
+  usePipeline: () => mocks.pipeline,
+}));
+
+vi.mock("../hooks/useHardsub", () => ({
+  useHardsub: () => ({ runActive: false, snapshot: null, summary: null }),
+}));
+
+vi.mock("../hooks/useTaskFocus", () => ({
+  useTaskFocus: () => ({ focus: null, setFocus: mocks.setFocus }),
+}));
+
+vi.mock("../hooks/useNativeFileDrop", () => ({
+  useNativeFileDrop: (handler: (paths: string[]) => void) => {
+    mocks.dropHandler = handler;
+    return false;
+  },
+}));
+
+vi.mock("../lib/api", () => ({
+  api: {
+    classifyDroppedPaths: mocks.classifyDroppedPaths,
+    checkHistoryPrecheck: mocks.checkHistoryPrecheck,
+    pickVideos: mocks.pickVideos,
+    pickFolder: mocks.pickFolder,
+    getLibrary: mocks.getLibrary,
+  },
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(
+    async (
+      name: string,
+      handler: (event: { payload: ScanSummary }) => void,
+    ) => {
+      if (name === "scan:done") mocks.scanDone = handler;
+      return () => {};
+    },
+  ),
+}));
+
+vi.mock("../components/hardsub/HardsubPanel", () => ({
+  HardsubPanel: () => null,
+}));
+
+function scanSummary(root: string): ScanSummary {
+  return {
+    root,
+    dirsScanned: 1,
+    filesSeen: 1,
+    videoCount: 1,
+    excludedDirHits: 0,
+    parseFailed: 0,
+    withFaSidecar: 0,
+    withAnySidecar: 0,
+    durationMs: 10,
+    cancelled: false,
+  };
+}
+
+function renderHome() {
+  return render(<Home onNavigate={vi.fn()} />);
+}
+
+async function drop(paths: string[]) {
+  await act(async () => {
+    mocks.dropHandler?.(paths);
+  });
+}
+
+describe("Home intake", () => {
+  beforeEach(() => {
+    mocks.dropHandler = null;
+    mocks.scanDone = null;
+    mocks.pipeline.runActive = false;
+    mocks.pipeline.busy = false;
+    mocks.pipeline.summary = null;
+    mocks.pipeline.actionError = null;
+    mocks.appData.scanning = false;
+    mocks.startPipeline.mockResolvedValue(true);
+    mocks.checkHistoryPrecheck.mockResolvedValue([]);
+    mocks.classifyDroppedPaths.mockResolvedValue({
+      videos: [],
+      folders: [],
+      rejected: [],
+    });
+    mocks.pickVideos.mockResolvedValue(null);
+    mocks.pickFolder.mockResolvedValue(null);
+    mocks.getLibrary.mockResolvedValue([]);
+    vi.clearAllMocks();
+  });
+
+  it("accepts multiple dropped video files and starts one processing run", async () => {
+    mocks.classifyDroppedPaths.mockResolvedValue({
+      videos: ["C:\\Media\\A.mkv", "C:\\Media\\B.mp4"],
+      folders: [],
+      rejected: [],
+    });
+    renderHome();
+    await waitFor(() => expect(mocks.dropHandler).not.toBeNull());
+
+    await drop(["C:\\Media\\A.mkv", "C:\\Media\\B.mp4"]);
+
+    expect(mocks.classifyDroppedPaths).toHaveBeenCalledWith([
+      "C:\\Media\\A.mkv",
+      "C:\\Media\\B.mp4",
+    ]);
+    await waitFor(() =>
+      expect(mocks.startPipeline).toHaveBeenCalledWith([
+        "C:\\Media\\A.mkv",
+        "C:\\Media\\B.mp4",
+      ]),
+    );
+    expect(mocks.setFocus).toHaveBeenCalledWith("pipeline");
+    expect(
+      screen.getByText("۲ ویدیو به پردازش اضافه شد."),
+    ).toBeInTheDocument();
+  });
+
+  it("deduplicates paths before starting and never starts twice for one batch", async () => {
+    mocks.classifyDroppedPaths.mockResolvedValue({
+      videos: ["C:\\Media\\A.mkv", "c:/media/a.mkv"],
+      folders: [],
+      rejected: [],
+    });
+    renderHome();
+    await waitFor(() => expect(mocks.dropHandler).not.toBeNull());
+
+    await act(async () => {
+      mocks.dropHandler?.(["C:\\Media\\A.mkv", "c:/media/a.mkv"]);
+      mocks.dropHandler?.(["C:\\Media\\A.mkv", "c:/media/a.mkv"]);
+    });
+
+    await waitFor(() => expect(mocks.startPipeline).toHaveBeenCalledTimes(1));
+    expect(mocks.startPipeline).toHaveBeenCalledWith(["C:\\Media\\A.mkv"]);
+    expect(mocks.classifyDroppedPaths).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText(/۱ ویدیو شروع شد؛ چند مورد نادیده گرفته شد/),
+    ).toBeInTheDocument();
+  });
+
+  it("shows useful feedback and starts nothing for unsupported drops", async () => {
+    mocks.classifyDroppedPaths.mockResolvedValue({
+      videos: [],
+      folders: [],
+      rejected: [
+        { path: "C:\\Media\\notes.txt", reason: "فرمت ویدیویی پشتیبانی نمی‌شود" },
+      ],
+    });
+    renderHome();
+    await waitFor(() => expect(mocks.dropHandler).not.toBeNull());
+
+    await drop(["C:\\Media\\notes.txt"]);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "این موارد قابل افزودن نیستند.",
+    );
+    expect(screen.getByText(/notes.txt/)).toBeInTheDocument();
+    expect(mocks.startPipeline).not.toHaveBeenCalled();
+  });
+
+  it("starts nothing and explains when a processing run is already active", async () => {
+    mocks.pipeline.runActive = true;
+    renderHome();
+    await waitFor(() => expect(mocks.dropHandler).not.toBeNull());
+
+    await drop(["C:\\Media\\A.mkv"]);
+
+    expect(mocks.classifyDroppedPaths).not.toHaveBeenCalled();
+    expect(mocks.startPipeline).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "یک پردازش در جریان است",
+    );
+  });
+
+  it("keeps the native file picker workflow and reports skipped files", async () => {
+    mocks.pickVideos.mockResolvedValue(["C:\\Media\\A.mkv", "C:\\Media\\readme.txt"]);
+    renderHome();
+
+    fireEvent.click(screen.getByRole("button", { name: "انتخاب فایل‌ها" }));
+
+    await waitFor(() =>
+      expect(mocks.startPipeline).toHaveBeenCalledWith(["C:\\Media\\A.mkv"]),
+    );
+    expect(screen.getByText(/۱ فایل غیر ویدیویی نادیده گرفته شد/)).toBeInTheDocument();
+  });
+
+  it("scans a selected folder and starts with the real videos found inside it", async () => {
+    mocks.pickFolder.mockResolvedValue("C:\\Series");
+    mocks.getLibrary.mockResolvedValue([
+      { path: "C:\\Series\\S01E01.mkv" },
+      { path: "C:\\Other\\NotThis.mkv" },
+    ] as VideoEntry[]);
+    renderHome();
+
+    fireEvent.click(screen.getByRole("button", { name: "انتخاب پوشه" }));
+
+    await waitFor(() => expect(mocks.startScan).toHaveBeenCalledWith("C:\\Series"));
+    await waitFor(() => expect(mocks.scanDone).not.toBeNull());
+    await act(async () => {
+      mocks.scanDone?.({ payload: scanSummary("C:\\Series") });
+    });
+
+    await waitFor(() =>
+      expect(mocks.startPipeline).toHaveBeenCalledWith(["C:\\Series\\S01E01.mkv"]),
+    );
+    expect(screen.getByText(/۱ ویدیو به پردازش اضافه شد/)).toBeInTheDocument();
+  });
+
+  it("accepts a folder dropped through the native bridge and scans it", async () => {
+    mocks.classifyDroppedPaths.mockResolvedValue({
+      videos: [],
+      folders: ["C:\\DroppedSeries"],
+      rejected: [],
+    });
+    mocks.getLibrary.mockResolvedValue([
+      { path: "C:\\DroppedSeries\\S02E03.mkv" },
+    ] as VideoEntry[]);
+    renderHome();
+    await waitFor(() => expect(mocks.dropHandler).not.toBeNull());
+
+    await drop(["C:\\DroppedSeries"]);
+
+    await waitFor(() =>
+      expect(mocks.startScan).toHaveBeenCalledWith("C:\\DroppedSeries"),
+    );
+    await waitFor(() => expect(mocks.scanDone).not.toBeNull());
+    await act(async () => {
+      mocks.scanDone?.({ payload: scanSummary("C:\\DroppedSeries") });
+    });
+
+    await waitFor(() =>
+      expect(mocks.startPipeline).toHaveBeenCalledWith([
+        "C:\\DroppedSeries\\S02E03.mkv",
+      ]),
+    );
+  });
+
+  it("reports a folder without supported videos instead of starting empty work", async () => {
+    mocks.pickFolder.mockResolvedValue("C:\\EmptySeries");
+    mocks.getLibrary.mockResolvedValue([]);
+    renderHome();
+
+    fireEvent.click(screen.getByRole("button", { name: "انتخاب پوشه" }));
+    await waitFor(() => expect(mocks.startScan).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.scanDone).not.toBeNull());
+    await act(async () => {
+      mocks.scanDone?.({ payload: scanSummary("C:\\EmptySeries") });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "ویدیوی پشتیبانی‌شده‌ای پیدا نشد.",
+      ),
+    );
+    expect(screen.getByText(/«EmptySeries» ویدیویی پیدا نشد/)).toBeInTheDocument();
+    expect(mocks.startPipeline).not.toHaveBeenCalled();
+  });
+});

@@ -166,6 +166,7 @@ pub fn run() {
             commands::scan::get_library,
             commands::scan::get_last_scan,
             commands::scan::is_scanning,
+            commands::scan::classify_dropped_paths,
             commands::settings::get_settings,
             commands::settings::save_settings,
             commands::settings::open_provider_api_page,

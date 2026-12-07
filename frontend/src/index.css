@@ -18,6 +18,7 @@
 
   --animate-progress: progress 1.4s ease-in-out infinite;
   --animate-kenburns: kenburns 48s ease-in-out infinite alternate;
+  --animate-rise-in: riseIn 220ms ease-out both;
 }
 
 @keyframes progress {
@@ -39,8 +40,21 @@
   }
 }
 
+/* ورود نرم ناحیهٔ پردازش — فقط یک حرکت کوتاه، بدون تأخیر در کار */
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-kenburns {
+  .animate-kenburns,
+  .animate-rise-in {
     animation: none;
   }
 }
