@@ -19,6 +19,8 @@
   --animate-progress: progress 1.4s ease-in-out infinite;
   --animate-kenburns: kenburns 48s ease-in-out infinite alternate;
   --animate-rise-in: riseIn 220ms ease-out both;
+  --animate-toast-in: toastIn 200ms ease-out both;
+  --animate-toast-out: toastOut 180ms ease-in both;
 }
 
 @keyframes progress {
@@ -52,9 +54,34 @@
   }
 }
 
+/* ورود/خروج آرام اعلان‌ها — کوتاه و بدون تأخیر در کار */
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-kenburns,
-  .animate-rise-in {
+  .animate-rise-in,
+  .animate-toast-in,
+  .animate-toast-out {
     animation: none;
   }
 }

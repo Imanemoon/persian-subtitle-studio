@@ -131,6 +131,18 @@ export function SettingsPage({
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
 
+  useEffect(() => {
+    if (message?.tone !== "success") return;
+    const timer = window.setTimeout(() => setMessage(null), 5_000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  useEffect(() => {
+    if (keyMessage?.tone !== "success") return;
+    const timer = window.setTimeout(() => setKeyMessage(null), 5_000);
+    return () => window.clearTimeout(timer);
+  }, [keyMessage]);
+
   // ---- همهٔ hookها قبل از هر early return — ترتیب hookها بین renderها ثابت است ----
 
   if (!draft) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   Info,
   X,
@@ -134,7 +135,7 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
   // پیام موفقیت کوتاه است؛ هشدارها تا اقدام بعدی می‌مانند.
   useEffect(() => {
     if (notice?.tone !== "success") return;
-    const timer = window.setTimeout(() => setNotice(null), 4500);
+    const timer = window.setTimeout(() => setNotice(null), 5_000);
     return () => window.clearTimeout(timer);
   }, [notice]);
 
@@ -576,6 +577,28 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
           onChooseFolder={() => void chooseFolder()}
         />
         {noticeNode}
+        {summary && (
+          <button
+            onClick={() => setFocus("pipeline")}
+            className="group flex w-full items-center gap-3 rounded-xl border border-line bg-surface-1 px-4 py-3 text-start transition-colors hover:bg-surface-2/70"
+          >
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-accent-strong">
+              <Info className="size-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-ink-1">
+                نتیجهٔ آخرین پردازش
+              </span>
+              <span className="mt-0.5 block text-[11px] text-ink-3">
+                برای دیدن فایل‌ها، وضعیت و اقدام‌های بعدی
+              </span>
+            </span>
+            <span className="shrink-0 text-[11px] text-ink-3 transition-colors group-hover:text-ink-1">
+              مشاهده
+            </span>
+            <ArrowLeft className="size-4 shrink-0 text-ink-3 transition-colors group-hover:text-ink-1" />
+          </button>
+        )}
         <p className="pt-1 text-center text-[11px] leading-5 text-ink-3">
           پردازش کاملاً خودکار است؛ اگر زیرنویس پیدا نشود، گزینه‌های بازیابی
           کنار همان ویدیو ظاهر می‌شوند.

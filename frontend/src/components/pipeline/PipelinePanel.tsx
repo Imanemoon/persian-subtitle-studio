@@ -1,22 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   Captions,
   CheckCircle2,
   ChevronDown,
-  Circle,
   Film,
   FolderOpen,
-  Home,
   Info,
   Loader2,
-  Play,
-  RotateCcw,
-  Search,
   Square,
   XCircle,
 } from "lucide-react";
 import { Button, Card, Modal } from "../ui";
+import { ResultsList } from "./ResultsList";
 import { usePipeline } from "../../hooks/usePipeline";
 import { useHardsub } from "../../hooks/useHardsub";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -29,21 +26,12 @@ import {
   friendlyStageLabel,
   optionDetail,
   optionLabel,
-  outcomeDetail,
 } from "../../lib/pipeline";
-import {
-  isHardsubEligible,
-  isHardsubbedItem,
-  isPlayableItem,
-  isRedoEligible,
-  itemProcessingState,
-  recoveryActions,
-  type ProcessingTone,
-} from "../../lib/processing";
-import { faNum, formatDuration } from "../../lib/format";
+import { isHardsubEligible, isHardsubbedItem } from "../../lib/processing";
+import { completionOverview, type CompletionTone } from "../../lib/results";
+import { faNum } from "../../lib/format";
 import { fileBaseName } from "../../lib/videoFiles";
 import type {
-  PipelineCounts,
   PipelineItemSnapshot,
   PipelineStatus,
   PipelineSummary,
@@ -86,8 +74,8 @@ export function PipelinePanel({
   const [planError, setPlanError] = useState<string | null>(null);
   // ---- افزودن زیرنویس همراه — مودال global از context ----
   const { setFocus, openSoftsub } = useTaskFocus();
-  // ---- لیست بلند سریالی: ابتدا ۵ مورد، «نمایش همه» بقیه را باز می‌کند ----
-  const [filesExpanded, setFilesExpanded] = useState(false);
+  // ---- انتخاب گروهی برای هاردساب — فقط در حالت انتخاب دیده می‌شود ----
+  const [hardsubSelectMode, setHardsubSelectMode] = useState(false);
   // ---- تنظیم دوباره زیرنویس ----
   const [redoBusy, setRedoBusy] = useState<Set<string>>(new Set());
   const [redoError, setRedoError] = useState<string | null>(null);
@@ -98,17 +86,11 @@ export function PipelinePanel({
   // ---- استخراج زیرنویس سینک‌شده (تکی و گروهی) ----
   const [extractBusy, setExtractBusy] = useState(false);
   const [extractMessage, setExtractMessage] = useState<string | null>(null);
-  const extractSubtitle = async (videoPath: string) => {
-    setExtractBusy(true);
-    setExtractMessage(null);
-    try {
-      setExtractMessage(await api.extractSyncedSubtitle(videoPath));
-    } catch (e) {
-      setExtractMessage(`استخراج ناموفق: ${errorText(e)}`);
-    } finally {
-      setExtractBusy(false);
-    }
-  };
+  useEffect(() => {
+    if (!extractMessage || extractMessage.includes("ناموفق")) return;
+    const timer = window.setTimeout(() => setExtractMessage(null), 5_000);
+    return () => window.clearTimeout(timer);
+  }, [extractMessage]);
   const extractAllSubtitles = async () => {
     setExtractBusy(true);
     setExtractMessage(null);
@@ -167,7 +149,7 @@ export function PipelinePanel({
   // انتخاب گروهی/پیام‌ها به اجرای قبلی تعلق دارند — با run تازه پاک می‌شوند.
   useEffect(() => {
     setChecked(new Set());
-    setFilesExpanded(false);
+    setHardsubSelectMode(false);
     setPlanError(null);
     setRedoError(null);
     setExtractMessage(null);
@@ -240,6 +222,7 @@ export function PipelinePanel({
     if (ok) {
       setPlan(null);
       setChecked(new Set());
+      setHardsubSelectMode(false);
     }
   };
 
@@ -310,28 +293,15 @@ export function PipelinePanel({
           Math.round(((Date.now() - runStartedAt.current) * (1 - overall)) / overall / 1000),
         )
       : null;
-  const playablePath = items.find(isPlayableItem)?.videoPath ?? null;
-  const summaryHeadline = summary
-    ? summary.status === "cancelled"
-      ? "پردازش متوقف شد"
-      : summary.status === "failed"
-        ? "پردازش کامل نشد"
-        : counts && counts.synced + counts.softsubbed + counts.alreadySynced > 0
-          ? "ویدیوها آماده‌اند"
-          : counts && counts.unchangedLowQuality > 0
-            ? "نیازمند بررسی کیفیت"
-            : "پایان پردازش"
-    : "";
+  const overview =
+    summary && counts ? completionOverview(summary.status, counts) : null;
   const headline = runActive
     ? cancelling
       ? "در حال توقف…"
       : waiting
         ? "منتظر انتخاب شما"
         : "در حال پردازش"
-    : summaryHeadline;
-  const flaggedCount = summary
-    ? summary.items.filter((item) => isFlaggedOutcome(item.outcome)).length
-    : 0;
+    : (overview?.title ?? "");
 
   return (
     <div className="w-full space-y-4">
@@ -339,7 +309,11 @@ export function PipelinePanel({
       <Card className="space-y-4 p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-3">
-            <StatusIcon status={status} cancelling={cancelling} />
+            {runActive ? (
+              <StatusIcon status={status} cancelling={cancelling} />
+            ) : overview ? (
+              <OverviewIcon tone={overview.tone} />
+            ) : null}
             <div className="min-w-0">
               <h2 className="text-base font-bold text-ink-1">{headline}</h2>
               <p className="mt-1 text-xs leading-5 text-ink-3">
@@ -349,9 +323,7 @@ export function PipelinePanel({
                     : waiting
                       ? "برای ادامه، یکی از گزینه‌ها را انتخاب کنید."
                       : "SubSync خودش بررسی، جست‌وجو و هم‌زمان‌سازی را انجام می‌دهد."
-                  : summary
-                    ? summarySubline(summary, total)
-                    : ""}
+                  : (overview?.description ?? "")}
               </p>
             </div>
           </div>
@@ -360,14 +332,14 @@ export function PipelinePanel({
               className="h-8 px-2.5 text-xs"
               onClick={() => {
                 // ترک نمای تسک — کار در پس‌زمینه ادامه می‌یابد و از جعبهٔ
-                // تسک‌ها (کنار برنامه) دوباره باز می‌شود
+                // اعلان‌ها دوباره باز می‌شود
                 setFocus(null);
                 onNavigate("home");
               }}
-              title="بازگشت به خانه — در پس‌زمینه ادامه می‌یابد"
+              title="بازگشت به خانه — پردازش در پس‌زمینه ادامه می‌یابد"
             >
-              <Home className="size-3.5" />
-              خانه
+              <ArrowRight className="size-3.5" />
+              بازگشت
             </Button>
             {runActive && (
               <Button
@@ -446,114 +418,6 @@ export function PipelinePanel({
           </div>
         )}
 
-        {summary && counts && !runActive && (
-          <div className="space-y-3">
-            <ResultChips counts={counts} />
-            {flaggedCount > 0 && (
-              <p className="text-xs leading-5 text-amber-300/90">
-                {faNum(flaggedCount)} مورد نیاز به بررسی دارد — از فهرست پایین اقدام
-                کنید.
-              </p>
-            )}
-            <p className="text-xs leading-5 text-ink-2">
-              {summary.status === "cancelled"
-                ? "پردازش با درخواست شما متوقف شد؛ فایل‌های اصلی دست‌نخورده ماندند."
-                : summary.status === "failed"
-                  ? "همهٔ ویدیوها به نتیجه نرسیدند؛ موارد باقی‌مانده در فهرست مشخص‌اند."
-                  : "همهٔ ویدیوها به نتیجهٔ نهایی رسیدند."}
-            </p>
-
-            {(playablePath || eligibleCount > 0) && (
-              <div className="flex flex-wrap items-center gap-2 border-t border-line/60 pt-3">
-                {playablePath && (
-                  <>
-                    <Button
-                      variant="primary"
-                      className="h-9 px-3.5 text-xs"
-                      onClick={() => void api.playVideo(playablePath)}
-                      title="پخش با پخش‌کنندهٔ پیش‌فرض ویندوز"
-                    >
-                      <Play className="size-3.5" />
-                      پخش ویدیو
-                    </Button>
-                    <Button
-                      className="h-9 px-3 text-xs"
-                      onClick={() => void api.revealInStorage(playablePath)}
-                      title="باز کردن پوشهٔ محل ذخیره در Explorer"
-                    >
-                      <FolderOpen className="size-3.5" />
-                      محل ذخیره
-                    </Button>
-                  </>
-                )}
-                {eligibleCount > 0 && (
-                  <Button
-                    className="h-9 px-3 text-xs"
-                    disabled={planLoading}
-                    loading={planLoading}
-                    onClick={() => void requestHardsub(eligiblePaths)}
-                    title="حک کردن زیرنویس داخل تصویر برای همهٔ موارد آماده"
-                  >
-                    <Film className="size-3.5" />
-                    زیرنویس روی تصویر ({faNum(eligibleCount)})
-                  </Button>
-                )}
-              </div>
-            )}
-
-            {(playablePath || eligibleCount > 0) && (
-              <details className="group text-xs">
-                <summary className="cursor-pointer text-ink-3 transition-colors hover:text-ink-2">
-                  ابزارهای بیشتر
-                </summary>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {playablePath && (
-                    <>
-                      <Button
-                        className="h-8 px-2.5 text-[11px]"
-                        disabled={redoBusy.has(playablePath)}
-                        loading={redoBusy.has(playablePath)}
-                        onClick={() => void redoSubtitle(playablePath)}
-                        title="دانلود تازه + سینک با روش متفاوت"
-                      >
-                        <RotateCcw className="size-3.5" />
-                        تنظیم دوباره
-                      </Button>
-                      <Button
-                        className="h-8 px-2.5 text-[11px]"
-                        disabled={extractBusy}
-                        loading={extractBusy}
-                        onClick={() => void extractSubtitle(playablePath)}
-                        title="زیرنویس سینک‌شدهٔ نهایی را کنار ویدیو می‌گذارد"
-                      >
-                        <Captions className="size-3.5" />
-                        استخراج زیرنویس
-                      </Button>
-                    </>
-                  )}
-                  {eligibleCount > 0 && (
-                    <Button
-                      className="h-8 px-2.5 text-[11px]"
-                      disabled={extractBusy}
-                      loading={extractBusy}
-                      onClick={() => void extractAllSubtitles()}
-                    >
-                      <Captions className="size-3.5" />
-                      استخراج همه ({faNum(eligibleCount)})
-                    </Button>
-                  )}
-                </div>
-                <p className="mt-1.5 text-[11px] leading-5 text-ink-3">
-                  سینک درست نیست؟ «تنظیم دوباره» این بار با روش دیگری سینک می‌کند.
-                </p>
-              </details>
-            )}
-
-            {extractMessage && (
-              <p className="text-[11px] leading-5 text-ink-2">{extractMessage}</p>
-            )}
-          </div>
-        )}
       </Card>
 
       {/* ---- تصمیم باز: مهم‌ترین کنش کاربر ---- */}
@@ -616,51 +480,79 @@ export function PipelinePanel({
         </Card>
       )}
 
-      {/* ---- زیرنویس روی تصویر: افزودن زیرنویس همراه ---- */}
-      {!runActive && hardsubbedPaths.length > 0 && (
-        <Card className="flex flex-wrap items-center justify-between gap-3 border-accent/30 p-4">
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-ink-1">
-              {faNum(hardsubbedPaths.length)} ویدیو زیرنویس روی تصویر دارد
-            </div>
-            <p className="mt-0.5 text-[11px] leading-5 text-ink-3">
-              برای همه‌شان زیرنویس جداگانه کنار فایل اضافه کنید؛ سپس با اجرای
-              دوباره، هم‌تراز و آماده می‌شود.
-            </p>
-          </div>
-          <Button
-            className="h-9 shrink-0 px-3 text-xs"
-            disabled={planLoading}
-            onClick={() => openSoftsub(hardsubbedPaths)}
-          >
-            <Captions className="size-3.5" />
-            افزودن زیرنویس همراه ({faNum(hardsubbedPaths.length)})
-          </Button>
-        </Card>
-      )}
-
-      {/* ---- فهرست ویدیوها ---- */}
+      {/* ---- نتایج: محتوای اصلی صفحه ---- */}
       {items.length > 0 ? (
         <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
-            <div>
-              <div className="text-sm font-semibold text-ink-1">ویدیوها</div>
-              <div className="text-[11px] text-ink-3">
-                {faNum(items.length)} مورد
-                {summary ? " — نتیجهٔ نهایی" : " — در حال پردازش"}
+          <div className="border-b border-line px-5 py-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-ink-1">
+                  {summary ? "نتایج پردازش" : "ویدیوها"}
+                </h3>
+                <p className="mt-0.5 text-xs text-ink-3">
+                  {faNum(items.length)} ویدیو
+                  {!summary && runActive ? " — در حال پردازش" : ""}
+                </p>
               </div>
+
+              {!runActive && (eligibleCount > 0 || hardsubbedPaths.length > 0) && (
+                <details className="group text-xs">
+                  <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg border border-line bg-surface-2 px-3 py-1.5 text-ink-2 transition-colors hover:text-ink-1">
+                    ابزارهای گروهی
+                    <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
+                  </summary>
+                  <div className="mt-2 flex flex-wrap justify-end gap-2 rounded-lg border border-line bg-surface-2/50 p-2">
+                    {eligibleCount > 0 && !hardsubSelectMode && (
+                      <Button
+                        className="h-8 px-2.5 text-[11px]"
+                        onClick={() => setHardsubSelectMode(true)}
+                      >
+                        <Film className="size-3.5" />
+                        انتخاب برای زیرنویس روی تصویر
+                      </Button>
+                    )}
+                    {hardsubbedPaths.length > 0 && (
+                      <Button
+                        className="h-8 px-2.5 text-[11px]"
+                        disabled={planLoading}
+                        onClick={() => openSoftsub(hardsubbedPaths)}
+                        title="افزودن زیرنویس همراه برای همهٔ ویدیوهای دارای زیرنویس روی تصویر"
+                      >
+                        <Captions className="size-3.5" />
+                        افزودن زیرنویس همراه ({faNum(hardsubbedPaths.length)})
+                      </Button>
+                    )}
+                    {eligibleCount > 0 && (
+                      <Button
+                        className="h-8 px-2.5 text-[11px]"
+                        disabled={extractBusy}
+                        loading={extractBusy}
+                        onClick={() => void extractAllSubtitles()}
+                        title="استخراج زیرنویس سینک‌شده برای همهٔ موارد آماده"
+                      >
+                        <Captions className="size-3.5" />
+                        استخراج زیرنویس‌ها ({faNum(eligibleCount)})
+                      </Button>
+                    )}
+                  </div>
+                </details>
+              )}
             </div>
-            {!runActive && eligibleCount > 0 && (
-              <div className="flex flex-wrap items-center gap-2">
+
+            {!runActive && hardsubSelectMode && eligibleCount > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-accent/20 bg-accent/5 px-3 py-2">
                 <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-ink-3">
                   <input
                     type="checkbox"
                     className="size-3.5 accent-emerald-500"
-                    checked={eligibleCount > 0 && checkedCount === eligibleCount}
+                    checked={checkedCount === eligibleCount}
                     onChange={toggleAllChecked}
                   />
                   انتخاب همه
                 </label>
+                <span className="text-[11px] text-ink-3">
+                  {faNum(checkedCount)} مورد انتخاب شده
+                </span>
                 <Button
                   className="h-8 px-2.5 text-[11px]"
                   disabled={checkedCount === 0 || planLoading}
@@ -670,47 +562,48 @@ export function PipelinePanel({
                   }
                 >
                   <Film className="size-3.5" />
-                  زیرنویس روی تصویر ({faNum(checkedCount)})
+                  شروع زیرنویس روی تصویر
                 </Button>
+                <button
+                  onClick={() => {
+                    setHardsubSelectMode(false);
+                    setChecked(new Set());
+                  }}
+                  className="px-1.5 py-1 text-[11px] text-ink-3 transition-colors hover:text-ink-1"
+                >
+                  انصراف
+                </button>
               </div>
             )}
+
+            {extractMessage && (
+              <p className="mt-2 text-[11px] leading-5 text-ink-2">
+                {extractMessage}
+              </p>
+            )}
           </div>
-          <div>
-            {(filesExpanded ? items.slice(0, 300) : items.slice(0, 5)).map((item) => (
-              <ItemRow
-                key={item.videoPath}
-                item={item}
-                showActions={!runActive && eligibleCount > 0}
-                checked={checked.has(item.videoPath)}
-                onToggle={() => toggleChecked(item.videoPath)}
-                onHardsub={() => void requestHardsub([item.videoPath])}
-                showSoftsub={!runActive && isHardsubbedItem(item)}
-                onSoftsub={() => openSoftsub([item.videoPath])}
-                showRedo={!runActive && isRedoEligible(item)}
-                redoBusy={redoBusy.has(item.videoPath)}
-                onRedo={() => void redoSubtitle(item.videoPath)}
-                onImport={() => setImportTarget(item)}
-              />
-            ))}
-          </div>
-          {items.length > 5 && (
-            <button
-              onClick={() => setFilesExpanded((prev) => !prev)}
-              className="w-full border-t border-line px-4 py-2.5 text-center text-xs text-ink-3 transition-colors hover:bg-surface-2/40 hover:text-ink-1"
-            >
-              {filesExpanded
-                ? "نمایش کمتر"
-                : `نمایش همهٔ ${faNum(items.length)} مورد`}
-            </button>
-          )}
+
+          <ResultsList
+            items={items}
+            runActive={runActive}
+            hardsubSelectMode={hardsubSelectMode}
+            checked={checked}
+            onToggleHardsub={toggleChecked}
+            onRequestHardsub={(paths) => void requestHardsub(paths)}
+            onSoftsub={openSoftsub}
+            onImport={setImportTarget}
+            onRedo={(videoPath) => void redoSubtitle(videoPath)}
+            redoBusy={redoBusy}
+          />
+
           {planError && (
-            <p className="flex items-start gap-1.5 border-t border-line px-4 py-2.5 text-xs leading-5 text-red-300">
+            <p className="flex items-start gap-1.5 border-t border-line px-5 py-2.5 text-xs leading-5 text-red-300">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
               {planError}
             </p>
           )}
           {redoError && (
-            <p className="flex items-start gap-1.5 border-t border-line px-4 py-2.5 text-xs leading-5 text-red-300">
+            <p className="flex items-start gap-1.5 border-t border-line px-5 py-2.5 text-xs leading-5 text-red-300">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
               {redoError}
             </p>
@@ -722,8 +615,14 @@ export function PipelinePanel({
           در حال آماده‌سازی فهرست ویدیوها…
         </Card>
       ) : summary ? (
-        <Card className="p-8 text-center text-xs text-ink-3">
-          این اجرا ویدیویی برای نمایش ندارد.
+        <Card className="flex flex-col items-center gap-2 p-10 text-center">
+          <Film className="size-6 text-ink-3" />
+          <p className="text-sm font-medium text-ink-2">
+            نتیجه‌ای برای نمایش نیست
+          </p>
+          <p className="text-xs text-ink-3">
+            از ناحیهٔ بالا ویدیو یا پوشهٔ تازه اضافه کنید.
+          </p>
         </Card>
       ) : null}
 
@@ -951,327 +850,17 @@ function StatusIcon({
   }
 }
 
-const ROW_CHIP: Record<ProcessingTone, string> = {
-  success: "bg-emerald-500/10 text-emerald-400",
-  warn: "bg-amber-500/10 text-amber-400",
-  danger: "bg-red-500/10 text-red-400",
-  info: "bg-sky-500/10 text-sky-400",
-  neutral: "bg-zinc-800/60 text-ink-3",
-};
-
-const ROW_ICON_COLOR: Record<ProcessingTone, string> = {
-  success: "text-emerald-400",
-  warn: "text-amber-400",
-  danger: "text-red-400",
-  info: "text-sky-400",
-  neutral: "text-ink-3",
-};
-
-function RowStatusIcon({
-  tone,
-  active,
-}: {
-  tone: ProcessingTone;
-  active: boolean;
-}) {
-  if (active) {
-    return <Loader2 className={`size-4 shrink-0 animate-spin ${ROW_ICON_COLOR[tone]}`} />;
-  }
+function OverviewIcon({ tone }: { tone: CompletionTone }) {
   if (tone === "success") {
-    return <CheckCircle2 className={`size-4 shrink-0 ${ROW_ICON_COLOR[tone]}`} />;
+    return <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-emerald-400" />;
   }
   if (tone === "warn") {
-    return <AlertTriangle className={`size-4 shrink-0 ${ROW_ICON_COLOR[tone]}`} />;
+    return <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-400" />;
   }
   if (tone === "danger") {
-    return <XCircle className={`size-4 shrink-0 ${ROW_ICON_COLOR[tone]}`} />;
+    return <XCircle className="mt-0.5 size-5 shrink-0 text-red-400" />;
   }
-  if (tone === "info") {
-    return <Info className={`size-4 shrink-0 ${ROW_ICON_COLOR[tone]}`} />;
-  }
-  return <Circle className={`size-3.5 shrink-0 ${ROW_ICON_COLOR[tone]}`} />;
-}
-
-function ItemRow({
-  item,
-  showActions,
-  checked,
-  onToggle,
-  onHardsub,
-  showSoftsub,
-  onSoftsub,
-  showRedo,
-  redoBusy,
-  onRedo,
-  onImport,
-}: {
-  item: PipelineItemSnapshot;
-  showActions: boolean;
-  checked: boolean;
-  onToggle: () => void;
-  onHardsub: () => void;
-  showSoftsub: boolean;
-  onSoftsub: () => void;
-  showRedo: boolean;
-  redoBusy: boolean;
-  onRedo: () => void;
-  onImport: () => void;
-}) {
-  const [searchMessage, setSearchMessage] = useState<string | null>(null);
-  const openInternetSearch = async () => {
-    setSearchMessage("در حال آماده‌سازی جست‌وجو…");
-    try {
-      const outcome = await api.openInternetSearch(item.videoPath);
-      setSearchMessage(`${outcome.message} — «${outcome.query}»`);
-    } catch (e) {
-      setSearchMessage(`آماده‌سازی جست‌وجو ناموفق بود: ${String(e)}`);
-    }
-  };
-  const state = itemProcessingState(item);
-  const detail = item.outcome ? outcomeDetail(item.outcome) : null;
-  const reason =
-    item.stageStatus.kind === "failed" || item.stageStatus.kind === "skipped"
-      ? item.stageStatus.reason
-      : null;
-  const active = item.stageStatus.kind === "inProgress";
-  const playable = isPlayableItem(item);
-  const hardsubbable = isHardsubEligible(item);
-  const actions = recoveryActions(item.recovery);
-  const hasDetails =
-    Boolean(detail) ||
-    Boolean(reason) ||
-    playable ||
-    (showActions && hardsubbable) ||
-    showSoftsub ||
-    showRedo ||
-    item.importedSubtitle != null ||
-    (item.sidecarConflicts?.length ?? 0) > 0;
-
-  return (
-    <details className="group border-b border-line/60 last:border-0">
-      <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-3 transition-colors hover:bg-surface-2/40">
-        {showActions && hardsubbable && (
-          // داخل summary است — toggle جزئیات با stop/prevent خنثی می‌شود
-          <input
-            type="checkbox"
-            className="size-3.5 shrink-0 accent-emerald-500"
-            checked={checked}
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-            }}
-            onChange={onToggle}
-            aria-label={`انتخاب ${item.videoFileName} برای زیرنویس روی تصویر`}
-          />
-        )}
-        <RowStatusIcon tone={state.tone} active={active} />
-        <span className="min-w-0 flex-1">
-          <span
-            dir="ltr"
-            className="block truncate text-start text-sm text-ink-1"
-            title={item.videoPath}
-          >
-            {item.videoFileName}
-          </span>
-          {active && (
-            <span className="mt-1.5 block h-0.5 overflow-hidden rounded-full bg-zinc-800">
-              <span className="block h-full w-1/3 animate-progress rounded-full bg-sky-400/70" />
-            </span>
-          )}
-        </span>
-        {playable && (
-          <Button
-            variant="ghost"
-            className="h-7 w-7 shrink-0 p-0"
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              void api.playVideo(item.videoPath);
-            }}
-            title="پخش با پخش‌کنندهٔ پیش‌فرض ویندوز"
-          >
-            <Play className="size-3.5" />
-          </Button>
-        )}
-        <span
-          className={`max-w-44 shrink-0 truncate rounded-md px-2 py-1 text-[11px] ${ROW_CHIP[state.tone]}`}
-          title={state.label}
-        >
-          {state.label}
-        </span>
-        {hasDetails && (
-          <ChevronDown className="size-3.5 shrink-0 text-ink-3 transition-transform group-open:rotate-180" />
-        )}
-      </summary>
-
-      {/* اقدام‌های بازیابی — فقط وقتی بک‌اند همین‌ها را مجاز کرده است */}
-      {actions.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-line/40 bg-amber-500/5 px-4 py-2 ps-10">
-          <p className="min-w-0 flex-1 text-[11px] leading-5 text-ink-2">
-            {item.recovery?.message}
-          </p>
-          {actions.includes("internetSearch") && (
-            <Button
-              className="h-7 shrink-0 px-2.5 text-[11px]"
-              onClick={(e) => {
-                e.stopPropagation();
-                void openInternetSearch();
-              }}
-              title="پرس‌وجوی آماده در Chrome — جست‌وجو خودکار ارسال نمی‌شود"
-            >
-              <Search className="size-3.5" />
-              جست‌وجو در اینترنت
-            </Button>
-          )}
-          {actions.includes("importSubtitle") && (
-            <Button
-              variant="primary"
-              className="h-7 shrink-0 px-2.5 text-[11px]"
-              onClick={(e) => {
-                e.stopPropagation();
-                onImport();
-              }}
-              title="افزودن فایل، پوشه یا ZIP زیرنویس برای همین قسمت"
-            >
-              <Captions className="size-3.5" />
-              افزودن زیرنویس
-            </Button>
-          )}
-          {searchMessage && (
-            <p className="w-full text-[11px] leading-5 text-ink-3">{searchMessage}</p>
-          )}
-        </div>
-      )}
-
-      {hasDetails && (
-        <div className="space-y-2 border-t border-line/40 bg-surface-2/20 px-4 py-3 ps-10">
-          <div className="flex flex-wrap gap-1.5">
-            {showActions && hardsubbable && (
-              <Button
-                className="h-7 px-2.5 text-[11px]"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onHardsub();
-                }}
-                title="حک کردن زیرنویس داخل تصویر — خروجی فایل جدید کنار ویدیو"
-              >
-                <Film className="size-3.5" />
-                زیرنویس روی تصویر
-              </Button>
-            )}
-            {showSoftsub && (
-              <Button
-                className="h-7 px-2.5 text-[11px]"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSoftsub();
-                }}
-                title="دانلود یا انتخاب فایل زیرنویس همراه — هم‌نام کنار ویدیو"
-              >
-                <Captions className="size-3.5" />
-                زیرنویس همراه
-              </Button>
-            )}
-            {showRedo && (
-              <Button
-                className="h-7 px-2.5 text-[11px]"
-                disabled={redoBusy}
-                loading={redoBusy}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRedo();
-                }}
-                title="زیرنویس فعلی حذف و زیرنویس تازه دانلود و از اول سینک می‌شود"
-              >
-                <RotateCcw className="size-3.5" />
-                تنظیم دوباره
-              </Button>
-            )}
-          </div>
-          {detail && <p className="text-[11px] leading-5 text-ink-3">{detail}</p>}
-          {reason && <p className="text-[11px] leading-5 text-ink-3">{reason}</p>}
-          {item.importedSubtitle && (
-            <p
-              className={
-                item.importedSubtitle.status === "matched"
-                  ? "text-[11px] leading-5 text-emerald-300/90"
-                  : "text-[11px] leading-5 text-amber-300/90"
-              }
-            >
-              {item.importedSubtitle.status === "matched"
-                ? `زیرنویس واردشده استفاده شد: ${fileBaseName(item.importedSubtitle.source)}`
-                : `زیرنویس واردشده مبهم بود — ${item.importedSubtitle.reason ?? "بدون تطبیق خودکار"}`}
-            </p>
-          )}
-          {item.sidecarConflicts?.map((conflict, index) => (
-            <p key={index} className="text-[11px] leading-5 text-ink-3">
-              فایل موجود حفظ شد: {fileBaseName(conflict.path)} — {conflict.reason}
-            </p>
-          ))}
-        </div>
-      )}
-    </details>
-  );
-}
-
-function summarySubline(summary: PipelineSummary, total: number): string {
-  if (summary.status === "cancelled") {
-    return `${faNum(total)} ویدیو — پردازش پیش از تکمیل متوقف شد.`;
-  }
-  if (summary.status === "failed") {
-    return `${faNum(total)} ویدیو — جزئیات موارد باقی‌مانده در فهرست آمده است.`;
-  }
-  return `${faNum(total)} ویدیو — ${formatDuration(summary.durationMs)}`;
-}
-
-function isFlaggedOutcome(outcome: PipelineItemSnapshot["outcome"]): boolean {
-  switch (outcome?.kind) {
-    case "failed":
-    case "outputConflict":
-    case "unchangedLowQuality":
-    case "needsReview":
-    case "needsApiKey":
-    case "keyStoreUnavailable":
-      return true;
-    default:
-      return false;
-  }
-}
-
-const RESULT_CHIPS: Array<{
-  key: keyof PipelineCounts;
-  label: string;
-  tone: ProcessingTone;
-}> = [
-  { key: "synced", label: "سینک شد", tone: "success" },
-  { key: "softsubbed", label: "زیرنویس کنار فایل", tone: "success" },
-  { key: "hardsubbed", label: "زیرنویس روی تصویر", tone: "info" },
-  { key: "alreadySynced", label: "از قبل آماده", tone: "success" },
-  { key: "unchangedLowQuality", label: "کیفیت پایین", tone: "warn" },
-  { key: "needsReview", label: "نیازمند بررسی", tone: "warn" },
-  { key: "conflicts", label: "خروجی موجود", tone: "warn" },
-  { key: "needsApiKey", label: "نیازمند تنظیم منبع", tone: "warn" },
-  { key: "keyStoreUnavailable", label: "خطای دسترسی", tone: "danger" },
-  { key: "skipped", label: "انجام نشد", tone: "neutral" },
-  { key: "failed", label: "ناموفق", tone: "danger" },
-];
-
-function ResultChips({ counts }: { counts: PipelineCounts }) {
-  const visible = RESULT_CHIPS.filter(({ key }) => counts[key] > 0);
-  if (visible.length === 0) return null;
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {visible.map(({ key, label, tone }) => (
-        <span
-          key={key}
-          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] ${ROW_CHIP[tone]}`}
-        >
-          <span>{label}</span>
-          <span className="font-bold">{faNum(counts[key])}</span>
-        </span>
-      ))}
-    </div>
-  );
+  return <Info className="mt-0.5 size-5 shrink-0 text-ink-2" />;
 }
 
 function AdvancedSummary({ summary }: { summary: PipelineSummary }) {
@@ -1331,10 +920,4 @@ function formatEta(seconds: number): string {
   if (m < 60) return `${faNum(m)} دقیقه`;
   const h = Math.floor(m / 60);
   return `${faNum(h)} ساعت و ${faNum(m % 60)} دقیقه`;
-}
-
-function errorText(error: unknown): string {
-  if (typeof error === "string") return error;
-  if (error instanceof Error) return error.message;
-  return String(error);
 }

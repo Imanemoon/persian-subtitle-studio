@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Film,
   Info,
@@ -8,11 +9,10 @@ import {
   Square,
 } from "lucide-react";
 import { Button, Card } from "../ui";
-import { Home } from "lucide-react";
 import { useHardsub } from "../../hooks/useHardsub";
 import { useTaskFocus } from "../../hooks/useTaskFocus";
 import type { PageId } from "../../types";
-import { faNum, formatDuration } from "../../lib/format";
+import { faNum } from "../../lib/format";
 import type { HardsubCounts, HardsubItemStatus } from "../../types/hardsub";
 
 type Tone = "neutral" | "success" | "warn" | "danger" | "info";
@@ -156,8 +156,8 @@ export function HardsubPanel({
               }}
               title="بازگشت به خانه — تسک در پس‌زمینه ادامه می‌یابد"
             >
-              <Home className="size-3.5" />
-              خانه
+              <ArrowRight className="size-3.5" />
+              بازگشت
             </Button>
             {runActive && (
               <Button
@@ -236,11 +236,6 @@ export function HardsubPanel({
         </Card>
       )}
 
-      {summary && !runActive && summary.durationMs > 0 && (
-        <p className="text-center text-xs text-ink-3">
-          مدت اجرا: {formatDuration(summary.durationMs)}
-        </p>
-      )}
     </div>
   );
 }
