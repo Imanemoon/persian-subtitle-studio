@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { PageId } from "../types";
+import { useTaskFocus } from "../hooks/useTaskFocus";
 import { useUpdater } from "../hooks/useUpdater";
 import { UpdateModal } from "./update/UpdateModal";
 
@@ -33,12 +34,23 @@ export function Header({
   page: PageId;
 }) {
   const { state, checking, actionError, manualCheck, openReleasePage } = useUpdater();
+  const { focus, setFocus } = useTaskFocus();
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const updateAvailable = state?.status === "updateAvailable";
+
+  /**
+   * از هر صفحه‌ای به Home برمی‌گردد. اگر کاربر همین حالا داخل نمای یک تسک
+   * (نتایج/هاردساب) است، فقط همان نما را می‌بندد؛ پردازش پس‌زمینه متوقف نمی‌شود.
+   */
+  const goHome = () => {
+    if (page === "home" && focus !== null) setFocus(null);
+    onNavigate("home");
+  };
+
   return (
     <header className="relative z-30 flex h-14 shrink-0 items-center justify-between border-b border-line bg-surface-1 px-4">
       <button
-        onClick={() => onNavigate("home")}
+        onClick={goHome}
         className="flex items-center gap-2.5 rounded-lg px-1.5 py-1 transition-colors hover:bg-surface-2"
         title="خانه"
       >
@@ -67,7 +79,7 @@ export function Header({
               title={title}
               aria-label={title}
               aria-current={active ? "page" : undefined}
-              onClick={() => onNavigate(id)}
+              onClick={() => (id === "home" ? goHome() : onNavigate(id))}
               className={`flex h-9 items-center gap-2 rounded-lg px-2.5 transition-colors ${
                 active
                   ? "bg-surface-2 text-ink-1"

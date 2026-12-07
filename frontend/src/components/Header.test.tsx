@@ -1,7 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Header } from "./Header";
 import type { PageId } from "../types";
+
+const focusState = vi.hoisted(() => ({
+  focus: null as "pipeline" | "hardsub" | null,
+  setFocus: vi.fn(),
+}));
 
 vi.mock("../hooks/useUpdater", () => ({
   useUpdater: () => ({
@@ -12,6 +17,18 @@ vi.mock("../hooks/useUpdater", () => ({
     openReleasePage: vi.fn(),
   }),
 }));
+
+vi.mock("../hooks/useTaskFocus", () => ({
+  useTaskFocus: () => ({
+    focus: focusState.focus,
+    setFocus: focusState.setFocus,
+  }),
+}));
+
+beforeEach(() => {
+  focusState.focus = null;
+  focusState.setFocus.mockReset();
+});
 
 describe("Header global navigation", () => {
   it("offers Home from every section and marks the active destination", () => {
@@ -54,5 +71,15 @@ describe("Header global navigation", () => {
     expect(
       screen.getByRole("button", { name: "تاریخچهٔ پردازش" }),
     ).toHaveAttribute("aria-current", "page");
+  });
+
+  it("leaves a Home task view without cancelling the background task", () => {
+    focusState.focus = "pipeline";
+    const onNavigate = vi.fn();
+    render(<Header onNavigate={onNavigate} page="home" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "خانه" }));
+    expect(focusState.setFocus).toHaveBeenCalledWith(null);
+    expect(onNavigate).toHaveBeenCalledWith("home");
   });
 });
