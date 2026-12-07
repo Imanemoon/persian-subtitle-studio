@@ -57,15 +57,17 @@ export function Header({
             <button
               key={id}
               title={title}
+              aria-label={title}
               aria-current={active ? "page" : undefined}
               onClick={() => onNavigate(id)}
-              className={`flex size-9 items-center justify-center rounded-lg transition-colors ${
+              className={`flex h-9 items-center gap-2 rounded-lg px-2.5 transition-colors ${
                 active
                   ? "bg-surface-2 text-ink-1"
                   : "text-ink-2 hover:bg-surface-2 hover:text-ink-1"
               }`}
             >
               <Icon className="size-4.5" />
+              <span className="hidden text-xs sm:inline">{title}</span>
             </button>
           );
         })}

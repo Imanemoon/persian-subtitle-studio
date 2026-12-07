@@ -48,12 +48,28 @@ export interface InternetSearchOutcome {
   message: string;
 }
 
+/** یک مسیر رهاشدهٔ ردشده — قرینه commands::scan::DroppedPathIssue */
+export interface DroppedPathIssue {
+  path: string;
+  reason: string;
+}
+
+/** تفکیک مسیرهای رهاشده — قرینه commands::scan::DroppedPaths */
+export interface DroppedPaths {
+  videos: string[];
+  folders: string[];
+  rejected: DroppedPathIssue[];
+}
+
 export const api = {
   getLibrary: () => invoke<VideoEntry[]>("get_library"),
   getLastScan: () => invoke<ScanSummary | null>("get_last_scan"),
   isScanning: () => invoke<boolean>("is_scanning"),
   startScan: (root: string) => invoke<void>("start_scan", { root }),
   stopScan: () => invoke<boolean>("stop_scan"),
+  /** تفکیک مسیرهای رهاشده در پنجره — فایل ویدیویی، پوشه و موارد ردشده */
+  classifyDroppedPaths: (paths: string[]) =>
+    invoke<DroppedPaths>("classify_dropped_paths", { paths }),
 
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) =>

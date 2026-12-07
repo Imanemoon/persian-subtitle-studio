@@ -47,12 +47,44 @@ export const PIPELINE_STAGE_LABELS: Record<PipelineStage, string> = {
 };
 
 export const PIPELINE_STATUS_LABELS: Record<PipelineStatus, string> = {
-  running: "در حال اجرا",
-  awaitingDecision: "منتظر تصمیم شما",
-  completed: "کامل شد",
-  cancelled: "لغو شد",
+  running: "در حال پردازش",
+  awaitingDecision: "منتظر انتخاب شما",
+  completed: "پایان‌یافته",
+  cancelled: "متوقف‌شده",
   failed: "ناموفق",
 };
+
+/**
+ * برچسب مرحله برای کاربر — گروه‌بندی انسانی به‌جای نام داخلی مراحل pipeline.
+ * جزئیات دقیق فقط در گزارش/لاگ باقی می‌ماند.
+ */
+export function friendlyStageLabel(stage: PipelineStage | undefined): string {
+  switch (stage) {
+    case "validating":
+    case "scanning":
+      return "بررسی ویدیوها";
+    case "evaluatingExisting":
+      return "بررسی زیرنویس‌های موجود";
+    case "analyzing":
+      return "تحلیل ویدیوها";
+    case "extracting":
+      return "آماده‌سازی زیرنویس";
+    case "downloading":
+    case "planningArchives":
+    case "extractingArchives":
+    case "providerSearch":
+    case "selectingSyncInput":
+      return "جست‌وجوی زیرنویس";
+    case "syncing":
+      return "هم‌زمان‌سازی";
+    case "finalizing":
+      return "ذخیرهٔ خروجی";
+    case "done":
+      return "پایان";
+    default:
+      return "در حال پردازش";
+  }
+}
 
 type BadgeTone = "neutral" | "success" | "warn" | "danger" | "info";
 
@@ -85,27 +117,27 @@ export function outcomeBadge(outcome: ItemOutcome): {
     case "synced":
       return { tone: "success", label: "سینک شد" };
     case "softSubbed":
-      return { tone: "success", label: "SoftSub شد" };
+      return { tone: "success", label: "زیرنویس کنار فایل" };
     case "hardsubbed":
-      return { tone: "info", label: "زیرنویس داخل تصویر (هاردساب)" };
+      return { tone: "info", label: "زیرنویس روی تصویر" };
     case "alreadySynced":
-      return { tone: "success", label: "از قبل سینک‌شده" };
+      return { tone: "success", label: "از قبل آماده" };
     case "unchangedLowQuality":
-      return { tone: "info", label: "کیفیت پایین — دست‌نخورده ماند" };
+      return { tone: "warn", label: "کیفیت پایین — بررسی کن" };
     case "needsReview":
       return { tone: "warn", label: "نیازمند بررسی" };
     case "needsApiKey":
-      return { tone: "warn", label: "نیازمند کلید API" };
+      return { tone: "warn", label: "نیازمند تنظیم منبع" };
     case "keyStoreUnavailable":
-      return { tone: "danger", label: "خطای مخزن کلید" };
+      return { tone: "danger", label: "دسترسی ممکن نشد" };
     case "outputConflict":
-      return { tone: "warn", label: "تعارض — هر دو فایل حفظ شد" };
+      return { tone: "warn", label: "فایل خروجی از قبل موجود است" };
     case "skipped":
-      return { tone: "neutral", label: "پرش شد" };
+      return { tone: "neutral", label: "انجام نشد" };
     case "failed":
       return { tone: "danger", label: "ناموفق" };
     case "cancelled":
-      return { tone: "neutral", label: "لغو شد" };
+      return { tone: "neutral", label: "متوقف شد" };
   }
 }
 
@@ -186,7 +218,7 @@ export function outcomeDetail(outcome: ItemOutcome): string | null {
       return name ? `زیرنویس فارسی داخل ${name} قرار گرفت` : "زیرنویس فارسی داخل ویدیو قرار گرفت";
     }
     case "hardsubbed":
-      return "زیرنویس فارسی داخل تصویر حک شده است؛ از اقدام «افزودن زیرنویس چسبیده» می‌توانید دانلود یا فایل محلی را هم‌نام ویدیو کنارش قرار دهید.";
+      return "زیرنویس فارسی داخل تصویر حک شده است؛ می‌توانید برای همان ویدیو زیرنویس همراه هم اضافه کنید.";
     case "outputConflict": {
       const name = fileBaseName(outcome.preservedPath);
       return name
@@ -195,7 +227,9 @@ export function outcomeDetail(outcome: ItemOutcome): string | null {
     }
     case "keyStoreUnavailable": {
       const reason = text(outcome.reason);
-      return reason ? `مخزن کلید خطا داد: ${reason}` : "مخزن کلید خطا داد.";
+      return reason
+        ? `دسترسی به منبع ممکن نشد: ${reason}`
+        : "دسترسی به منبع ممکن نشد.";
     }
     case "skipped":
     case "failed":
