@@ -27,16 +27,20 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Use Node 20
+      - name: Use Node 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+
+      - name: Frontend tests
+        working-directory: frontend
+        run: npm test
 
       - name: Tests before release
         working-directory: src-tauri
