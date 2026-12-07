@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScanSummary, VideoEntry } from "../types";
+import type { PipelineSummary } from "../types/pipeline";
 import { Home } from "./Home";
 
 const mocks = vi.hoisted(() => {
@@ -40,7 +41,7 @@ const mocks = vi.hoisted(() => {
     },
     pipeline: {
       runActive: false,
-      summary: null,
+      summary: null as PipelineSummary | null,
       busy: false,
       startPipeline,
       actionError: null as string | null,
@@ -310,5 +311,44 @@ describe("Home intake", () => {
     );
     expect(screen.getByText(/«EmptySeries» ویدیویی پیدا نشد/)).toBeInTheDocument();
     expect(mocks.startPipeline).not.toHaveBeenCalled();
+  });
+
+  it("keeps the last processing result reachable from the empty home view", () => {
+    mocks.pipeline.summary = {
+      runId: "last-run",
+      status: "completed",
+      cancelled: false,
+      counts: {
+        analyzed: 0,
+        extracted: 0,
+        downloaded: 0,
+        archivesPlaced: 0,
+        synced: 1,
+        softsubbed: 0,
+        hardsubbed: 0,
+        unchangedLowQuality: 0,
+        needsReview: 0,
+        providerDownloaded: 0,
+        alreadySynced: 0,
+        conflicts: 0,
+        needsApiKey: 0,
+        keyStoreUnavailable: 0,
+        skipped: 0,
+        failed: 0,
+        decisionsPending: 0,
+      },
+      items: [],
+      invalidSelections: [],
+      stagedPaths: [],
+      warnings: [],
+      durationMs: 1000,
+      ephemeral: false,
+    };
+    renderHome();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /نتیجهٔ آخرین پردازش/ }),
+    );
+    expect(mocks.setFocus).toHaveBeenCalledWith("pipeline");
   });
 });

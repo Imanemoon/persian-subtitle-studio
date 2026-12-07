@@ -9,6 +9,7 @@ import {
   Save,
   Search,
   Trash2,
+  X,
 } from "lucide-react";
 import { api } from "../lib/api";
 import { Button } from "../components/ui";
@@ -98,6 +99,12 @@ export function EditorPage({
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 5_000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const pickAndLoad = async () => {
     // ویرایش ذخیره‌نشده با بازکردن فایل جدید دور نمی‌ریزد — تصمیم با کاربر است
@@ -269,10 +276,18 @@ export function EditorPage({
         </p>
       )}
       {notice && (
-        <p className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs leading-5 text-emerald-400">
+        <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs leading-5 text-emerald-400">
           <Check className="mt-0.5 size-4 shrink-0" />
-          <span className="break-all">{notice}</span>
-        </p>
+          <span className="min-w-0 flex-1 break-all">{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="بستن پیام"
+            className="shrink-0 rounded-md p-1 transition-colors hover:bg-black/20"
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
       )}
 
       {path && (

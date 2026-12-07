@@ -1,14 +1,17 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   PipelineCounts,
   PipelineItemSnapshot,
+  PipelineSnapshot,
   PipelineSummary,
 } from "../../types/pipeline";
 import { PipelinePanel } from "./PipelinePanel";
 
 const mocks = vi.hoisted(() => ({
   summary: null as PipelineSummary | null,
+  snapshot: null as PipelineSnapshot | null,
+  runActive: false,
   items: [] as PipelineItemSnapshot[],
   startPipeline: vi.fn(async () => true),
   resolveDecision: vi.fn(async () => {}),
@@ -21,11 +24,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../../hooks/usePipeline", () => ({
   usePipeline: () => ({
-    snapshot: null,
+    snapshot: mocks.snapshot,
     items: mocks.items,
     decision: null,
     summary: mocks.summary,
-    runActive: false,
+    runActive: mocks.runActive,
     busy: false,
     actionError: null,
     startPipeline: mocks.startPipeline,
@@ -137,6 +140,8 @@ function baseItem(
 describe("PipelinePanel processing list", () => {
   beforeEach(() => {
     mocks.summary = null;
+    mocks.snapshot = null;
+    mocks.runActive = false;
     mocks.items = [];
     vi.clearAllMocks();
   });
@@ -215,7 +220,7 @@ describe("PipelinePanel processing list", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("keeps a play action and result counts for successful videos", () => {
+  it("keeps a play action for a successful video", () => {
     const items = [
       baseItem({
         videoPath: "C:\\Media\\Ready.mkv",
@@ -228,9 +233,74 @@ describe("PipelinePanel processing list", () => {
     render(<PipelinePanel onNavigate={vi.fn()} />);
 
     expect(
-      screen.getByRole("button", { name: "پخش ویدیو" }),
+      screen.getByRole("button", { name: "پخش" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("ویدیوها آماده‌اند")).toBeInTheDocument();
+    expect(screen.getByText("همه‌چیز آماده است")).toBeInTheDocument();
     expect(screen.getAllByText("سینک شد").length).toBeGreaterThan(0);
+  });
+
+  it("shows the total count once and no duration in the completion summary", () => {
+    const items = [
+      baseItem({
+        videoPath: "C:\\Media\\One.mkv",
+        videoFileName: "One.mkv",
+        outcome: { kind: "synced", outputPath: "C:\\Media\\One.fa.synced.srt" },
+      }),
+      baseItem({
+        videoPath: "C:\\Media\\Two.mkv",
+        videoFileName: "Two.mkv",
+        outcome: { kind: "softSubbed", videoPath: "C:\\Media\\Two.mkv" },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    expect(screen.getAllByText("۲ ویدیو")).toHaveLength(1);
+    expect(screen.getByText("نتایج پردازش")).toBeInTheDocument();
+    expect(screen.queryByText(/ثانیه|دقیقه/)).not.toBeInTheDocument();
+  });
+
+  it("provides a clear back action without cancelling the task", () => {
+    const items = [
+      baseItem({
+        videoPath: "C:\\Media\\Ready.mkv",
+        videoFileName: "Ready.mkv",
+        outcome: { kind: "synced", outputPath: "C:\\Media\\Ready.fa.synced.srt" },
+      }),
+    ];
+    const onNavigate = vi.fn();
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={onNavigate} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "بازگشت" }));
+    expect(mocks.setFocus).toHaveBeenCalledWith(null);
+    expect(onNavigate).toHaveBeenCalledWith("home");
+    expect(mocks.cancelPipeline).not.toHaveBeenCalled();
+  });
+
+  it("allows leaving an active processing view without cancelling it", () => {
+    mocks.runActive = true;
+    mocks.snapshot = {
+      seq: 1,
+      runId: "run-live",
+      stage: "syncing",
+      status: "running",
+      total: 2,
+      completed: 1,
+      active: 1,
+      cancelling: false,
+      currentFile: "C:\\Media\\Live.mkv",
+      counts: zeroCounts(),
+      message: "",
+    };
+    const onNavigate = vi.fn();
+    render(<PipelinePanel onNavigate={onNavigate} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "بازگشت" }));
+    expect(mocks.setFocus).toHaveBeenCalledWith(null);
+    expect(onNavigate).toHaveBeenCalledWith("home");
+    expect(mocks.cancelPipeline).not.toHaveBeenCalled();
   });
 });

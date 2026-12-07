@@ -75,27 +75,29 @@ function Shell() {
   return (
     <div dir="rtl" className="flex h-screen flex-col bg-surface-0 text-ink-1">
       <Header onNavigate={setPage} page={page} />
-      <main className="min-h-0 flex-1 overflow-y-auto">
+      <div className="flex min-h-0 flex-1 flex-col">
+        <main className="min-h-0 flex-1 overflow-y-auto">
+          <SoftsubAddModal
+            open={softsubPaths !== null}
+            paths={softsubPaths ?? []}
+            onClose={closeSoftsub}
+          />
+          {page === "setup" && <SetupPage onEnter={() => void enterApp()} />}
+          {page === "home" && <Home onNavigate={setPage} />}
+          {(page === "settings" || settingsDirty) && (
+            <div className={page === "settings" ? "" : "hidden"}>
+              <SettingsPage onDirtyChange={setSettingsDirty} />
+            </div>
+          )}
+          {(page === "editor" || editorDirty) && (
+            <div className={page === "editor" ? "" : "hidden"}>
+              <EditorPage onDirtyChange={setEditorDirty} />
+            </div>
+          )}
+          {page === "history" && <HistoryPage onNavigate={setPage} />}
+        </main>
         <TaskDock onNavigate={setPage} page={page} />
-        <SoftsubAddModal
-          open={softsubPaths !== null}
-          paths={softsubPaths ?? []}
-          onClose={closeSoftsub}
-        />
-        {page === "setup" && <SetupPage onEnter={() => void enterApp()} />}
-        {page === "home" && <Home onNavigate={setPage} />}
-        {(page === "settings" || settingsDirty) && (
-          <div className={page === "settings" ? "" : "hidden"}>
-            <SettingsPage onDirtyChange={setSettingsDirty} />
-          </div>
-        )}
-        {(page === "editor" || editorDirty) && (
-          <div className={page === "editor" ? "" : "hidden"}>
-            <EditorPage onDirtyChange={setEditorDirty} />
-          </div>
-        )}
-        {page === "history" && <HistoryPage onNavigate={setPage} />}
-      </main>
+      </div>
     </div>
   );
 }
