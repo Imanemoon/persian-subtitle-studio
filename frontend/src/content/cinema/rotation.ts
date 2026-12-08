@@ -180,7 +180,7 @@ export function saveRotationState(
   }
 }
 
-/** برای «فکت ۱۲ از ۱۰۰» — تعداد کل فکت‌های قابل نمایش. */
+/** اندازهٔ داخلی چرخه — رابط کاربری این عدد را نمایش نمی‌دهد. */
 export function totalRotatableFacts(facts: ReadonlyArray<CinemaFact>): number {
   return rotatableFacts(facts).length;
 }

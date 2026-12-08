@@ -1,10 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { CinemaFact } from "../../content/cinema/types";
-import {
-  CinemaCornerCard,
-  formatCinemaCountdown,
-} from "./CinemaCorner";
+import { CinemaCornerCard } from "./CinemaCorner";
 
 function makeFact(overrides: Partial<CinemaFact> = {}): CinemaFact {
   return {
@@ -26,14 +23,7 @@ function makeFact(overrides: Partial<CinemaFact> = {}): CinemaFact {
 
 describe("CinemaCornerCard", () => {
   it("renders RTL with the poster on the right and text on the left", () => {
-    render(
-      <CinemaCornerCard
-        fact={makeFact()}
-        seenCount={12}
-        total={100}
-        nextInMs={94_000}
-      />,
-    );
+    render(<CinemaCornerCard fact={makeFact()} />);
 
     const card = screen.getByTestId("cinema-corner");
     const poster = screen.getByTestId("cinema-poster");
@@ -48,37 +38,37 @@ describe("CinemaCornerCard", () => {
     ).toBeTruthy();
   });
 
-  it("shows title, year, category, fact, count, source, and subtle countdown", () => {
-    render(
-      <CinemaCornerCard
-        fact={makeFact()}
-        seenCount={12}
-        total={100}
-        nextInMs={94_000}
-      />,
-    );
+  it("shows title, year, category, fact and source without counts or countdown", () => {
+    render(<CinemaCornerCard fact={makeFact()} />);
 
+    const card = screen.getByTestId("cinema-corner");
     const content = screen.getByTestId("cinema-content");
+
     expect(within(content).getByText("عنوان آزمایشی فیلم")).toBeInTheDocument();
     expect(within(content).getByText(/Test Movie · ۲۰۲۴/)).toBeInTheDocument();
     expect(screen.getByText("جلوه‌های ویژه")).toBeInTheDocument();
     expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
       "این یک فکت کوتاه",
     );
-    expect(screen.getByText(/فکت ۱۲ از ۱۰۰/)).toBeInTheDocument();
-    expect(screen.getByText(/فکت بعدی در ۱:۳۴/)).toBeInTheDocument();
     expect(screen.getByText(/منبع: Test Publication/)).toBeInTheDocument();
+
+    expect(screen.queryByText(/فکت بعدی/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/بعدی در/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/فکت\s*[۰-۹]+/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/[۰-۹]+\s*از\s*[۰-۹]+/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/از\s*[۰-۹]+\s*فکت/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("cinema-progress")).not.toBeInTheDocument();
+    expect(card.querySelector(".lucide-clock")).toBeNull();
+
+    const titled = Array.from(card.querySelectorAll<HTMLElement>("[title]"));
+    for (const element of titled) {
+      expect(element.title).not.toMatch(/(فکت|از)\s*[۰-۹]+/);
+    }
   });
 
   it("uses the fallback artwork with title and year when no poster exists", () => {
-    render(
-      <CinemaCornerCard
-        fact={makeFact()}
-        seenCount={1}
-        total={100}
-        nextInMs={null}
-      />,
-    );
+    render(<CinemaCornerCard fact={makeFact()} />);
 
     const poster = screen.getByTestId("cinema-poster");
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
@@ -95,14 +85,7 @@ describe("CinemaCornerCard", () => {
         license: "Test license",
       },
     });
-    render(
-      <CinemaCornerCard
-        fact={fact}
-        seenCount={1}
-        total={100}
-        nextInMs={null}
-      />,
-    );
+    render(<CinemaCornerCard fact={fact} />);
 
     const image = screen.getByRole("img", { name: "پوستر آزمایشی" });
     fireEvent.error(image);
@@ -122,14 +105,7 @@ describe("CinemaCornerCard", () => {
         license: "CC0",
       },
     });
-    render(
-      <CinemaCornerCard
-        fact={fact}
-        seenCount={1}
-        total={100}
-        nextInMs={null}
-      />,
-    );
+    render(<CinemaCornerCard fact={fact} />);
 
     expect(
       screen.getByRole("img", { name: "پوستر آزمایشی" }),
@@ -146,9 +122,6 @@ describe("CinemaCornerCard", () => {
     render(
       <CinemaCornerCard
         fact={makeFact({ title: longTitle, fact: longFact })}
-        seenCount={99}
-        total={100}
-        nextInMs={5_000}
       />,
     );
 
@@ -160,13 +133,5 @@ describe("CinemaCornerCard", () => {
     expect(fact).toHaveClass("break-words");
     expect(fact).toHaveTextContent("این فکت عمداً طولانی است");
     expect(content).toHaveClass("min-w-0");
-  });
-
-  it("formats countdown values in Persian digits without going negative", () => {
-    expect(formatCinemaCountdown(94_000)).toBe("۱:۳۴");
-    expect(formatCinemaCountdown(120_000)).toBe("۲:۰۰");
-    expect(formatCinemaCountdown(1)).toBe("۰:۰۱");
-    expect(formatCinemaCountdown(0)).toBe("۰:۰۰");
-    expect(formatCinemaCountdown(-5_000)).toBe("۰:۰۰");
   });
 });

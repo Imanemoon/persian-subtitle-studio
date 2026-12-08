@@ -1,8 +1,6 @@
-import { useEffect, useState } from "react";
-import { Clock, Clapperboard } from "lucide-react";
+import { Clapperboard } from "lucide-react";
 import { useCinemaCorner } from "../../hooks/useCinemaCorner";
 import { CINEMA_CATEGORIES } from "../../content/cinema/categories";
-import { faNum } from "../../lib/format";
 import type { CinemaFact } from "../../content/cinema/types";
 import { PosterArt } from "./PosterArt";
 
@@ -12,72 +10,20 @@ function toPersianDigits(value: string): string {
   return value.replace(/\d/g, (digit) => PERSIAN_DIGITS[Number(digit)]);
 }
 
-/** شمارش معکوس کوتاه؛ هرگز منفی نمی‌شود. */
-export function formatCinemaCountdown(remainingMs: number): string {
-  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${toPersianDigits(String(minutes))}:${toPersianDigits(
-    String(seconds).padStart(2, "0"),
-  )}`;
-}
-
-function useCinemaCountdown(nextFactAt: number | null): number | null {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (nextFactAt === null) return;
-    let timer: number | null = null;
-
-    const stop = () => {
-      if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-    };
-    const start = () => {
-      setNow(Date.now());
-      if (timer === null) {
-        timer = window.setInterval(() => setNow(Date.now()), 1_000);
-      }
-    };
-    const sync = () => {
-      if (document.hidden) stop();
-      else start();
-    };
-
-    sync();
-    document.addEventListener("visibilitychange", sync);
-    return () => {
-      stop();
-      document.removeEventListener("visibilitychange", sync);
-    };
-  }, [nextFactAt]);
-
-  if (nextFactAt === null) return null;
-  return Math.max(0, nextFactAt - now);
-}
-
 export interface CinemaCornerCardProps {
   fact: CinemaFact;
-  seenCount: number;
-  total: number;
-  nextInMs: number | null;
 }
 
 /**
  * کارت خالص و قابل تست گوشهٔ سینما.
- * پوستر اول DOM است تا در چیدمان RTL سمت راست بنشیند؛ متن با min-w-0
- * فضای باقی‌مانده را می‌گیرد و در پنجرهٔ باریک هم می‌شکند، نه اینکه سرریز کند.
+ *
+ * تعداد فکت‌ها، شمارهٔ فکت جاری و زمان فکت بعدی عمداً هیچ‌جا نمایش داده
+ * نمی‌شوند؛ حتی در tooltip یا aria. پوستر اول DOM است تا در چیدمان RTL سمت
+ * راست بنشیند؛ متن با min-w-0 فضای باقی‌مانده را می‌گیرد و در پنجرهٔ باریک
+ * هم می‌شکند، نه اینکه سرریز کند.
  */
-export function CinemaCornerCard({
-  fact,
-  seenCount,
-  total,
-  nextInMs,
-}: CinemaCornerCardProps) {
+export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
   const category = CINEMA_CATEGORIES[fact.category];
-  const progress = total > 0 ? Math.min(100, Math.max(0, (seenCount / total) * 100)) : 0;
 
   return (
     <article
@@ -104,9 +50,6 @@ export function CinemaCornerCard({
             >
               {category.label}
             </span>
-            <span className="ms-auto shrink-0 text-[10px] tabular-nums text-ink-3">
-              فکت {faNum(seenCount)} از {faNum(total)}
-            </span>
           </div>
 
           <div className="mt-2 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -132,15 +75,7 @@ export function CinemaCornerCard({
             {fact.fact}
           </p>
 
-          <div className="mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-line/60 pt-2 text-[10px] text-ink-3">
-            {nextInMs !== null ? (
-              <span className="inline-flex shrink-0 items-center gap-1 tabular-nums">
-                <Clock className="size-3" />
-                فکت بعدی در {formatCinemaCountdown(nextInMs)}
-              </span>
-            ) : (
-              <span />
-            )}
+          <div className="mt-auto flex min-w-0 items-center justify-end border-t border-line/60 pt-2 text-[10px] text-ink-3">
             <span
               className="min-w-0 max-w-full truncate text-end opacity-80"
               title={`${fact.source.publication} — ${fact.source.title}`}
@@ -150,30 +85,15 @@ export function CinemaCornerCard({
           </div>
         </div>
       </div>
-
-      <div className="h-0.5 w-full bg-white/5" aria-hidden>
-        <div
-          className="h-full rounded-full bg-accent/70 transition-[width] duration-500"
-          style={{ width: `${progress}%` }}
-        />
-      </div>
     </article>
   );
 }
 
 /** نمایش کارت فقط در طول پردازش فعال؛ لایهٔ چرخه در سطح برنامه است. */
 export function CinemaCorner() {
-  const { currentFact, seenCount, nextFactAt, active, total } = useCinemaCorner();
-  const nextInMs = useCinemaCountdown(active ? nextFactAt : null);
+  const { currentFact, active } = useCinemaCorner();
 
   if (!active || !currentFact) return null;
 
-  return (
-    <CinemaCornerCard
-      fact={currentFact}
-      seenCount={seenCount}
-      total={total}
-      nextInMs={nextInMs}
-    />
-  );
+  return <CinemaCornerCard fact={currentFact} />;
 }

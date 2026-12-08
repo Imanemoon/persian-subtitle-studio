@@ -1,5 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CINEMA_ROTATION_STORAGE_KEY } from "../content/cinema/rotation";
 import { CinemaCornerProvider, useCinemaCorner } from "./useCinemaCorner";
 
 const mocks = vi.hoisted(() => ({
@@ -11,14 +12,14 @@ vi.mock("./usePipeline", () => ({
 }));
 
 function Probe() {
-  const { currentFact, seenCount, nextFactAt, active } = useCinemaCorner();
+  const state = useCinemaCorner();
+  const { currentFact, active } = state;
   return (
     <div
       data-testid="probe"
       data-fact={currentFact?.id ?? ""}
-      data-seen={String(seenCount)}
       data-active={active ? "1" : "0"}
-      data-next={nextFactAt === null ? "" : String(nextFactAt)}
+      data-keys={Object.keys(state).sort().join(",")}
     />
   );
 }
@@ -53,8 +54,15 @@ function currentFactId() {
   return probe().getAttribute("data-fact") ?? "";
 }
 
-function seenCount() {
-  return Number(probe().getAttribute("data-seen"));
+function storedSeenCount() {
+  const raw = window.localStorage.getItem(CINEMA_ROTATION_STORAGE_KEY);
+  if (!raw) return 0;
+  try {
+    const parsed = JSON.parse(raw) as { seenIds?: unknown };
+    return Array.isArray(parsed.seenIds) ? parsed.seenIds.length : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function setHidden(hidden: boolean) {
@@ -77,13 +85,13 @@ describe("CinemaCornerProvider lifecycle", () => {
     vi.useRealTimers();
   });
 
-  it("shows the first fact immediately and schedules a single rotation timer", () => {
+  it("shows the first fact immediately and exposes no counts or countdown", () => {
     renderProvider(true);
 
     expect(currentFactId()).not.toBe("");
-    expect(seenCount()).toBe(1);
+    expect(storedSeenCount()).toBe(1);
     expect(probe().getAttribute("data-active")).toBe("1");
-    expect(probe().getAttribute("data-next")).not.toBe("");
+    expect(probe().getAttribute("data-keys")).toBe("active,currentFact");
     expect(vi.getTimerCount()).toBe(1);
   });
 
@@ -96,7 +104,7 @@ describe("CinemaCornerProvider lifecycle", () => {
     });
 
     expect(currentFactId()).not.toBe(first);
-    expect(seenCount()).toBe(2);
+    expect(storedSeenCount()).toBe(2);
     expect(vi.getTimerCount()).toBe(1);
   });
 
@@ -107,7 +115,7 @@ describe("CinemaCornerProvider lifecycle", () => {
       vi.advanceTimersByTime(300_000);
     });
 
-    expect(seenCount()).toBe(2);
+    expect(storedSeenCount()).toBe(2);
     expect(vi.getTimerCount()).toBe(1);
   });
 
@@ -117,24 +125,23 @@ describe("CinemaCornerProvider lifecycle", () => {
     act(() => {
       vi.advanceTimersByTime(120_000);
     });
-    expect(seenCount()).toBe(2);
+    expect(storedSeenCount()).toBe(2);
     const secondFact = currentFactId();
 
     rerenderProvider(view.rerender, false);
     expect(probe().getAttribute("data-active")).toBe("0");
-    expect(probe().getAttribute("data-next")).toBe("");
     expect(currentFactId()).toBe(secondFact);
-    expect(seenCount()).toBe(2);
+    expect(storedSeenCount()).toBe(2);
     expect(vi.getTimerCount()).toBe(0);
 
     act(() => {
       vi.advanceTimersByTime(600_000);
     });
-    expect(seenCount()).toBe(2);
+    expect(storedSeenCount()).toBe(2);
 
     rerenderProvider(view.rerender, true);
     expect(probe().getAttribute("data-active")).toBe("1");
-    expect(seenCount()).toBe(3);
+    expect(storedSeenCount()).toBe(3);
     expect(currentFactId()).not.toBe(secondFact);
     expect(vi.getTimerCount()).toBe(1);
   });
@@ -158,7 +165,7 @@ describe("CinemaCornerProvider lifecycle", () => {
     act(() => {
       vi.advanceTimersByTime(120_000);
     });
-    expect(seenCount()).toBe(2);
+    expect(storedSeenCount()).toBe(2);
   });
 
   it("keeps rotating while another file is still processing", () => {
@@ -178,21 +185,21 @@ describe("CinemaCornerProvider lifecycle", () => {
     act(() => {
       vi.advanceTimersByTime(120_000);
     });
-    expect(seenCount()).toBe(2);
+    expect(storedSeenCount()).toBe(2);
   });
 
   it("pauses while the window is hidden and catches up once on restore", () => {
     setHidden(true);
     renderProvider(true);
     const first = currentFactId();
-    expect(seenCount()).toBe(1);
+    expect(storedSeenCount()).toBe(1);
     expect(vi.getTimerCount()).toBe(0);
 
     act(() => {
       vi.advanceTimersByTime(300_000);
     });
     expect(currentFactId()).toBe(first);
-    expect(seenCount()).toBe(1);
+    expect(storedSeenCount()).toBe(1);
 
     setHidden(false);
     act(() => {
@@ -203,7 +210,7 @@ describe("CinemaCornerProvider lifecycle", () => {
     });
 
     expect(currentFactId()).not.toBe(first);
-    expect(seenCount()).toBe(2);
+    expect(storedSeenCount()).toBe(2);
     expect(vi.getTimerCount()).toBe(1);
   });
 
@@ -222,11 +229,11 @@ describe("CinemaCornerProvider lifecycle", () => {
     act(() => {
       vi.advanceTimersByTime(120_000);
     });
-    expect(seenCount()).toBe(2);
+    expect(storedSeenCount()).toBe(2);
     first.unmount();
 
     renderProvider(true);
-    expect(seenCount()).toBe(3);
+    expect(storedSeenCount()).toBe(3);
     expect(currentFactId()).not.toBe("");
     expect(currentFactId()).not.toBe(veryFirstFact);
     expect(vi.getTimerCount()).toBe(1);
@@ -235,6 +242,7 @@ describe("CinemaCornerProvider lifecycle", () => {
   it("does not start the rotation when no processing is active", () => {
     renderProvider(false);
     expect(currentFactId()).toBe("");
+    expect(storedSeenCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });
 });
