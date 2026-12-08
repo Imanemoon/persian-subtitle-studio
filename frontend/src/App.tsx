@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AppDataProvider, useAppData } from "./hooks/useAppData";
 import { PipelineProvider } from "./hooks/usePipeline";
+import { CinemaCornerProvider } from "./hooks/useCinemaCorner";
 import { HardsubProvider } from "./hooks/useHardsub";
 import { TaskFocusProvider, useTaskFocus } from "./hooks/useTaskFocus";
 import { UpdateProvider } from "./hooks/useUpdater";
@@ -19,13 +20,15 @@ export default function App() {
   return (
     <AppDataProvider>
       <PipelineProvider>
-        <HardsubProvider>
-          <TaskFocusProvider>
-            <UpdateProvider>
-              <Shell />
-            </UpdateProvider>
-          </TaskFocusProvider>
-        </HardsubProvider>
+        <CinemaCornerProvider>
+          <HardsubProvider>
+            <TaskFocusProvider>
+              <UpdateProvider>
+                <Shell />
+              </UpdateProvider>
+            </TaskFocusProvider>
+          </HardsubProvider>
+        </CinemaCornerProvider>
       </PipelineProvider>
     </AppDataProvider>
   );

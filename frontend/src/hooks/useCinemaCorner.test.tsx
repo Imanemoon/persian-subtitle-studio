@@ -1,0 +1,240 @@
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CinemaCornerProvider, useCinemaCorner } from "./useCinemaCorner";
+
+const mocks = vi.hoisted(() => ({
+  runActive: false,
+}));
+
+vi.mock("./usePipeline", () => ({
+  usePipeline: () => ({ runActive: mocks.runActive }),
+}));
+
+function Probe() {
+  const { currentFact, seenCount, nextFactAt, active } = useCinemaCorner();
+  return (
+    <div
+      data-testid="probe"
+      data-fact={currentFact?.id ?? ""}
+      data-seen={String(seenCount)}
+      data-active={active ? "1" : "0"}
+      data-next={nextFactAt === null ? "" : String(nextFactAt)}
+    />
+  );
+}
+
+function renderProvider(active: boolean) {
+  mocks.runActive = active;
+  return render(
+    <CinemaCornerProvider>
+      <Probe />
+    </CinemaCornerProvider>,
+  );
+}
+
+function rerenderProvider(
+  rerender: ReturnType<typeof render>["rerender"],
+  active: boolean,
+  children = <Probe />,
+) {
+  mocks.runActive = active;
+  rerender(
+    <CinemaCornerProvider>
+      {children}
+    </CinemaCornerProvider>,
+  );
+}
+
+function probe() {
+  return screen.getByTestId("probe");
+}
+
+function currentFactId() {
+  return probe().getAttribute("data-fact") ?? "";
+}
+
+function seenCount() {
+  return Number(probe().getAttribute("data-seen"));
+}
+
+function setHidden(hidden: boolean) {
+  Object.defineProperty(document, "hidden", {
+    configurable: true,
+    get: () => hidden,
+  });
+}
+
+describe("CinemaCornerProvider lifecycle", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    window.localStorage.clear();
+    mocks.runActive = false;
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "hidden");
+    vi.useRealTimers();
+  });
+
+  it("shows the first fact immediately and schedules a single rotation timer", () => {
+    renderProvider(true);
+
+    expect(currentFactId()).not.toBe("");
+    expect(seenCount()).toBe(1);
+    expect(probe().getAttribute("data-active")).toBe("1");
+    expect(probe().getAttribute("data-next")).not.toBe("");
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("rotates to one new fact after two minutes", () => {
+    renderProvider(true);
+    const first = currentFactId();
+
+    act(() => {
+      vi.advanceTimersByTime(120_000);
+    });
+
+    expect(currentFactId()).not.toBe(first);
+    expect(seenCount()).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("advances only one fact even when the timer callback runs late", () => {
+    renderProvider(true);
+
+    act(() => {
+      vi.advanceTimersByTime(300_000);
+    });
+
+    expect(seenCount()).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("stops the timer when inactive and resumes the same cycle with an unseen fact", () => {
+    const view = renderProvider(true);
+
+    act(() => {
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(seenCount()).toBe(2);
+    const secondFact = currentFactId();
+
+    rerenderProvider(view.rerender, false);
+    expect(probe().getAttribute("data-active")).toBe("0");
+    expect(probe().getAttribute("data-next")).toBe("");
+    expect(currentFactId()).toBe(secondFact);
+    expect(seenCount()).toBe(2);
+    expect(vi.getTimerCount()).toBe(0);
+
+    act(() => {
+      vi.advanceTimersByTime(600_000);
+    });
+    expect(seenCount()).toBe(2);
+
+    rerenderProvider(view.rerender, true);
+    expect(probe().getAttribute("data-active")).toBe("1");
+    expect(seenCount()).toBe(3);
+    expect(currentFactId()).not.toBe(secondFact);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("keeps one rotation sequence when navigation rerenders the tree", () => {
+    const view = renderProvider(true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    rerenderProvider(
+      view.rerender,
+      true,
+      <>
+        <Probe />
+        <div data-testid="other-page" />
+      </>,
+    );
+
+    expect(screen.getByTestId("other-page")).toBeInTheDocument();
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(seenCount()).toBe(2);
+  });
+
+  it("keeps rotating while another file is still processing", () => {
+    const view = renderProvider(true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    rerenderProvider(
+      view.rerender,
+      true,
+      <>
+        <Probe />
+        <span>one file finished</span>
+      </>,
+    );
+    expect(vi.getTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(seenCount()).toBe(2);
+  });
+
+  it("pauses while the window is hidden and catches up once on restore", () => {
+    setHidden(true);
+    renderProvider(true);
+    const first = currentFactId();
+    expect(seenCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    act(() => {
+      vi.advanceTimersByTime(300_000);
+    });
+    expect(currentFactId()).toBe(first);
+    expect(seenCount()).toBe(1);
+
+    setHidden(false);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+
+    expect(currentFactId()).not.toBe(first);
+    expect(seenCount()).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("cleans up its timer when unmounted", () => {
+    const view = renderProvider(true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("restores the cycle across a remount and continues with unseen facts", () => {
+    const first = renderProvider(true);
+    const veryFirstFact = currentFactId();
+
+    act(() => {
+      vi.advanceTimersByTime(120_000);
+    });
+    expect(seenCount()).toBe(2);
+    first.unmount();
+
+    renderProvider(true);
+    expect(seenCount()).toBe(3);
+    expect(currentFactId()).not.toBe("");
+    expect(currentFactId()).not.toBe(veryFirstFact);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("does not start the rotation when no processing is active", () => {
+    renderProvider(false);
+    expect(currentFactId()).toBe("");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
