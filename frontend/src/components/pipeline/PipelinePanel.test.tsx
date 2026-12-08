@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   snapshot: null as PipelineSnapshot | null,
   runActive: false,
   items: [] as PipelineItemSnapshot[],
+  etaSeconds: null as number | null,
+  actionError: null as string | null,
   startPipeline: vi.fn(async () => true),
   resolveDecision: vi.fn(async () => {}),
   cancelPipeline: vi.fn(async () => {}),
@@ -30,12 +32,16 @@ vi.mock("../../hooks/usePipeline", () => ({
     summary: mocks.summary,
     runActive: mocks.runActive,
     busy: false,
-    actionError: null,
+    actionError: mocks.actionError,
     startPipeline: mocks.startPipeline,
     resolveDecision: mocks.resolveDecision,
     cancelPipeline: mocks.cancelPipeline,
     dismissSummary: mocks.dismissSummary,
   }),
+}));
+
+vi.mock("../../hooks/useStageEta", () => ({
+  useStageEta: () => mocks.etaSeconds,
 }));
 
 vi.mock("../../hooks/useHardsub", () => ({
@@ -144,6 +150,8 @@ describe("PipelinePanel processing list", () => {
     mocks.snapshot = null;
     mocks.runActive = false;
     mocks.items = [];
+    mocks.etaSeconds = null;
+    mocks.actionError = null;
     vi.clearAllMocks();
   });
 
@@ -303,5 +311,124 @@ describe("PipelinePanel processing list", () => {
     expect(mocks.setFocus).toHaveBeenCalledWith(null);
     expect(onNavigate).toHaveBeenCalledWith("home");
     expect(mocks.cancelPipeline).not.toHaveBeenCalled();
+  });
+
+  it("keeps single-video processing free of filenames and noisy counters", () => {
+    mocks.runActive = true;
+    mocks.snapshot = {
+      seq: 1,
+      runId: "run-single",
+      stage: "scanning",
+      status: "running",
+      total: 1,
+      completed: 0,
+      active: 1,
+      cancelling: false,
+      currentFile: "C:\\Media\\Secret.Name.mkv",
+      counts: zeroCounts(),
+      message: "اسکن: C:\\Media\\Secret.Name.mkv",
+    };
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    expect(screen.getByText("بررسی ویدیوها")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
+    expect(screen.queryByText(/۰ از ۱/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Secret.Name.mkv")).not.toBeInTheDocument();
+    expect(screen.queryByText(/اسکن:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/٪/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/برای این مرحله/)).not.toBeInTheDocument();
+  });
+
+  it("shows real stage progress and a reliable stage ETA beside it", () => {
+    mocks.runActive = true;
+    mocks.etaSeconds = 75;
+    mocks.snapshot = {
+      seq: 2,
+      runId: "run-batch",
+      stage: "syncing",
+      status: "running",
+      total: 4,
+      completed: 1,
+      active: 2,
+      cancelling: false,
+      currentFile: "C:\\Media\\Current.mkv",
+      counts: zeroCounts(),
+      message: "همگام‌سازی: Current.mkv",
+      stageProgress: { completed: 2, total: 4 },
+    };
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    const progress = screen.getByRole("progressbar");
+    expect(progress).toHaveAttribute("aria-valuenow", "50");
+    expect(screen.getByText("۵۰٪")).toBeInTheDocument();
+    expect(
+      screen.getByText(/حدود یک دقیقه برای این مرحله/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("۲ ویدیو هم‌زمان")).toBeInTheDocument();
+    expect(screen.queryByText(/۱ از ۴/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the stop action to the right of back in the RTL visual order", () => {
+    mocks.runActive = true;
+    mocks.snapshot = {
+      seq: 1,
+      runId: "run-order",
+      stage: "syncing",
+      status: "running",
+      total: 2,
+      completed: 1,
+      active: 1,
+      cancelling: false,
+      currentFile: "C:\\Media\\Order.mkv",
+      counts: zeroCounts(),
+      message: "",
+    };
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    const stop = screen.getByRole("button", { name: "توقف" });
+    const back = screen.getByRole("button", { name: "بازگشت" });
+    expect(
+      stop.compareDocumentPosition(back) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    fireEvent.click(stop);
+    expect(mocks.cancelPipeline).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps actionable errors visible while processing", () => {
+    mocks.runActive = true;
+    mocks.actionError = "خطای واقعی توقف پردازش";
+    mocks.snapshot = {
+      seq: 1,
+      runId: "run-error",
+      stage: "syncing",
+      status: "running",
+      total: 2,
+      completed: 1,
+      active: 1,
+      cancelling: false,
+      currentFile: null,
+      counts: zeroCounts(),
+      message: "",
+    };
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    expect(screen.getByText("خطای واقعی توقف پردازش")).toBeInTheDocument();
+  });
+
+  it("does not repeat a one-video count in the completed results header", () => {
+    const items = [
+      baseItem({
+        videoPath: "C:\\Media\\Only.mkv",
+        videoFileName: "Only.mkv",
+        outcome: { kind: "synced", outputPath: "C:\\Media\\Only.fa.srt" },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    expect(screen.queryByText("۱ ویدیو")).not.toBeInTheDocument();
+    expect(screen.getByText("نتایج پردازش")).toBeInTheDocument();
   });
 });

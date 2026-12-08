@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -10,25 +10,27 @@ import {
   Info,
   Loader2,
   Square,
+  Timer,
   XCircle,
 } from "lucide-react";
 import { Button, Card, Modal } from "../ui";
 import { ResultsList } from "./ResultsList";
 import { usePipeline } from "../../hooks/usePipeline";
 import { useHardsub } from "../../hooks/useHardsub";
+import { useStageEta } from "../../hooks/useStageEta";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { useTaskFocus } from "../../hooks/useTaskFocus";
 import { api } from "../../lib/api";
 import {
   DECISION_KIND_TEXT,
-  PIPELINE_STAGES,
   friendlyStageLabel,
   optionDetail,
   optionLabel,
 } from "../../lib/pipeline";
 import { isHardsubEligible, isHardsubbedItem } from "../../lib/processing";
 import { completionOverview, type CompletionTone } from "../../lib/results";
+import { formatStageEta } from "../../lib/eta";
 import { faNum } from "../../lib/format";
 import { fileBaseName } from "../../lib/videoFiles";
 import type {
@@ -111,9 +113,10 @@ export function PipelinePanel({
         : `${faNum(ok)} زیرنویس استخراج و به <base>.fa.srt جایگزین شد.`,
     );
   };
-  // ---- ETA اجرا: شروع run + تیک یک‌ثانیه‌ای برای به‌روزرسانی تقریب ----
-  const runStartedAt = useRef<number | null>(null);
-  const [, setEtaTick] = useState(0);
+  const status: PipelineStatus | undefined = summary?.status ?? snapshot?.status;
+  const waiting = status === "awaitingDecision" || decision !== null;
+  // تخمین فقط برای مرحلهٔ جاری و تنها با پیشرفت واقعی؛ در نبود دادهٔ کافی null.
+  const etaSeconds = useStageEta(snapshot, runActive, waiting);
   // خطای reset که داخل thread بک‌اند رخ داده (تا موفقیت دانلود هیچ چیز
   // خراب نمی‌شود) — از رویداد ops:done همان‌جا به کاربر نشان داده می‌شود
   useEffect(() => {
@@ -133,13 +136,6 @@ export function PipelinePanel({
       unlisten?.();
     };
   }, []);
-
-  useEffect(() => {
-    runStartedAt.current = runActive ? (runStartedAt.current ?? Date.now()) : null;
-    if (!runActive) return;
-    const timer = setInterval(() => setEtaTick((x) => x + 1), 1000);
-    return () => clearInterval(timer);
-  }, [runActive]);
 
   // با تصمیم تازه، انتخاب قبلی نباید روی گزینه‌های جدید بماند.
   useEffect(() => {
@@ -161,6 +157,12 @@ export function PipelinePanel({
   const eligibleCount = eligiblePaths.length;
   const checkedCount = eligiblePaths.filter((p) => checked.has(p)).length;
   const hardsubbedPaths = items.filter(isHardsubbedItem).map((item) => item.videoPath);
+  const listMeta = [
+    items.length > 1 ? `${faNum(items.length)} ویدیو` : null,
+    !summary && runActive ? "در حال پردازش" : null,
+  ]
+    .filter(Boolean)
+    .join(" — ");
 
   const toggleChecked = (path: string) => {
     setChecked((prev) => {
@@ -258,41 +260,26 @@ export function PipelinePanel({
     if (picked) await beginImport([picked]);
   };
 
-  const status: PipelineStatus | undefined = summary?.status ?? snapshot?.status;
   const counts = summary?.counts ?? snapshot?.counts;
-  const message = snapshot?.message;
-  const currentFile = snapshot?.currentFile ?? null;
   const stage = snapshot?.stage;
-  const total = summary?.items.length ?? snapshot?.total ?? 0;
-  const completed = summary
-    ? summary.items.filter((item) => item.outcome !== null).length
-    : (snapshot?.completed ?? 0);
   const active = runActive ? (snapshot?.active ?? 0) : 0;
   const cancelling = Boolean(snapshot?.cancelling);
-  const stageIndex = stage ? PIPELINE_STAGES.indexOf(stage) : -1;
-  const waiting = status === "awaitingDecision" || decision !== null;
 
-  // ---- یک عدد برای کل پیشرفت: (اندیس مرحله + کسر درون‌مرحله‌ای) / کل مراحل ----
-  const stageInnerFrac =
-    runActive && snapshot?.stageProgress && snapshot.stageProgress.total > 0
-      ? Math.min(1, snapshot.stageProgress.completed / snapshot.stageProgress.total)
-      : 0;
-  const finishedAll = total > 0 && completed >= total && !runActive;
-  const overall = finishedAll
-    ? 1
-    : stage && stageIndex >= 0
-      ? Math.min(0.99, (stageIndex + stageInnerFrac) / PIPELINE_STAGES.length)
-      : total > 0
-        ? Math.min(0.99, completed / total)
-        : 0;
-  const overallPct = Math.round(overall * 100);
-  const etaSeconds =
-    runActive && runStartedAt.current !== null && overall >= 0.05 && !waiting
-      ? Math.max(
-          0,
-          Math.round(((Date.now() - runStartedAt.current) * (1 - overall)) / overall / 1000),
-        )
+  // پیشرفت نوار فقط از شمارش واقعی همین مرحله می‌آید. نبود شمارش = نوار
+  // نامعین؛ هیچ درصدی از روی «اندیس مرحله» ساخته نمی‌شود.
+  const stageProgress = runActive ? (snapshot?.stageProgress ?? null) : null;
+  // برای یک آیتم، «۰٪ تا ۱۰۰٪» پیشرفت واقعی اما بی‌فایده‌ای است؛ نوار نامعین
+  // صادقانه‌تر از درصدی است که تا پایان مرحله صفر می‌ماند.
+  const stageRatio =
+    stageProgress &&
+    Number.isFinite(stageProgress.completed) &&
+    Number.isFinite(stageProgress.total) &&
+    stageProgress.total > 1
+      ? Math.min(1, Math.max(0, stageProgress.completed / stageProgress.total))
       : null;
+  const stagePercent =
+    stageRatio !== null && stageProgress ? Math.round(stageRatio * 100) : null;
+
   const overview =
     summary && counts ? completionOverview(summary.status, counts) : null;
   const headline = runActive
@@ -327,20 +314,11 @@ export function PipelinePanel({
               </p>
             </div>
           </div>
+          {/*
+            ترتیب DOM در RTL همان ترتیب بصری راست‌به‌چپ است: توقف اول و
+            بازگشت دوم. رفتار هر دو بدون تغییر می‌ماند.
+          */}
           <div className="flex shrink-0 items-center gap-2">
-            <Button
-              className="h-8 px-2.5 text-xs"
-              onClick={() => {
-                // ترک نمای تسک — کار در پس‌زمینه ادامه می‌یابد و از جعبهٔ
-                // اعلان‌ها دوباره باز می‌شود
-                setFocus(null);
-                onNavigate("home");
-              }}
-              title="بازگشت به خانه — پردازش در پس‌زمینه ادامه می‌یابد"
-            >
-              <ArrowRight className="size-3.5" />
-              بازگشت
-            </Button>
             {runActive && (
               <Button
                 variant="danger"
@@ -354,6 +332,19 @@ export function PipelinePanel({
                 {cancelling ? "در حال توقف" : "توقف"}
               </Button>
             )}
+            <Button
+              className="h-8 px-2.5 text-xs"
+              onClick={() => {
+                // ترک نمای تسک — کار در پس‌زمینه ادامه می‌یابد و از جعبهٔ
+                // اعلان‌ها دوباره باز می‌شود
+                setFocus(null);
+                onNavigate("home");
+              }}
+              title="بازگشت به خانه — پردازش در پس‌زمینه ادامه می‌یابد"
+            >
+              <ArrowRight className="size-3.5" />
+              بازگشت
+            </Button>
             {summary && !runActive && (
               <Button className="h-8 px-2.5 text-xs" onClick={dismissSummary}>
                 بستن
@@ -371,49 +362,54 @@ export function PipelinePanel({
 
         {runActive && (
           <div className="space-y-2.5">
-            <div className="flex items-baseline justify-between gap-3">
-              <span className="text-xs font-medium text-ink-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <span className="text-sm font-medium text-ink-2">
                 {friendlyStageLabel(stage)}
               </span>
               {etaSeconds !== null && (
-                <span className="text-[11px] text-ink-3">
-                  حدوداً {formatEta(etaSeconds)} دیگر
+                <span
+                  className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-1"
+                  title="زمان تقریبی باقی‌ماندهٔ همین مرحله"
+                >
+                  <Timer className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+                  {formatStageEta(etaSeconds)} برای این مرحله
                 </span>
               )}
             </div>
             <div className="flex items-center gap-3">
-              <div className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-800">
-                <div
-                  className={`h-full rounded-full transition-all ${
-                    cancelling ? "bg-red-400" : "bg-accent"
-                  }`}
-                  style={{ width: `${overallPct}%` }}
-                />
+              <div
+                role="progressbar"
+                aria-label="پیشرفت مرحلهٔ جاری"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={stagePercent ?? undefined}
+                className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-800"
+              >
+                {stageRatio !== null ? (
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      cancelling ? "bg-red-400" : "bg-accent"
+                    }`}
+                    style={{ width: `${Math.round(stageRatio * 100)}%` }}
+                  />
+                ) : (
+                  <div
+                    className={`h-full w-1/3 animate-progress rounded-full ${
+                      cancelling ? "bg-red-400" : "bg-accent"
+                    }`}
+                  />
+                )}
               </div>
-              <span className="min-w-12 text-end text-sm font-bold text-ink-1">
-                {faNum(overallPct)}٪
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-3">
-              <span>
-                {faNum(completed)} از {faNum(total)} ویدیو
-              </span>
-              {active > 1 && <span>{faNum(active)} ویدیو هم‌زمان</span>}
-            </div>
-            {currentFile && (
-              <div className="flex items-center gap-2 border-t border-line/60 pt-2.5">
-                <span className="shrink-0 text-[11px] text-ink-3">در حال کار روی</span>
-                <span
-                  dir="ltr"
-                  className="min-w-0 flex-1 truncate text-start font-mono text-xs text-ink-2"
-                  title={currentFile}
-                >
-                  {fileBaseName(currentFile)}
+              {stagePercent !== null && !cancelling && (
+                <span className="min-w-12 text-end text-sm font-bold text-ink-1">
+                  {faNum(stagePercent)}٪
                 </span>
+              )}
+            </div>
+            {active > 1 && (
+              <div className="text-[11px] text-ink-3">
+                {faNum(active)} ویدیو هم‌زمان
               </div>
-            )}
-            {message && (
-              <p className="text-[11px] leading-5 text-ink-3">{message}</p>
             )}
           </div>
         )}
@@ -489,10 +485,9 @@ export function PipelinePanel({
                 <h3 className="text-base font-semibold text-ink-1">
                   {summary ? "نتایج پردازش" : "ویدیوها"}
                 </h3>
-                <p className="mt-0.5 text-xs text-ink-3">
-                  {faNum(items.length)} ویدیو
-                  {!summary && runActive ? " — در حال پردازش" : ""}
-                </p>
+                {listMeta && (
+                  <p className="mt-0.5 text-xs text-ink-3">{listMeta}</p>
+                )}
               </div>
 
               {!runActive && (eligibleCount > 0 || hardsubbedPaths.length > 0) && (
@@ -910,14 +905,4 @@ function AdvancedSummary({ summary }: { summary: PipelineSummary }) {
       </details>
     </Card>
   );
-}
-
-/** نمایش تقریبی زمان باقی‌مانده — از نسبت elapsed/progress واقعی، بدون دقت کاذب. */
-function formatEta(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return `${faNum(s)} ثانیه`;
-  const m = Math.round(s / 60);
-  if (m < 60) return `${faNum(m)} دقیقه`;
-  const h = Math.floor(m / 60);
-  return `${faNum(h)} ساعت و ${faNum(m % 60)} دقیقه`;
 }
