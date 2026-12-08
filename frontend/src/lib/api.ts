@@ -251,7 +251,7 @@ export const api = {
   /** پرس‌وجوی پیشنهادی «جستجو در اینترنت» — فقط تولید متن، بدون باز کردن مرورگر */
   internetSearchQuery: (videoPath: string) =>
     invoke<string>("internet_search_query", { videoPath }),
-  /** باز کردن Chrome و قرار دادن پرس‌وجو در نوار آدرس — بدون ارسال خودکار */
+  /** باز کردن فرم محلی جست‌وجو در Chrome — پرس‌وجو قابل‌ویرایش، بدون ارسال خودکار */
   openInternetSearch: (videoPath: string) =>
     invoke<InternetSearchOutcome>("open_internet_search", { videoPath }),
 

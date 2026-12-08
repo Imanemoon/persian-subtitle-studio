@@ -132,6 +132,7 @@ function baseItem(
   return {
     stage: "done",
     stageStatus: { kind: "done" },
+    finalized: true,
     outcome: null,
     ...patch,
   };

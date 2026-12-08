@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::archive::provenance::ProvenanceRegistry;
+use crate::pipeline::types::ItemRuntime;
 use crate::state::OpsRegistry;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -41,6 +42,7 @@ fn make_item(path: &str) -> PipelineItemSnapshot {
         video_file_name: "Show.S01E01.mkv".into(),
         stage: PipelineStage::Scanning,
         stage_status: StageStatus::Done,
+        finalized: false,
         outcome: None,
         artifacts: ItemArtifacts::default(),
     }
@@ -336,4 +338,69 @@ fn item_snapshots_recovers_registered_rows() {
     assert_eq!(items[0].video_path, "C:\\v\\a.mkv");
     assert_eq!(items[1].video_path, "C:\\v\\b.mkv");
     assert_eq!(items[1].outcome, Some(ItemOutcome::AlreadySynced));
+}
+
+/// پخش فقط پس از finalized شدن همان آیتم مجاز است؛ مسیر با جداکننده/حروف
+/// مختلف هم باید همان ویدیو شناخته شود.
+#[test]
+fn playback_guard_waits_for_per_item_finalization() {
+    let state = make_state();
+    let (_guard, control) = make_control(&state, "run-play");
+    let mut item = make_item("C:\\Media\\Show.S01E01.mkv");
+    item.stage = PipelineStage::Syncing;
+    item.outcome = Some(ItemOutcome::Synced {
+        output_path: "C:\\Media\\Show.S01E01.fa.synced.srt".into(),
+    });
+    control.put_item_snapshot(item);
+
+    let blocked = playback_block_reason(&control, "c:/media/show.s01e01.MKV")
+        .expect("نتیجهٔ میان‌مرحله‌ای نباید قابل پخش باشد");
+    assert!(blocked.contains("در حال پردازش نهایی"));
+    assert!(playback_block_reason(&control, "C:\\Media\\Other.mkv").is_none());
+
+    let mut finalized = make_item("C:\\Media\\Show.S01E01.mkv");
+    finalized.stage = PipelineStage::Finalizing;
+    finalized.finalized = true;
+    finalized.outcome = Some(ItemOutcome::SoftSubbed {
+        video_path: "C:\\Media\\Show.S01E01.mkv".into(),
+    });
+    control.put_item_snapshot(finalized);
+    assert!(playback_block_reason(&control, "C:\\Media\\Show.S01E01.mkv").is_none());
+}
+
+/// snapshot باید نتیجهٔ میان‌مرحله‌ای Syncing را نهایی‌نشده و نتیجهٔ پس از
+/// جانمایی/SoftSub را نهایی اعلام کند — مبنای پنهان‌ماندن Play.
+#[test]
+fn snapshot_finalization_follows_stage_not_just_outcome() {
+    let mut rt = ItemRuntime {
+        video_path: "C:\\Media\\Show.S01E01.mkv".into(),
+        video_file_name: "Show.S01E01.mkv".into(),
+        stage: PipelineStage::Syncing,
+        stage_status: StageStatus::Done,
+        outcome: Some(ItemOutcome::Synced {
+            output_path: "C:\\Media\\Show.S01E01.fa.synced.srt".into(),
+        }),
+        artifacts: ItemArtifacts::default(),
+        sidecar_valid: Vec::new(),
+        sidecar_conflicts: Vec::new(),
+        inspection_failed: false,
+        has_sidecar: false,
+        embedded_stream_index: None,
+        generated_sync_input: false,
+        archive_sources: Vec::new(),
+    };
+    assert!(
+        !rt.snapshot().finalized,
+        "نتیجهٔ حین Syncing میان‌مرحله‌ای است"
+    );
+
+    rt.stage = PipelineStage::Finalizing;
+    assert!(rt.snapshot().finalized, "پس از Finalizing نتیجه نهایی است");
+
+    rt.stage = PipelineStage::EvaluatingExisting;
+    rt.outcome = Some(ItemOutcome::AlreadySynced);
+    assert!(
+        rt.snapshot().finalized,
+        "AlreadySynced در ارزیابی اولیه هم نتیجهٔ نهایی است"
+    );
 }

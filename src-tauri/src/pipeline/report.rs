@@ -124,6 +124,7 @@ mod tests {
                 video_file_name: "S01E01.mkv".into(),
                 stage: PipelineStage::Done,
                 stage_status: StageStatus::Done,
+                finalized: true,
                 outcome: Some(ItemOutcome::NeedsReview {
                     reason: "دو کاندیدای هم‌امتیاز".into(),
                 }),

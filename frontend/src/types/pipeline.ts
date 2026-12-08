@@ -146,6 +146,11 @@ export interface PipelineItemSnapshot extends ItemArtifacts {
   videoFileName: string;
   stage: PipelineStage;
   stageStatus: StageStatus;
+  /**
+   * تأیید نهایی بک‌اند برای همین آیتم. نتیجهٔ میان‌مرحله‌ای سینک (پیش از
+   * جانمایی/SoftSub) عمداً false است؛ پخش در آن بازه فایل را قفل می‌کند.
+   */
+  finalized: boolean;
   outcome: ItemOutcome | null;
 }
 

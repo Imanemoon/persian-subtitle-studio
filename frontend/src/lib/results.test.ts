@@ -22,6 +22,7 @@ function item(
     videoFileName: videoPath.split("\\").pop()!,
     stage: "done",
     stageStatus: { kind: "done" },
+    finalized: true,
     outcome: null,
     ...patch,
   };

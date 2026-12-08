@@ -16,8 +16,8 @@ pub fn internet_search_query(
     Ok(crate::internet_search::build_query(&entry))
 }
 
-/// باز کردن یک پنجرهٔ تازهٔ Chrome و قرار دادن پرس‌وجو در نوار آدرس —
-/// جست‌وجو خودکار ارسال نمی‌شود.
+/// باز کردن صفحهٔ محلی جست‌وجو در یک پنجرهٔ تازهٔ Chrome — پرس‌وجو از قبل
+/// پر و قابل‌ویرایش است و فقط با Enter/دکمهٔ کاربر ارسال می‌شود.
 #[tauri::command]
 pub fn open_internet_search(
     state: State<'_, AppState>,

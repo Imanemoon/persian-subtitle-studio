@@ -286,6 +286,10 @@ pub struct PipelineItemSnapshot {
     pub video_file_name: String,
     pub stage: PipelineStage,
     pub stage_status: StageStatus,
+    /// آیا نتیجهٔ نهایی همین آیتم از دید بک‌اند قطعی شده است؟ نتیجهٔ میان‌مرحله‌ای
+    /// سینک (پیش از جانمایی/SoftSub) عمداً false است تا پخش زودهنگام فایل را قفل نکند.
+    #[serde(default)]
+    pub finalized: bool,
     pub outcome: Option<ItemOutcome>,
     #[serde(flatten)]
     pub artifacts: ItemArtifacts,
@@ -488,11 +492,16 @@ pub(crate) struct ItemRuntime {
 
 impl ItemRuntime {
     pub(crate) fn snapshot(&self) -> PipelineItemSnapshot {
+        // نتیجهٔ سینک پیش از جانمایی/SoftSub فقط «میان‌مرحله‌ای» است؛ پخش در آن
+        // بازه می‌تواند فایل را قفل کند و rename نهایی را بشکند. فاز Syncing
+        // تنها جایی است که outcome میان‌مرحله‌ای منتشر می‌شود.
+        let finalized = self.outcome.is_some() && self.stage != PipelineStage::Syncing;
         PipelineItemSnapshot {
             video_path: self.video_path.clone(),
             video_file_name: self.video_file_name.clone(),
             stage: self.stage,
             stage_status: self.stage_status.clone(),
+            finalized,
             outcome: self.outcome.clone(),
             artifacts: self.artifacts.clone(),
         }

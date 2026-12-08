@@ -418,7 +418,7 @@ function ResultRow({
                 event.stopPropagation();
                 void openInternetSearch();
               }}
-              title="پرس‌وجوی آماده در Chrome — جست‌وجو خودکار ارسال نمی‌شود"
+              title="صفحهٔ جست‌وجوی قابل‌ویرایش در Chrome — جست‌وجو فقط با تأیید شما ارسال می‌شود"
             >
               <Search className="size-3.5" />
               جست‌وجو در اینترنت
