@@ -15,7 +15,6 @@ import {
   loadRotationState,
   pickNextCinemaFact,
   saveRotationState,
-  totalRotatableFacts,
   type CinemaRotationState,
 } from "../content/cinema/rotation";
 import type { CinemaFact } from "../content/cinema/types";
@@ -23,13 +22,8 @@ import type { CinemaFact } from "../content/cinema/types";
 interface CinemaCornerState {
   /** فکت جاری برای نمایش در کارت؛ فقط در طول پردازش فعال دیده می‌شود. */
   currentFact: CinemaFact | null;
-  /** تعداد فکت‌های دیده‌شده در چرخهٔ جاری. */
-  seenCount: number;
-  /** زمان انتخاب فکت بعدی (میلی‌ثانیهٔ یونیکس)؛ در حالت غیرفعال null است. */
-  nextFactAt: number | null;
   /** فقط وقتی پردازش فعال است، کارت دیده می‌شود و تایمر می‌چرخد. */
   active: boolean;
-  total: number;
 }
 
 const CinemaCornerContext = createContext<CinemaCornerState | null>(null);
@@ -40,6 +34,7 @@ const CinemaCornerContext = createContext<CinemaCornerState | null>(null);
  * یک تایمر واحد برای کل تجربهٔ پردازش؛ نه برای هر فایل و نه برای هر صفحه.
  * وضعیت چرخه در localStorage نگه داشته می‌شود، اما تنها وضعیت کمینه:
  * شناسهٔ فکت‌های دیده‌شده و آخرین فکت. هیچ متن یا رسانه‌ای ذخیره نمی‌شود.
+ * تعداد فکت‌ها و موقعیت چرخه فقط داخلی است و به رابط کاربری نمی‌رسد.
  *
  * وقتی پردازش متوقف شود، تایمر پاک می‌شود ولی چرخه ریست نمی‌شود. با شروع
  * دوبارهٔ پردازش، همان چرخه ادامه پیدا می‌کند. هنگام مخفی شدن پنجره نیز
@@ -111,12 +106,9 @@ export function CinemaCornerProvider({ children }: { children: ReactNode }) {
   const value = useMemo<CinemaCornerState>(
     () => ({
       currentFact,
-      seenCount: rotation.seenIds.length,
-      nextFactAt,
       active: runActive,
-      total: totalRotatableFacts(CINEMA_FACTS),
     }),
-    [currentFact, nextFactAt, rotation.seenIds.length, runActive],
+    [currentFact, runActive],
   );
 
   return (
