@@ -307,6 +307,10 @@ fn snapshot_seq_is_monotonic_and_reports_activity() {
     let second = control.snapshot();
 
     assert!(second.seq > first.seq, "seq باید یکنوا باشد");
+    assert!(
+        second.elapsed_ms >= first.elapsed_ms,
+        "زمان اجرا باید یکنوا باشد"
+    );
     assert_eq!(second.active, 2);
     assert!(second.cancelling);
     assert_eq!(second.current_file.as_deref(), Some("a.mkv"));

@@ -643,6 +643,7 @@ pub(crate) fn run_pipeline_body(
     let analyze_total = eligible_idxs.len() as u32;
     let mut analyze_done = 0u32;
     control.set_stage_progress(0, analyze_total);
+    emit_state(control, sink);
 
     let eligible_entries: Vec<VideoEntry> = eligible_idxs
         .iter()
@@ -670,6 +671,7 @@ pub(crate) fn run_pipeline_body(
             handled.insert(sample.path.clone());
             analyze_done += 1;
             control.set_stage_progress(analyze_done, analyze_total);
+            emit_state(control, sink);
         }
 
         let mut verdicts = Vec::with_capacity(plan.sample.len());
@@ -749,6 +751,7 @@ pub(crate) fn run_pipeline_body(
                     emit_item(control, sink, rt);
                 }
                 control.set_stage_progress(analyze_done, analyze_total);
+                emit_state(control, sink);
             }
             if skipped_rest > 0 {
                 control.push_warning(format!(
@@ -784,6 +787,7 @@ pub(crate) fn run_pipeline_body(
         }
         analyze_done += 1;
         control.set_stage_progress(analyze_done, analyze_total);
+        emit_state(control, sink);
     }
     set_counts_snapshot(control, &mut counts);
     ensure_running()?;
@@ -817,6 +821,7 @@ pub(crate) fn run_pipeline_body(
     if !extraction_plan.items.is_empty() {
         let total = extraction_plan.items.len() as u64;
         control.set_stage_progress(0, total as u32);
+        emit_state(control, sink);
         // snapshot پایه هر آیتم از قبل گرفته می‌شود تا closure «شروع» به items
         // دسترسی نداشته باشد و closure «پایان» بتواند items را mut کند —
         // دو closure هم‌زمان نمی‌توانند items را هم read و هم mut بگیرند.
@@ -890,6 +895,7 @@ pub(crate) fn run_pipeline_body(
         );
         counts.extracted += success;
         control.set_stage_progress(total as u32, total as u32);
+        emit_state(control, sink);
         if cancel.load(Ordering::SeqCst) {
             mark_all_cancelled(control);
             return Err(PipelineError::Cancelled);
@@ -1284,12 +1290,7 @@ pub(crate) fn run_pipeline_body(
     if !discovery_targets.is_empty() {
         control.set_message("بررسی زیرنویس‌های داخلی…");
         control.set_stage_progress(0, discovery_targets.len() as u32);
-        super::emit_to(
-            sink,
-            PipelineEvent::State {
-                snapshot: control.snapshot(),
-            },
-        );
+        emit_state(control, sink);
         let library = state
             .library
             .lock()
@@ -1299,12 +1300,7 @@ pub(crate) fn run_pipeline_body(
             control.set_current_file(Some(current_file.to_string()));
             control.set_message(format!("بررسی زیرنویس داخلی: {current_file}"));
             control.set_stage_progress(done as u32, total as u32);
-            super::emit_to(
-                sink,
-                PipelineEvent::State {
-                    snapshot: control.snapshot(),
-                },
-            );
+            emit_state(control, sink);
         };
         match super::discovery::discover_references(
             state,
@@ -1847,6 +1843,7 @@ pub(crate) fn run_pipeline_body(
         } else if let Some(config) = io.provider_search.as_ref() {
             let total = eligible_idxs.len() as u32;
             control.set_stage_progress(0, total);
+            emit_state(control, sink);
             // منابع بدون کلید اصلاً وارد چرخش نمی‌شوند (بدون درخواست بیهوده).
             // Podnapisi عمداً این‌جا نیست؛ دامنهٔ آن در تست واقعی DNS ندارد.
             let mut available: Vec<&str> = Vec::new();
@@ -2109,6 +2106,7 @@ pub(crate) fn run_pipeline_body(
                     }
                 }
                 control.set_stage_progress(done as u32 + 1, total);
+                emit_state(control, sink);
                 ensure_running()?;
             }
             // راهنمای یک‌بارهٔ پایان جست‌وجو — فقط وقتی هیچ زیرنویسی برای
@@ -2841,6 +2839,17 @@ fn emit_item(control: &PipelineControl, sink: &super::SinkStore, rt: &ItemRuntim
     let snapshot = rt.snapshot();
     control.put_item_snapshot(snapshot.clone());
     super::emit_to(sink, PipelineEvent::Item { item: snapshot });
+}
+
+/// انتشار snapshot وضعیت — پس از هر تغییر واقعی `stage_progress` لازم است؛
+/// در غیر این صورت ETA و درصد مرحله تا رویداد بعدی در فرانت تازه نمی‌شوند.
+fn emit_state(control: &PipelineControl, sink: &super::SinkStore) {
+    super::emit_to(
+        sink,
+        PipelineEvent::State {
+            snapshot: control.snapshot(),
+        },
+    );
 }
 
 fn sync_all(control: &PipelineControl, sink: &super::SinkStore, items: &[ItemRuntime]) {

@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => {
     pipeline: {
       runActive: false,
       summary: null as PipelineSummary | null,
+      items: [],
       busy: false,
       startPipeline,
       actionError: null as string | null,
@@ -121,6 +122,39 @@ function scanSummary(root: string): ScanSummary {
     withAnySidecar: 0,
     durationMs: 10,
     cancelled: false,
+  };
+}
+
+function completedSummary(): PipelineSummary {
+  return {
+    runId: "completed-run",
+    status: "completed",
+    cancelled: false,
+    counts: {
+      analyzed: 0,
+      extracted: 0,
+      downloaded: 0,
+      archivesPlaced: 0,
+      synced: 0,
+      softsubbed: 1,
+      hardsubbed: 0,
+      unchangedLowQuality: 0,
+      needsReview: 0,
+      providerDownloaded: 0,
+      alreadySynced: 0,
+      conflicts: 0,
+      needsApiKey: 0,
+      keyStoreUnavailable: 0,
+      skipped: 0,
+      failed: 0,
+      decisionsPending: 0,
+    },
+    items: [],
+    invalidSelections: [],
+    stagedPaths: [],
+    warnings: [],
+    durationMs: 1000,
+    ephemeral: false,
   };
 }
 
@@ -361,6 +395,27 @@ describe("Home intake", () => {
       screen.getByRole("button", { name: /نتیجهٔ آخرین پردازش/ }),
     );
     expect(mocks.setFocus).toHaveBeenCalledWith("pipeline");
+  });
+
+  it("leaves the completed pipeline view through Back without losing the summary", () => {
+    mocks.taskFocus.focus = "pipeline";
+    mocks.pipeline.summary = completedSummary();
+    const onNavigate = vi.fn();
+    render(<Home onNavigate={onNavigate} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "بازگشت" }));
+    expect(mocks.setFocus).toHaveBeenCalledWith(null);
+    expect(onNavigate).toHaveBeenCalledWith("home");
+  });
+
+  it("clears a stale task focus when the completed summary is dismissed", () => {
+    mocks.taskFocus.focus = "pipeline";
+    mocks.pipeline.summary = completedSummary();
+    const { rerender } = render(<Home onNavigate={vi.fn()} />);
+
+    mocks.pipeline.summary = null;
+    rerender(<Home onNavigate={vi.fn()} />);
+    expect(mocks.setFocus).toHaveBeenCalledWith(null);
   });
 
   it("places Cinema Corner inside the active processing view", () => {

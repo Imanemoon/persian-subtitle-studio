@@ -221,6 +221,8 @@ export interface PipelineSnapshot {
   active: number;
   /** درخواست توقف ثبت شده و worker هنوز به وضعیت پایانی نرسیده */
   cancelling: boolean;
+  /** زمان سپری‌شده از شروع run — برای تخمین کل بر اساس اجرای قبلی */
+  elapsedMs?: number;
   currentFile: string | null;
   counts: PipelineCounts;
   message: string;

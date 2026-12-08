@@ -215,7 +215,6 @@ function ResultRow({
     item.stageStatus.kind === "failed" || item.stageStatus.kind === "skipped"
       ? item.stageStatus.reason
       : null;
-  const active = item.stageStatus.kind === "inProgress";
   const playable = isPlayableItem(item);
   const hardsubbable = isHardsubEligible(item);
   const redoEligible = isRedoEligible(item);
@@ -351,11 +350,6 @@ function ResultRow({
               />
             )}
           </span>
-          {active && (
-            <span className="mt-1.5 block h-0.5 overflow-hidden rounded-full bg-zinc-800">
-              <span className="block h-full w-1/3 animate-progress rounded-full bg-sky-400/70" />
-            </span>
-          )}
         </span>
 
         <span

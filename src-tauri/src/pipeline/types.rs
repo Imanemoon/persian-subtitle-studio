@@ -349,6 +349,9 @@ pub struct PipelineSnapshot {
     /// درخواست توقف ثبت شده و worker هنوز به وضعیت پایانی نرسیده است.
     #[serde(default)]
     pub cancelling: bool,
+    /// زمان سپری‌شده از شروع run (میلی‌ثانیه) — مبنای ETA تاریخی/کل.
+    #[serde(default)]
+    pub elapsed_ms: u64,
     pub current_file: Option<String>,
     pub counts: PipelineCounts,
     pub message: String,

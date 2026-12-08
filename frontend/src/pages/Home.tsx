@@ -140,6 +140,12 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  // اگر خلاصه/اجرای تسک دیگر وجود ندارد، فوکوس کهنه نباید کاربر را در
+  // نمای خالی پردازش نگه دارد (مثلاً پس از Close یا پایان حالت تسک).
+  useEffect(() => {
+    if (focus === "pipeline" && !runActive && !summary) setFocus(null);
+  }, [focus, runActive, setFocus, summary]);
+
   const scanFolderAndWait = useCallback(
     (root: string) =>
       new Promise<ScanSummary | null>((resolve, reject) => {

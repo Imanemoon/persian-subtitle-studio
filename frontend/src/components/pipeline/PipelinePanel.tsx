@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
-  ArrowRight,
+  ArrowLeft,
   Captions,
   CheckCircle2,
   ChevronDown,
@@ -18,6 +18,7 @@ import { ResultsList } from "./ResultsList";
 import { usePipeline } from "../../hooks/usePipeline";
 import { useHardsub } from "../../hooks/useHardsub";
 import { useStageEta } from "../../hooks/useStageEta";
+import { usePriorRunEta } from "../../hooks/usePriorRunEta";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { useTaskFocus } from "../../hooks/useTaskFocus";
@@ -117,6 +118,15 @@ export function PipelinePanel({
   const waiting = status === "awaitingDecision" || decision !== null;
   // تخمین فقط برای مرحلهٔ جاری و تنها با پیشرفت واقعی؛ در نبود دادهٔ کافی null.
   const etaSeconds = useStageEta(snapshot, runActive, waiting);
+  // fallback کل برای تک‌فایل: مدت واقعی اجرای قبلی همان فایل، وقتی نرخ
+  // مرحلهٔ جاری هنوز قابل استخراج نیست.
+  const priorRunEta = usePriorRunEta(
+    snapshot,
+    items,
+    etaSeconds,
+    runActive,
+    waiting,
+  );
   // خطای reset که داخل thread بک‌اند رخ داده (تا موفقیت دانلود هیچ چیز
   // خراب نمی‌شود) — از رویداد ops:done همان‌جا به کاربر نشان داده می‌شود
   useEffect(() => {
@@ -268,13 +278,15 @@ export function PipelinePanel({
   // پیشرفت نوار فقط از شمارش واقعی همین مرحله می‌آید. نبود شمارش = نوار
   // نامعین؛ هیچ درصدی از روی «اندیس مرحله» ساخته نمی‌شود.
   const stageProgress = runActive ? (snapshot?.stageProgress ?? null) : null;
-  // برای یک آیتم، «۰٪ تا ۱۰۰٪» پیشرفت واقعی اما بی‌فایده‌ای است؛ نوار نامعین
-  // صادقانه‌تر از درصدی است که تا پایان مرحله صفر می‌ماند.
+  // هر denominator معتبر ≥۱ یک اندازه‌گیری واقعی است؛ حتی ۰ از ۱ هم
+  // «هنوز تمام نشده» را صادقانه نشان می‌دهد. نبود شمارش = نامعین.
   const stageRatio =
     stageProgress &&
     Number.isFinite(stageProgress.completed) &&
     Number.isFinite(stageProgress.total) &&
-    stageProgress.total > 1
+    stageProgress.total >= 1 &&
+    stageProgress.completed >= 0 &&
+    stageProgress.completed <= stageProgress.total
       ? Math.min(1, Math.max(0, stageProgress.completed / stageProgress.total))
       : null;
   const stagePercent =
@@ -321,6 +333,7 @@ export function PipelinePanel({
           <div className="flex shrink-0 items-center gap-2">
             {runActive && (
               <Button
+                type="button"
                 variant="danger"
                 className="h-8 px-2.5 text-xs"
                 onClick={() => void cancelPipeline()}
@@ -333,20 +346,26 @@ export function PipelinePanel({
               </Button>
             )}
             <Button
+              type="button"
               className="h-8 px-2.5 text-xs"
               onClick={() => {
                 // ترک نمای تسک — کار در پس‌زمینه ادامه می‌یابد و از جعبهٔ
-                // اعلان‌ها دوباره باز می‌شود
+                // اعلان‌ها دوباره باز می‌شود. خلاصهٔ پایان عمداً dismiss
+                // نمی‌شود تا «بازگشت» و «بستن» دو رفتار روشن داشته باشند.
                 setFocus(null);
                 onNavigate("home");
               }}
               title="بازگشت به خانه — پردازش در پس‌زمینه ادامه می‌یابد"
             >
-              <ArrowRight className="size-3.5" />
+              <ArrowLeft className="size-3.5" />
               بازگشت
             </Button>
             {summary && !runActive && (
-              <Button className="h-8 px-2.5 text-xs" onClick={dismissSummary}>
+              <Button
+                type="button"
+                className="h-8 px-2.5 text-xs"
+                onClick={dismissSummary}
+              >
                 بستن
               </Button>
             )}
@@ -366,7 +385,7 @@ export function PipelinePanel({
               <span className="text-sm font-medium text-ink-2">
                 {friendlyStageLabel(stage)}
               </span>
-              {etaSeconds !== null && (
+              {etaSeconds !== null ? (
                 <span
                   className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-1"
                   title="زمان تقریبی باقی‌ماندهٔ همین مرحله"
@@ -374,7 +393,18 @@ export function PipelinePanel({
                   <Timer className="size-3.5 shrink-0 text-ink-3" aria-hidden />
                   {formatStageEta(etaSeconds)} برای این مرحله
                 </span>
-              )}
+              ) : priorRunEta !== null ? (
+                <span
+                  className="inline-flex flex-wrap items-center gap-x-1.5 text-sm font-semibold text-ink-1"
+                  title="تخمین کل بر اساس مدت اجرای قبلی همین فایل"
+                >
+                  <Timer className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+                  {formatStageEta(priorRunEta.seconds)} برای کل پردازش
+                  <span className="text-[10px] font-normal text-ink-3">
+                    بر اساس اجرای قبلی
+                  </span>
+                </span>
+              ) : null}
             </div>
             <div className="flex items-center gap-3">
               <div

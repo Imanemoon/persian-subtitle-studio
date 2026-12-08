@@ -66,14 +66,23 @@ describe("stage ETA estimation", () => {
     expect(estimates[2]).toBe(18);
   });
 
-  it("never estimates for a stage with fewer than three items", () => {
+  it("never invents a rate for a single-item stage", () => {
+    const estimates = run([
+      { at: 0, completed: 0, total: 1 },
+      { at: 12_000, completed: 1, total: 1 },
+    ]);
+
+    expect(estimates).toEqual([null, null]);
+  });
+
+  it("shows a stage estimate after the first real item when the stage has two items", () => {
     const estimates = run([
       { at: 0, completed: 0, total: 2 },
       { at: 12_000, completed: 1, total: 2 },
-      { at: 24_000, completed: 2, total: 2 },
     ]);
 
-    expect(estimates).toEqual([null, null, null]);
+    expect(estimates[0]).toBeNull();
+    expect(estimates[1]).toBe(12);
   });
 
   it("waits for the minimum observation window even with two samples", () => {
@@ -140,14 +149,14 @@ describe("stage ETA estimation", () => {
       progress: { completed: 1, total: 4 },
       nowMs: 30_000,
     });
-    expect(stageBFirst.estimateSeconds).toBeNull();
+    expect(stageBFirst.estimateSeconds).toBe(60);
 
     const stageBSecond = observe(stageBFirst.tracker, {
       stage: "finalizing",
       progress: { completed: 2, total: 4 },
       nowMs: 50_000,
     });
-    expect(stageBSecond.estimateSeconds).toBe(40);
+    expect(stageBSecond.estimateSeconds).toBe(52);
   });
 
   it("smooths sharp rate changes instead of jumping directly to the raw estimate", () => {
@@ -166,7 +175,7 @@ describe("stage ETA estimation", () => {
       progress: { completed: 2, total: 6 },
       nowMs: 20_000,
     });
-    expect(before.estimateSeconds).toBe(40);
+    expect(before.estimateSeconds).toBe(46);
 
     const afterFastItem = observe(before.tracker, {
       progress: { completed: 3, total: 6 },
@@ -190,8 +199,8 @@ describe("stage ETA estimation", () => {
     ]);
 
     expect(estimates[0]).toBeNull();
-    expect(estimates[1]).toBeNull();
-    expect(estimates[2]).toBe(25);
+    expect(estimates[1]).toBe(35);
+    expect(estimates[2]).toBe(31);
   });
 
   it("resets when the total changes without pretending old samples still apply", () => {

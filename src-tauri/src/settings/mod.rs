@@ -699,6 +699,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// پروفایل قدیمی (که دیگر در schema نیست) نباید انتخاب مؤثر SoftSub را
+    /// بازنویسی کند؛ مقدار root مرجع است و پس از save/reload هم می‌ماند.
+    #[test]
+    fn legacy_profile_does_not_override_explicit_softsub_output_mode() {
+        let dir = unique_temp_dir("profile-output-mode");
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = serde_json::json!({
+            "activeProfileId": "builtin-default",
+            "profiles": [{
+                "id": "builtin-default",
+                "name": "پیش‌فرض",
+                "builtIn": true,
+                "processing": { "syncWorkers": 4, "subtitleOutputMode": "sidecar" }
+            }],
+            "processing": { "syncWorkers": 2, "subtitleOutputMode": "softSub" }
+        });
+        std::fs::write(
+            config_file_path(&dir),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load(&dir);
+        assert_eq!(
+            loaded.processing.subtitle_output_mode,
+            SubtitleOutputMode::SoftSub
+        );
+        save(&dir, &loaded).expect("save");
+        let reloaded = load(&dir);
+        assert_eq!(
+            reloaded.processing.subtitle_output_mode,
+            SubtitleOutputMode::SoftSub
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// تنظیمات قدیمی (بدون subtitleOutputMode) — فیلد جدید با پیش‌فرض SoftSub
     /// مهاجرت می‌شود و انتخاب صریح sidecar دست‌نخورده می‌ماند.
     #[test]

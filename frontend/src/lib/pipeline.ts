@@ -117,7 +117,7 @@ export function outcomeBadge(outcome: ItemOutcome): {
     case "synced":
       return { tone: "success", label: "سینک شد" };
     case "softSubbed":
-      return { tone: "success", label: "زیرنویس کنار فایل" };
+      return { tone: "success", label: "زیرنویس داخل ویدیو" };
     case "hardsubbed":
       return { tone: "info", label: "زیرنویس روی تصویر" };
     case "alreadySynced":

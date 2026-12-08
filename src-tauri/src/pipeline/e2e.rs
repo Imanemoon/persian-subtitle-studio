@@ -71,7 +71,7 @@ const FAKE_FFS_SCRIPT: &str = "@echo off\r\nsetlocal enabledelayedexpansion\r\ns
 /// (مدت نامعلوم، همان رفتار fail-closed واقعی).
 /// توجه: `shift` در cmd مقدار %0 را هم جابه‌جا می‌کند — پس `%~dp0` باید
 /// **قبل از حلقه** در متغیر ثبت شود، وگرنه به پوشهٔ ویدیو اشاره می‌کند!
-const FAKE_PROBE_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0\"\r\nset \"VID=\"\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif /i \"%~x1\"==\".mkv\" set \"VID=%~n1\"\r\nif /i \"%~x1\"==\".mp4\" set \"VID=%~n1\"\r\nshift\r\ngoto loop\r\n:done\r\necho %* | findstr /C:\"format=duration\" >nul\r\nif not errorlevel 1 goto duration\r\ntype \"%TOOLS%%VID%.probe.json\"\r\ngoto :eof\r\n:duration\r\nif exist \"%TOOLS%%VID%.duration\" type \"%TOOLS%%VID%.duration\"\r\nexit /b 0\r\n";
+const FAKE_PROBE_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0\"\r\nset \"VID=\"\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif /i \"%~x1\"==\".mkv\" set \"VID=%~n1\"\r\nif /i \"%~x1\"==\".mp4\" set \"VID=%~n1\"\r\nshift\r\ngoto loop\r\n:done\r\necho %* | findstr /C:\"format=duration\" >nul\r\nif not errorlevel 1 goto duration\r\necho %* | findstr /C:\".subsync-softsub-\" >nul\r\nif not errorlevel 1 goto postprobe\r\ntype \"%TOOLS%%VID%.probe.json\"\r\ngoto :eof\r\n:postprobe\r\nif exist \"%TOOLS%%VID%.postprobe.json\" type \"%TOOLS%%VID%.postprobe.json\"\r\ngoto :eof\r\n:duration\r\nif exist \"%TOOLS%%VID%.duration\" type \"%TOOLS%%VID%.duration\"\r\nexit /b 0\r\n";
 
 /// ffprobe شمارنده — هر فراخوانی را در `probe_calls.txt` ثبت و به probe اصلی
 /// واگذار می‌کند؛ برای سنجش تعداد کاندیداهای بررسی‌شده در کشف بین‌فایلی.
@@ -300,10 +300,24 @@ impl Harness {
             Some(probe.to_string_lossy().into_owned());
     }
 
-    /// JSON پروب برای یک ویدیو (بر اساس stem)
+    /// JSON پروب برای یک ویدیو (بر اساس stem). خروجی postprobe برای بازبینی
+    /// اجباری پس از mux نیز نوشته می‌شود: جایگزینی یک Track تعداد را حفظ
+    /// می‌کند، افزودن به ویدیوی بدون زیرنویس یک Track جدید می‌دهد.
     fn probe_json(&self, video_path: &Path, json: &str) {
         let stem = video_path.file_stem().unwrap().to_string_lossy();
         fs::write(self.tools.join(format!("{stem}.probe.json")), json).unwrap();
+        let post = if json.contains("\"index\": 3") {
+            json
+        } else {
+            JSON_ONE_FA
+        };
+        self.postprobe_json(video_path, post);
+    }
+
+    /// override خروجی ffprobe پس از mux — برای سناریوهای چند Track/شکست بازبینی.
+    fn postprobe_json(&self, video_path: &Path, json: &str) {
+        let stem = video_path.file_stem().unwrap().to_string_lossy();
+        fs::write(self.tools.join(format!("{stem}.postprobe.json")), json).unwrap();
     }
 
     /// مدت ویدیو برای ffprobe جعلی (بر اساس stem) — لازمهٔ گیت طول کشف.
@@ -622,6 +636,21 @@ fn extracted_path(video: &Path) -> PathBuf {
     ))
 }
 
+fn assert_no_softsub_workspace(video: &Path) {
+    let leftovers: Vec<String> = fs::read_dir(video.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with(".subsync-softsub-").then_some(name)
+        })
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "پوشهٔ موقت SoftSub نباید باقی بماند: {leftovers:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // سناریوهای جدید خروجی SoftSub (حالت پیش‌فرض)
 // ---------------------------------------------------------------------------
@@ -755,6 +784,41 @@ fn failed_softsub_remux_preserves_original_video_and_recovery_inputs() {
         "ورودی استخراج‌شده برای بازیابی حفظ می‌شود"
     );
     assert!(run.artifacts(&video).sync_candidate_path.is_some());
+}
+
+/// حتی اگر FFmpeg با کد صفر برگردد، خروجی بدون زیرنویس فارسی نباید نصب شود.
+#[test]
+fn failed_post_mux_validation_preserves_original_video() {
+    let h = Harness::new("softsub-postprobe-fail");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    let video = h.video("Show.S01E10.mkv");
+    h.probe_json(&video, JSON_ONE_FA);
+    h.postprobe_json(&video, JSON_NONE);
+    let before = h.video_bytes(&video);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    match run.outcome(&video) {
+        ItemOutcome::Failed { reason } => {
+            assert!(reason.contains("بازبینی خروجی SoftSub"), "{reason}");
+        }
+        other => panic!("انتظار شکست بازبینی SoftSub، دریافت: {other:?}"),
+    }
+    assert_eq!(
+        h.video_bytes(&video),
+        before,
+        "خروجی تأییدنشده هرگز نباید جای فایل اصلی را بگیرد"
+    );
+    assert!(!placed_path(&video).exists());
+    assert_no_softsub_workspace(&video);
 }
 
 #[test]
@@ -1808,6 +1872,44 @@ fn cancel_while_syncing_cleans_state_and_stale_decision_is_rejected() {
     assert!(
         resolve_decision_core(&h.state, "stale-decision-id", "stale-opt-0").is_err(),
         "resolve تصمیم کهنه باید خطا بدهد"
+    );
+}
+
+/// هر تغییر واقعی stage_progress باید به‌صورت State منتشر شود؛ وگرنه ETA و
+/// درصد مرحله در فرانت هیچ نمونه‌ای نمی‌گیرند.
+#[test]
+fn analyzing_publishes_real_stage_progress_for_eta() {
+    let h = Harness::new("progress-eta");
+    let first = h.video("Progress.One.mkv");
+    let second = h.video("Progress.Two.mkv");
+    h.probe_json(&first, JSON_NONE);
+    h.probe_json(&second, JSON_NONE);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            first.to_string_lossy().into_owned(),
+            second.to_string_lossy().into_owned(),
+        ],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    let progress: Vec<(u32, u32)> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            PipelineEvent::State { snapshot } if snapshot.stage == PipelineStage::Analyzing => {
+                snapshot.stage_progress.map(|p| (p.completed, p.total))
+            }
+            _ => None,
+        })
+        .collect();
+
+    assert!(
+        progress.contains(&(0, 2)) && progress.contains(&(1, 2)) && progress.contains(&(2, 2)),
+        "پیشرفت واقعی تحلیل باید در State منتشر شود: {progress:?}"
     );
 }
 

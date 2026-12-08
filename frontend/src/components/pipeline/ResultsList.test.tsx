@@ -31,11 +31,11 @@ function item(
   };
 }
 
-function renderList(items: PipelineItemSnapshot[]) {
+function renderList(items: PipelineItemSnapshot[], runActive = false) {
   return render(
     <ResultsList
       items={items}
-      runActive={false}
+      runActive={runActive}
       hardsubSelectMode={false}
       checked={new Set()}
       onToggleHardsub={vi.fn()}
@@ -71,6 +71,23 @@ describe("ResultsList", () => {
     const episodes = screen.getAllByText(/^قسمت /).map((el) => el.textContent);
     expect(episodes).toEqual(["قسمت ۱", "قسمت ۲", "قسمت ۳"]);
     expect(screen.getAllByRole("button", { name: "پخش" })).toHaveLength(2);
+  });
+
+  it("keeps a single main progress indicator and no per-video progress bar", () => {
+    const { container } = renderList(
+      [
+        item("C:\\Media\\Active.mkv", {
+          stage: "syncing",
+          stageStatus: { kind: "inProgress" },
+          finalized: false,
+        }),
+      ],
+      true,
+    );
+
+    expect(container.querySelector(".animate-progress")).toBeNull();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.getByText("در حال پردازش")).toBeInTheDocument();
   });
 
   it("hides Play while the backend has not finalized the item", () => {
