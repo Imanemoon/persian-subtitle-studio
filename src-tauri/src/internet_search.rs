@@ -3,8 +3,9 @@
 //! قراردادها:
 //! - پرس‌وجو فقط از متادیتای واقعی اسکن ساخته می‌شود؛ فصل/قسمت هرگز حدس زده
 //!   نمی‌شود و برای فیلم حذف می‌شود.
-//! - جست‌وجو خودکار ارسال نمی‌شود: فقط یک پنجرهٔ تازهٔ Chrome باز می‌شود، متن
-//!   در نوار آدرس قرار می‌گیرد و کاربر با Enter تأیید می‌کند.
+//! - جست‌وجو خودکار ارسال نمی‌شود: یک صفحهٔ محلی ساده با فرم قابل‌ویرایش باز
+//!   می‌شود؛ پرس‌وجو از قبل پر و فوکوس است و کاربر با Enter یا دکمهٔ «جست‌وجو»
+//!   آن را می‌فرستد. هیچ SendKeys/کلیک خودکاری روی Chrome انجام نمی‌شود.
 //! - اگر Chrome نصب نباشد، هیچ مرورگر دیگری به‌صورت پنهانی باز نمی‌شود؛
 //!   پرس‌وجو در کلیپ‌بورد کپی و پیام روشن برگردانده می‌شود.
 //! - هیچ اسکرپینگ/کلیک خودکار/دور زدن محدودیت انجام نمی‌شود.
@@ -24,7 +25,7 @@ use crate::scanner::naming::{
 #[serde(rename_all = "camelCase")]
 pub struct InternetSearchOutcome {
     pub query: String,
-    /// آیا Chrome واقعاً باز شد و متن در نوار آدرس قرار گرفت؟
+    /// آیا صفحهٔ جست‌وجو در Chrome واقعاً باز شد؟
     pub launched: bool,
     /// پیام کوتاه فارسی برای کاربر (موفق یا fallback).
     pub message: String,
@@ -122,10 +123,10 @@ pub fn chrome_path() -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// آماده‌سازی جست‌وجو در Chrome — پنجرهٔ تازه، متن در نوار آدرس، بدون Enter.
+/// باز کردن صفحهٔ محلی جست‌وجو در Chrome — فرم قابل‌ویرایش، بدون ارسال خودکار.
 ///
-/// برای Unicode (فارسی) از کلیپ‌بورد استفاده می‌شود؛ SendKeys فقط Ctrl+L/Ctrl+V
-/// می‌فرستد. کلیپ‌بورد قبلی تلاش می‌شود بازگردانده شود.
+/// صفحه هیچ JavaScript و هیچ ارسال خودکاری ندارد؛ پرس‌وجو از قبل پر و
+/// فوکوس است و فقط با Enter یا دکمهٔ «جست‌وجو» به موتور جست‌وجو می‌رود.
 pub fn launch_chrome_with_query(query: &str) -> Result<InternetSearchOutcome, String> {
     let Some(chrome) = chrome_path() else {
         let copied = copy_to_clipboard(query);
@@ -141,19 +142,18 @@ pub fn launch_chrome_with_query(query: &str) -> Result<InternetSearchOutcome, St
         });
     };
 
-    // یک پنجرهٔ تازه با صفحهٔ محلیِ عنوان‌دار باز می‌شود تا پنجرهٔ هدف دقیقاً
-    // همان باشد و به پنجره‌های موجود کاربر دست نزنیم.
+    // فایل تا زمانی که تب جست‌وجو باز است باید بماند (reload/back)؛ صفحه‌های
+    // قدیمی‌تر از یک روز در شروع جست‌وجوی بعدی پاک می‌شوند و هیچ فایلی در
+    // پوشهٔ ویدیوها ساخته نمی‌شود.
+    let temp_dir = std::env::temp_dir();
+    cleanup_stale_search_pages(&temp_dir);
     let token = format!(
         "SubSyncSearch-{}",
         crate::subtitle::extraction::unique_probe_token()
     );
-    let temp_html = std::env::temp_dir().join(format!("{token}.html"));
-    let html = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{token}</title></head>\
-         <body style=\"background:#111;color:#eee;font-family:sans-serif;padding:2rem\">\
-         پرس‌وجو در نوار آدرس آماده است؛ برای جست‌وجو Enter را بزنید.</body></html>"
-    );
-    let _ = std::fs::write(&temp_html, html);
+    let temp_html = temp_dir.join(format!("{token}.html"));
+    std::fs::write(&temp_html, render_search_page(query))
+        .map_err(|error| format!("ساخت صفحهٔ محلی جست‌وجو ناموفق بود: {error}"))?;
     let file_url = format!("file:///{}", temp_html.to_string_lossy().replace('\\', "/"));
 
     let mut command = Command::new(&chrome);
@@ -164,74 +164,105 @@ pub fn launch_chrome_with_query(query: &str) -> Result<InternetSearchOutcome, St
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command
-        .spawn()
-        .map_err(|e| format!("باز کردن Google Chrome ناموفق بود: {e}"))?;
-
-    // فرصت کوتاه برای ساخته‌شدن پنجره — سپس فقط نوار آدرس و paste.
-    std::thread::sleep(Duration::from_millis(500));
-    let prepared = prepare_address_bar(query, &token);
-    let _ = std::fs::remove_file(&temp_html);
-    if prepared {
-        Ok(InternetSearchOutcome {
+    match command.spawn() {
+        Ok(_) => Ok(InternetSearchOutcome {
             query: query.to_string(),
             launched: true,
-            message: "پرس‌وجو در نوار آدرس Chrome آماده است؛ برای جست‌وجو Enter را بزنید.".into(),
-        })
-    } else {
-        let copied = copy_to_clipboard(query);
-        Ok(InternetSearchOutcome {
-            query: query.to_string(),
-            launched: false,
-            message: if copied {
-                "Chrome باز شد اما آماده‌سازی نوار آدرس ممکن نشد؛ پرس‌وجو در کلیپ‌بورد کپی شد.".into()
-            } else {
-                "Chrome باز شد اما آماده‌سازی نوار آدرس ممکن نشد؛ پرس‌وجو را دستی وارد کنید.".into()
-            },
-        })
+            message: "صفحهٔ جست‌وجو در Chrome باز شد؛ پرس‌وجو را بررسی یا ویرایش کنید و با Enter یا دکمهٔ «جست‌وجو» بفرستید.".into(),
+        }),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp_html);
+            let copied = copy_to_clipboard(query);
+            Ok(InternetSearchOutcome {
+                query: query.to_string(),
+                launched: false,
+                message: if copied {
+                    format!("باز کردن Chrome ناموفق بود ({error})؛ پرس‌وجو در کلیپ‌بورد کپی شد.")
+                } else {
+                    format!("باز کردن Chrome ناموفق بود ({error})؛ پرس‌وجو را دستی وارد کنید.")
+                },
+            })
+        }
     }
 }
 
-/// فقط Ctrl+L و Ctrl+V روی پنجرهٔ Chrome — هیچ Enter/کلیکی ارسال نمی‌شود.
-fn prepare_address_bar(query: &str, token: &str) -> bool {
-    let script = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class SubSyncWin32 {
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+/// پاک‌سازی صفحه‌های جست‌وجوی قدیمی‌تر از یک روز — فقط فایل‌های همین قابلیت.
+fn cleanup_stale_search_pages(dir: &Path) {
+    const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("SubSyncSearch-") || !name.ends_with(".html") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE_AFTER);
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
-"@
-$old = $null
-try { $old = Get-Clipboard -Raw -ErrorAction SilentlyContinue } catch { }
-Set-Clipboard -Value $env:SUBSYNC_SEARCH_QUERY
-$p = $null
-for ($i = 0; $i -lt 24 -and -not $p; $i++) {
-  $p = Get-Process chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*$env:SUBSYNC_SEARCH_TOKEN*" } | Select-Object -First 1
-  if (-not $p) { Start-Sleep -Milliseconds 250 }
+
+/// صفحهٔ محلی جست‌وجو — پیش‌فرض‌های امن: بدون JS، بدون auto-submit، RTL.
+fn render_search_page(query: &str) -> String {
+    let template = r#"<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>جست‌وجوی زیرنویس — SubSync Studio</title>
+<style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #111318; color: #e7e9ee; font-family: Tahoma, "Segoe UI", sans-serif; }
+main { width: min(720px, calc(100% - 2rem)); }
+h1 { margin: 0 0 .5rem; font-size: 1.15rem; font-weight: 700; }
+p { margin: 0 0 1rem; color: #a7adba; font-size: .85rem; line-height: 1.9; }
+form { display: flex; gap: .5rem; }
+input { flex: 1; min-width: 0; padding: .8rem .9rem; border: 1px solid #333845; border-radius: .65rem; background: #191c23; color: #f3f4f6; font: inherit; }
+input:focus { outline: 2px solid #60a5fa; outline-offset: 1px; }
+button { padding: .8rem 1.2rem; border: 0; border-radius: .65rem; background: #3b82f6; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+button:hover { background: #2563eb; }
+.hint { margin-top: .85rem; margin-bottom: 0; color: #7d8492; font-size: .75rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>جست‌وجوی زیرنویس</h1>
+<p>پرس‌وجو را بررسی یا ویرایش کنید؛ سپس با Enter یا دکمهٔ «جست‌وجو» بفرستید. جست‌وجو به‌صورت خودکار ارسال نمی‌شود.</p>
+<form action="https://www.google.com/search" method="get">
+<input id="query" name="q" type="search" value="__QUERY__" autofocus autocomplete="off" spellcheck="false" dir="auto" aria-label="پرس‌وجوی زیرنویس">
+<button type="submit">جست‌وجو</button>
+</form>
+<p class="hint">این صفحه محلی است و فقط پرس‌وجوی تأییدشدهٔ شما را به موتور جست‌وجو می‌فرستد.</p>
+</main>
+</body>
+</html>"#;
+    template.replace("__QUERY__", &escape_html(query))
 }
-if (-not $p) { throw 'target chrome window not found' }
-[SubSyncWin32]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
-[SubSyncWin32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
-Start-Sleep -Milliseconds 350
-[System.Windows.Forms.SendKeys]::SendWait('^l')
-Start-Sleep -Milliseconds 200
-[System.Windows.Forms.SendKeys]::SendWait('^v')
-Start-Sleep -Milliseconds 250
-if ($old -ne $null) { Set-Clipboard -Value $old } else { Set-Clipboard -Value '' }
-"#;
-    run_powershell(script, Some(query), Some(token))
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 fn copy_to_clipboard(text: &str) -> bool {
     let script = "Set-Clipboard -Value $env:SUBSYNC_SEARCH_QUERY";
-    run_powershell(script, Some(text), None)
+    run_powershell(script, Some(text))
 }
 
-fn run_powershell(script: &str, query: Option<&str>, token: Option<&str>) -> bool {
+fn run_powershell(script: &str, query: Option<&str>) -> bool {
     let mut command = Command::new("powershell");
     command.args([
         "-NoProfile",
@@ -243,9 +274,6 @@ fn run_powershell(script: &str, query: Option<&str>, token: Option<&str>) -> boo
     ]);
     if let Some(query) = query {
         command.env("SUBSYNC_SEARCH_QUERY", query);
-    }
-    if let Some(token) = token {
-        command.env("SUBSYNC_SEARCH_TOKEN", token);
     }
     #[cfg(windows)]
     {
@@ -348,5 +376,53 @@ mod tests {
         let e = entry("فیلم.جدید.2024.mkv", None, None, None);
         let query = build_query(&e);
         assert!(query.contains("فیلم"), "{query}");
+    }
+
+    #[test]
+    fn search_page_is_an_editable_prefilled_form_without_auto_submit() {
+        let html = render_search_page("زیرنویس فارسی Odd Taxi قسمت 01");
+        assert!(html.contains(r#"action="https://www.google.com/search""#));
+        assert!(html.contains(r#"method="get""#));
+        assert!(html.contains(r#"name="q""#));
+        assert!(html.contains(r#"type="search""#));
+        assert!(html.contains(r#"value="زیرنویس فارسی Odd Taxi قسمت 01""#));
+        assert!(html.contains("autofocus"), "input باید فوکوس خودکار بگیرد");
+        assert!(html.contains(r#"<button type="submit">"#));
+        assert!(!html.contains("__QUERY__"));
+        // هیچ اسکریپت/ارسال خودکاری وجود ندارد — فقط فرم و تأیید کاربر.
+        assert!(!html.to_lowercase().contains("onload"));
+        assert!(!html.contains("submit()"));
+    }
+
+    #[test]
+    fn search_page_escapes_metadata_instead_of_injecting_html() {
+        let html = render_search_page("\"><script>alert('x')</script>&");
+        assert!(!html.contains("<script>"), "پرس‌وجو نباید HTML تزریق کند");
+        assert!(html.contains("&quot;&gt;&lt;script&gt;"));
+        assert!(html.contains("&amp;"));
+        assert!(!html.contains("__QUERY__"));
+    }
+
+    #[test]
+    fn cleanup_never_removes_fresh_or_unrelated_temp_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "subsync-search-cleanup-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fresh = dir.join("SubSyncSearch-fresh.html");
+        let unrelated = dir.join("user-file.html");
+        std::fs::write(&fresh, "fresh").unwrap();
+        std::fs::write(&unrelated, "keep").unwrap();
+
+        cleanup_stale_search_pages(&dir);
+
+        assert!(fresh.exists(), "صفحهٔ تازه نباید پاک شود");
+        assert!(unrelated.exists(), "فایل نامرتبط نباید پاک شود");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
