@@ -12,6 +12,7 @@ import {
 import { usePipeline } from "../../hooks/usePipeline";
 import { useHardsub } from "../../hooks/useHardsub";
 import { useTaskFocus } from "../../hooks/useTaskFocus";
+import { friendlyStageLabel } from "../../lib/pipeline";
 import { faNum } from "../../lib/format";
 import type { PageId } from "../../types";
 
@@ -85,7 +86,10 @@ export function TaskDock({
         key: `pipeline-run:${snapshot.runId}`,
         icon: <ListTree className="size-4 shrink-0 text-emerald-400" />,
         title: "پردازش در جریان است",
-        detail: `${faNum(snapshot.completed)} از ${faNum(snapshot.total)} — ${faNum(percent)}٪`,
+        detail:
+          snapshot.total > 1
+            ? `${faNum(snapshot.completed)} از ${faNum(snapshot.total)} — ${faNum(percent)}٪`
+            : friendlyStageLabel(snapshot.stage),
         tone: "running",
         running: true,
         autoDismiss: false,

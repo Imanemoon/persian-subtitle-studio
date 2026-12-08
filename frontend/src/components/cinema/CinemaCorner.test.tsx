@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { CinemaFact } from "../../content/cinema/types";
+import { CINEMA_FACTS_BY_ID } from "../../content/cinema/facts";
 import { CinemaCornerCard } from "./CinemaCorner";
 
 function makeFact(overrides: Partial<CinemaFact> = {}): CinemaFact {
@@ -73,6 +74,23 @@ describe("CinemaCornerCard", () => {
     const poster = screen.getByTestId("cinema-poster");
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(poster).toHaveTextContent("عنوان آزمایشی فیلم");
+    expect(poster).toHaveTextContent("2024");
+  });
+
+  it("renders original local key art instead of a generic gradient placeholder", () => {
+    const fact = CINEMA_FACTS_BY_ID.get("film-dune-part-two-2024");
+    expect(fact).toBeDefined();
+    render(<CinemaCornerCard fact={fact!} />);
+
+    const poster = screen.getByTestId("cinema-poster");
+    const art = within(poster).getByTestId("cinema-key-art");
+
+    expect(poster).toHaveAttribute("data-artwork-motif", "desert");
+    expect(art).toHaveAttribute("data-motif", "desert");
+    expect(poster.querySelector("svg")).not.toBeNull();
+    expect(poster.querySelector("image")).toBeNull();
+    expect(poster.querySelector("img")).toBeNull();
+    expect(poster).toHaveTextContent("تل‌ماسه: بخش دوم");
     expect(poster).toHaveTextContent("2024");
   });
 

@@ -183,6 +183,15 @@ describe("TaskDock notifications", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows the stage instead of a noisy 0 of 1 counter for a single video", () => {
+    mocks.runActive = true;
+    mocks.snapshot = { ...runningSnapshot(), total: 1, completed: 0 };
+    renderDock("settings");
+
+    expect(screen.getByText("هم‌زمان‌سازی")).toBeInTheDocument();
+    expect(screen.queryByText(/۰ از ۱/)).not.toBeInTheDocument();
+  });
+
   it("shows one notification per completed run even after re-render", () => {
     mocks.summary = summary("completed", { synced: 1 });
     const { rerender } = renderDock("settings");
