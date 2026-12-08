@@ -190,13 +190,20 @@ pub fn softsub_in_place(
 
     // backup و candidate روی همان volume هستند. اگر نصب candidate شکست بخورد،
     // backup به مسیر اصلی برمی‌گردد؛ در صورت شکست rollback مسیر backup گزارش می‌شود.
+    // پخش‌کننده/آنتی‌ویروس ممکن است فایل را لحظه‌ای قفل کند؛ فقط برای sharing
+    // violation چند تلاش کوتاه و امن انجام می‌شود — نه برای خطای دسترسی/مسیر.
     let backup = workspace.join(format!("{}.original-backup", video_name.to_string_lossy()));
-    fs::rename(video, &backup).map_err(|error| {
-        let _ = fs::remove_dir_all(&workspace);
-        MuxError::Io(format!(
-            "ایجاد backup امن از ویدیوی اصلی ناموفق بود: {error} — فایل اصلی تغییر نکرد"
-        ))
-    })?;
+    match rename_with_sharing_retry(video, &backup, cancel) {
+        RenameAttempt::Done => {}
+        RenameAttempt::Cancelled => {
+            let _ = fs::remove_dir_all(&workspace);
+            return Err(MuxError::Cancelled);
+        }
+        RenameAttempt::Failed(error) => {
+            let _ = fs::remove_dir_all(&workspace);
+            return Err(backup_rename_error(&error));
+        }
+    }
 
     if let Err(install_error) = fs::rename(&candidate, video) {
         return match fs::rename(&backup, video) {
@@ -241,6 +248,58 @@ fn codec_for_container(extension: &str) -> Option<&'static str> {
         "mp4" | "m4v" | "mov" => Some("mov_text"),
         "webm" => Some("webvtt"),
         _ => None,
+    }
+}
+
+/// چند تلاش کوتاه فقط برای قفل موقت ویندوز — نه پنهان‌کردن خطای واقعی.
+const SHARING_RETRY_ATTEMPTS: usize = 5;
+const SHARING_RETRY_DELAY: Duration = Duration::from_millis(250);
+
+enum RenameAttempt {
+    Done,
+    Cancelled,
+    Failed(std::io::Error),
+}
+
+/// rename با تحمل sharing violation موقت. اگر فایل واقعاً توسط پخش‌کننده باز
+/// مانده باشد، پس از تلاش‌های محدود خطای اصلی برگردانده می‌شود.
+fn rename_with_sharing_retry(from: &Path, to: &Path, cancel: &AtomicBool) -> RenameAttempt {
+    let mut attempt = 0;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return RenameAttempt::Cancelled;
+        }
+        match fs::rename(from, to) {
+            Ok(()) => return RenameAttempt::Done,
+            Err(error) if is_sharing_violation(&error) && attempt < SHARING_RETRY_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(SHARING_RETRY_DELAY);
+            }
+            Err(error) => return RenameAttempt::Failed(error),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_sharing_violation(error: &std::io::Error) -> bool {
+    // ERROR_SHARING_VIOLATION (32) و ERROR_LOCK_VIOLATION (33)
+    matches!(error.raw_os_error(), Some(32) | Some(33))
+}
+
+#[cfg(not(windows))]
+fn is_sharing_violation(_error: &std::io::Error) -> bool {
+    false
+}
+
+fn backup_rename_error(error: &std::io::Error) -> MuxError {
+    if is_sharing_violation(error) {
+        MuxError::Io(format!(
+            "ایجاد backup امن از ویدیوی اصلی ناموفق بود: فایل ویدیو توسط برنامهٔ دیگری (احتمالاً پخش‌کننده) باز است. آن را ببندید و دوباره تلاش کنید؛ فایل اصلی تغییر نکرد. ({error})"
+        ))
+    } else {
+        MuxError::Io(format!(
+            "ایجاد backup امن از ویدیوی اصلی ناموفق بود: {error} — فایل اصلی تغییر نکرد"
+        ))
     }
 }
 
@@ -547,5 +606,57 @@ mod tests {
             leftover_softsub_dirs(&fx.dir).is_empty(),
             "workspace پس از کنار گذاشتن کاندیدا باید پاک شود"
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn sharing_violation_is_detected_and_reported_as_recoverable() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let error = std::io::Error::from_raw_os_error(32);
+        assert!(is_sharing_violation(&error));
+        assert!(is_sharing_violation(&std::io::Error::from_raw_os_error(33)));
+        assert!(!is_sharing_violation(&std::io::Error::from_raw_os_error(5)));
+
+        let message = backup_rename_error(&error).to_string();
+        assert!(message.contains("باز است"), "{message}");
+        assert!(message.contains("فایل اصلی تغییر نکرد"), "{message}");
+
+        // هندل بدون FILE_SHARE_DELETE — rename واقعاً با os error 32 رد می‌شود.
+        let dir = std::env::temp_dir().join(format!(
+            "subsync-mux-lock-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("Locked.mkv");
+        fs::write(&video, b"ORIGINAL").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .open(&video)
+            .unwrap();
+        let target = dir.join("Locked.mkv.original-backup");
+        let cancel = AtomicBool::new(false);
+        match rename_with_sharing_retry(&video, &target, &cancel) {
+            RenameAttempt::Failed(error) => {
+                assert_eq!(error.raw_os_error(), Some(32), "{error}");
+            }
+            other => panic!(
+                "انتظار sharing violation، دریافت: {}",
+                match other {
+                    RenameAttempt::Done => "موفق",
+                    RenameAttempt::Cancelled => "لغو",
+                    RenameAttempt::Failed(_) => "خطای دیگر",
+                }
+            ),
+        }
+        drop(held);
+        let after = fs::read(&video).unwrap();
+        assert_eq!(after, b"ORIGINAL");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

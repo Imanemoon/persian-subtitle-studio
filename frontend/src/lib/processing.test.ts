@@ -18,6 +18,7 @@ function item(
     videoFileName: "Episode.mkv",
     stage: "syncing",
     stageStatus: { kind: "inProgress" },
+    finalized: true,
     outcome: null,
     ...patch,
   };
@@ -29,6 +30,15 @@ describe("itemProcessingState", () => {
       label: "سینک شد",
       tone: "success",
     });
+    expect(
+      itemProcessingState(
+        item({
+          stage: "syncing",
+          finalized: false,
+          outcome: { kind: "synced", outputPath: "x.mkv" },
+        }),
+      ),
+    ).toEqual({ label: "در حال نهایی‌سازی", tone: "info" });
     expect(itemProcessingState(item({ outcome: { kind: "needsApiKey" } }))).toEqual({
       label: "نیازمند تنظیم منبع",
       tone: "warn",
@@ -86,10 +96,16 @@ describe("recoveryActions", () => {
 describe("outcome eligibility", () => {
   it("keeps per-video actions aligned with outcomes", () => {
     const synced = item({ outcome: { kind: "synced", outputPath: "x.mkv" } });
+    const interim = item({
+      stage: "syncing",
+      finalized: false,
+      outcome: { kind: "synced", outputPath: "x.mkv" },
+    });
     const hardsubbed = item({ outcome: { kind: "hardsubbed" } });
     const failed = item({ outcome: { kind: "failed", reason: "x" } });
 
     expect(isPlayableItem(synced)).toBe(true);
+    expect(isPlayableItem(interim)).toBe(false);
     expect(isHardsubEligible(synced)).toBe(true);
     expect(isRedoEligible(synced)).toBe(true);
     expect(isHardsubbedItem(hardsubbed)).toBe(true);

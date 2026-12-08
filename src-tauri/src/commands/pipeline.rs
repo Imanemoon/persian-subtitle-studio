@@ -178,10 +178,21 @@ pub fn resolve_pipeline_decision(
 /// پخش ویدیو با پخش‌کنندهٔ پیش‌فرض ویندوز — برای قضاوت سریع سینک توسط کاربر.
 /// هیچ فرایند دیگری اجرا نمی‌شود؛ فقط `start` روی فایل با association خودش.
 #[tauri::command]
-pub fn play_video(path: String) -> Result<(), String> {
+pub fn play_video(state: State<'_, AppState>, path: String) -> Result<(), String> {
     let video = std::path::PathBuf::from(path.trim());
     if !video.is_file() {
         return Err("فایل ویدیو روی دیسک پیدا نشد.".into());
+    }
+    if let Some(control) = pipeline_control(&state) {
+        if let Some(reason) =
+            crate::pipeline::playback_block_reason(&control, &video.to_string_lossy())
+        {
+            crate::logging::warn(
+                "pipeline",
+                &format!("پخش ویدیو رد شد — نتیجهٔ این آیتم هنوز نهایی نشده: {reason}"),
+            );
+            return Err(reason);
+        }
     }
     crate::logging::info(
         "pipeline",

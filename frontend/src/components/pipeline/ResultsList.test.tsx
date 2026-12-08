@@ -25,6 +25,7 @@ function item(
     videoFileName: videoPath.split("\\").pop()!,
     stage: "done",
     stageStatus: { kind: "done" },
+    finalized: true,
     outcome: null,
     ...patch,
   };
@@ -70,6 +71,23 @@ describe("ResultsList", () => {
     const episodes = screen.getAllByText(/^قسمت /).map((el) => el.textContent);
     expect(episodes).toEqual(["قسمت ۱", "قسمت ۲", "قسمت ۳"]);
     expect(screen.getAllByRole("button", { name: "پخش" })).toHaveLength(2);
+  });
+
+  it("hides Play while the backend has not finalized the item", () => {
+    renderList([
+      item("C:\\Media\\Interim.S01E01.mkv", {
+        stage: "syncing",
+        finalized: false,
+        outcome: {
+          kind: "synced",
+          outputPath: "C:\\Media\\Interim.S01E01.fa.synced.srt",
+        },
+      }),
+    ]);
+
+    expect(
+      screen.queryByRole("button", { name: "پخش" }),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps movies as individual, readable rows without episode labels", () => {

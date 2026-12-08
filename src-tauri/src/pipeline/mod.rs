@@ -38,6 +38,30 @@ pub(crate) fn emit_to(sink: &SinkStore, event: PipelineEvent) {
     sink(event);
 }
 
+/// اگر ویدیوی درخواستی هنوز در همان run به نتیجهٔ نهایی نرسیده باشد، دلیل
+/// قابل‌نمایش برمی‌گرداند. پخش زودهنگام در فاز Syncing/Finalizing می‌تواند
+/// فایل را قفل کند و backup/rename امن SoftSub را بشکند.
+pub(crate) fn playback_block_reason(control: &PipelineControl, video_path: &str) -> Option<String> {
+    let target = video_path.trim();
+    let guard = control.lock_inner();
+    let item = guard
+        .items
+        .iter()
+        .find(|item| same_video_path(&item.video_path, target))?;
+    if item.finalized {
+        return None;
+    }
+    Some(format!(
+        "ویدیوی «{}» هنوز در حال پردازش نهایی است؛ پخش پس از پایان همین آیتم ممکن می‌شود و فایل اصلی تا آن زمان دست‌نخورده می‌ماند.",
+        item.video_file_name
+    ))
+}
+
+fn same_video_path(left: &str, right: &str) -> bool {
+    left.replace('/', "\\")
+        .eq_ignore_ascii_case(&right.replace('/', "\\"))
+}
+
 /// وضعیت درونی control — زیر `inner` Mutex محافظت می‌شود؛ predicateهای
 /// Condvar (لغو + تصمیم) زیر همین قفل ارزیابی می‌شوند.
 pub(crate) struct ControlState {

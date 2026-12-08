@@ -8,6 +8,11 @@ export function itemProcessingState(item: PipelineItemSnapshot): {
   label: string;
   tone: ProcessingTone;
 } {
+  if (item.outcome && !item.finalized) {
+    // نتیجهٔ سینک پیش از جانمایی/SoftSub هنوز نهایی نیست — نه «سینک شد» بگویید
+    // و نه اجازهٔ پخش بدهید.
+    return { label: "در حال نهایی‌سازی", tone: "info" };
+  }
   if (item.outcome) {
     const badge = outcomeBadge(item.outcome);
     const tone: ProcessingTone =
@@ -40,13 +45,18 @@ export function itemProcessingState(item: PipelineItemSnapshot): {
   }
 }
 
-/** آیا این ویدیو نتیجهٔ قابل پخش/بررسی دارد؟ */
+/**
+ * آیا این ویدیو نتیجهٔ قابل پخش/بررسی دارد؟ فقط نتیجهٔ نهایی‌شده از دید
+ * بک‌اند مجاز است؛ نتیجهٔ میان‌مرحله‌ای سینک پیش از SoftSub/جانمایی هنوز
+ * فایل را قفل‌پذیر می‌کند.
+ */
 export function isPlayableItem(item: PipelineItemSnapshot): boolean {
   return (
-    item.outcome?.kind === "synced" ||
-    item.outcome?.kind === "softSubbed" ||
-    item.outcome?.kind === "alreadySynced" ||
-    item.outcome?.kind === "hardsubbed"
+    item.finalized &&
+    (item.outcome?.kind === "synced" ||
+      item.outcome?.kind === "softSubbed" ||
+      item.outcome?.kind === "alreadySynced" ||
+      item.outcome?.kind === "hardsubbed")
   );
 }
 
