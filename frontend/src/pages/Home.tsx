@@ -13,6 +13,7 @@ import { useHardsub } from "../hooks/useHardsub";
 import { HardsubPanel } from "../components/hardsub/HardsubPanel";
 import { useTaskFocus } from "../hooks/useTaskFocus";
 import { PipelinePanel } from "../components/pipeline/PipelinePanel";
+import { CinemaCorner } from "../components/cinema/CinemaCorner";
 import { DropZone } from "../components/home/DropZone";
 import { useNativeFileDrop } from "../hooks/useNativeFileDrop";
 import {
@@ -545,6 +546,7 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
           />
           {noticeNode}
           <PipelinePanel onNavigate={onNavigate} />
+          <CinemaCorner />
         </div>
         <PrecheckModal
           open={precheck !== null}

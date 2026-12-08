@@ -30,6 +30,9 @@ const mocks = vi.hoisted(() => {
     stopScan,
     dropHandler: null as ((paths: string[]) => void) | null,
     scanDone: null as ((event: { payload: ScanSummary }) => void) | null,
+    taskFocus: {
+      focus: null as "pipeline" | null,
+    },
     appData: {
       setFolderSelection: vi.fn(),
       setFileSelection: vi.fn(),
@@ -63,7 +66,10 @@ vi.mock("../hooks/useHardsub", () => ({
 }));
 
 vi.mock("../hooks/useTaskFocus", () => ({
-  useTaskFocus: () => ({ focus: null, setFocus: mocks.setFocus }),
+  useTaskFocus: () => ({
+    focus: mocks.taskFocus.focus,
+    setFocus: mocks.setFocus,
+  }),
 }));
 
 vi.mock("../hooks/useNativeFileDrop", () => ({
@@ -99,6 +105,10 @@ vi.mock("../components/hardsub/HardsubPanel", () => ({
   HardsubPanel: () => null,
 }));
 
+vi.mock("../components/cinema/CinemaCorner", () => ({
+  CinemaCorner: () => <div data-testid="cinema-corner-mock" />,
+}));
+
 function scanSummary(root: string): ScanSummary {
   return {
     root,
@@ -128,6 +138,7 @@ describe("Home intake", () => {
   beforeEach(() => {
     mocks.dropHandler = null;
     mocks.scanDone = null;
+    mocks.taskFocus.focus = null;
     mocks.pipeline.runActive = false;
     mocks.pipeline.busy = false;
     mocks.pipeline.summary = null;
@@ -350,5 +361,13 @@ describe("Home intake", () => {
       screen.getByRole("button", { name: /نتیجهٔ آخرین پردازش/ }),
     );
     expect(mocks.setFocus).toHaveBeenCalledWith("pipeline");
+  });
+
+  it("places Cinema Corner inside the active processing view", () => {
+    mocks.taskFocus.focus = "pipeline";
+    mocks.pipeline.runActive = true;
+    renderHome();
+
+    expect(screen.getByTestId("cinema-corner-mock")).toBeInTheDocument();
   });
 });

@@ -21,6 +21,7 @@
   --animate-rise-in: riseIn 220ms ease-out both;
   --animate-toast-in: toastIn 200ms ease-out both;
   --animate-toast-out: toastOut 180ms ease-in both;
+  --animate-cinema-fade: cinemaFade 320ms ease-out both;
 }
 
 @keyframes progress {
@@ -77,11 +78,24 @@
   }
 }
 
+/* تعویض آرام فکت — کوتاه و بدون جلب توجه؛ با prefers-reduced-motion خاموش می‌شود */
+@keyframes cinemaFade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-kenburns,
   .animate-rise-in,
   .animate-toast-in,
-  .animate-toast-out {
+  .animate-toast-out,
+  .animate-cinema-fade {
     animation: none;
   }
 }
