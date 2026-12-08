@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::archive::listing::is_link_or_reparse;
-use crate::models::SubtitleKind;
+use crate::models::{SubtitleKind, SubtitleStream};
 use crate::subtitle::validation::validate_file;
 
 #[cfg(windows)]
@@ -170,6 +170,28 @@ pub fn softsub_in_place(
         ));
     }
 
+    // پیش از دست‌زدن به فایل اصلی، خود کانتینر نهایی را با ffprobe می‌خوانیم.
+    // خروجی خالی/بدون Track فارسی حتی با کد خروج صفر FFmpeg قابل قبول نیست.
+    let expected_subtitles = expected_subtitle_count(streams.len(), replace_stream_index);
+    let muxed_streams =
+        match crate::media::ffprobe::probe_subtitle_streams(ffprobe, &candidate, cancel) {
+            Ok(streams) => streams,
+            Err(crate::media::ffprobe::ProbeError::Cancelled) => {
+                let _ = fs::remove_dir_all(&workspace);
+                return Err(MuxError::Cancelled);
+            }
+            Err(crate::media::ffprobe::ProbeError::Failed(reason)) => {
+                let _ = fs::remove_dir_all(&workspace);
+                return Err(MuxError::Probe(format!(
+                    "بازبینی خروجی SoftSub با FFprobe ناموفق بود؛ ویدیو تغییر نکرد: {reason}"
+                )));
+            }
+        };
+    if let Err(error) = validate_output_subtitles(&muxed_streams, expected_subtitles) {
+        let _ = fs::remove_dir_all(&workspace);
+        return Err(error);
+    }
+
     // اگر فایل اصلی حین remux به symlink/reparse تبدیل شده باشد، روی آن نمی‌نویسیم.
     let source_meta = fs::symlink_metadata(video)
         .map_err(|error| MuxError::Io(format!("بازبینی دوبارهٔ ویدیو ناموفق بود: {error}")))?;
@@ -228,6 +250,47 @@ pub fn softsub_in_place(
     });
 
     Ok(MuxSuccess { cleanup_warning })
+}
+
+/// تعداد زیرنویس‌های مورد انتظار خروجی: هر Track قبلی حفظ می‌شود، فقط
+/// Track جایگزین‌شده حذف می‌شود و زیرنویس سینک‌شده در انتها اضافه می‌شود.
+fn expected_subtitle_count(original: usize, replace_stream_index: Option<u32>) -> usize {
+    original
+        .saturating_sub(usize::from(replace_stream_index.is_some()))
+        .saturating_add(1)
+}
+
+/// بازبینی مستقل خروجی remux — فقط همان چیزی که واقعاً در کانتینر نهایی است.
+/// شمارش استریم‌ها، متن‌بودن آخرین زیرنویس و شناسهٔ فارسیِ همان Track بررسی
+/// می‌شود؛ خروجی ناقص/بدون زیرنویس هرگز «موفق» اعلام نمی‌شود.
+fn validate_output_subtitles(
+    streams: &[SubtitleStream],
+    expected_count: usize,
+) -> Result<(), MuxError> {
+    if streams.len() != expected_count {
+        return Err(MuxError::Unsuccessful(format!(
+            "بازبینی خروجی SoftSub ناموفق بود: انتظار {expected_count} زیرنویس، اما {} زیرنویس در کانتینر نهایی پیدا شد؛ ویدیو تغییر نکرد",
+            streams.len()
+        )));
+    }
+    let Some(new_stream) = streams.iter().max_by_key(|stream| stream.stream_index) else {
+        return Err(MuxError::Unsuccessful(
+            "بازبینی خروجی SoftSub ناموفق بود: هیچ زیرنویسی در کانتینر نهایی پیدا نشد؛ ویدیو تغییر نکرد"
+                .into(),
+        ));
+    };
+    if new_stream.kind != SubtitleKind::Text {
+        return Err(MuxError::Unsuccessful(
+            "بازبینی خروجی SoftSub ناموفق بود: زیرنویس نهایی متنی نیست؛ ویدیو تغییر نکرد".into(),
+        ));
+    }
+    if !new_stream.persian_candidate {
+        return Err(MuxError::Unsuccessful(
+            "بازبینی خروجی SoftSub ناموفق بود: Track نهایی نشانهٔ زبان فارسی ندارد؛ ویدیو تغییر نکرد"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_plain_file(path: &Path, label: &str) -> Result<(), MuxError> {
@@ -464,6 +527,45 @@ mod tests {
     #[test]
     fn workspace_tokens_are_unique() {
         assert_ne!(unique_token(), unique_token());
+    }
+
+    #[test]
+    fn expected_output_subtitle_count_preserves_unselected_tracks() {
+        assert_eq!(expected_subtitle_count(0, None), 1);
+        assert_eq!(expected_subtitle_count(1, None), 2);
+        assert_eq!(expected_subtitle_count(1, Some(2)), 1);
+        assert_eq!(expected_subtitle_count(3, Some(2)), 3);
+        assert_eq!(expected_subtitle_count(3, None), 4);
+    }
+
+    fn subtitle_stream(index: u32, kind: SubtitleKind, persian: bool) -> SubtitleStream {
+        SubtitleStream {
+            stream_index: index,
+            codec_name: "subrip".into(),
+            kind,
+            language: persian.then(|| "fas".into()),
+            language_ietf: None,
+            title: persian.then(|| "Persian (Synced)".into()),
+            default_disposition: false,
+            forced_disposition: false,
+            persian_candidate: persian,
+            persian_confirmed: false,
+        }
+    }
+
+    #[test]
+    fn output_validation_requires_count_text_and_persian_marker() {
+        let text_fa = subtitle_stream(2, SubtitleKind::Text, true);
+        assert!(validate_output_subtitles(std::slice::from_ref(&text_fa), 1).is_ok());
+
+        let image_fa = subtitle_stream(2, SubtitleKind::Image, true);
+        assert!(validate_output_subtitles(&[image_fa], 1).is_err());
+
+        let text_unknown = subtitle_stream(2, SubtitleKind::Text, false);
+        assert!(validate_output_subtitles(&[text_unknown], 1).is_err());
+
+        assert!(validate_output_subtitles(&[], 1).is_err());
+        assert!(validate_output_subtitles(&[text_fa], 2).is_err());
     }
 
     #[test]

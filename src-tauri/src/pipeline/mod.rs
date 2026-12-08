@@ -170,6 +170,7 @@ impl PipelineControl {
             completed,
             active: g.active,
             cancelling: g.cancelling,
+            elapsed_ms: self.started.elapsed().as_millis() as u64,
             current_file: g.current_file.clone(),
             counts: g.counts,
             stage_progress: g.stage_progress,
