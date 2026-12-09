@@ -30,7 +30,7 @@ import {
   optionDetail,
   optionLabel,
 } from "../../lib/pipeline";
-import { isHardsubEligible, isHardsubbedItem } from "../../lib/processing";
+import { isHardsubEligible } from "../../lib/processing";
 import { completionOverview, type CompletionTone } from "../../lib/results";
 import { formatStageEta } from "../../lib/eta";
 import { runProgress } from "../../lib/progress";
@@ -78,7 +78,7 @@ export function PipelinePanel({
   const [planLoading, setPlanLoading] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   // ---- افزودن زیرنویس همراه — مودال global از context ----
-  const { setFocus, openSoftsub } = useTaskFocus();
+  const { setFocus } = useTaskFocus();
   // ---- انتخاب گروهی برای هاردساب — فقط در حالت انتخاب دیده می‌شود ----
   const [hardsubSelectMode, setHardsubSelectMode] = useState(false);
   // ---- تنظیم دوباره زیرنویس ----
@@ -168,7 +168,6 @@ export function PipelinePanel({
   const eligiblePaths = items.filter(isHardsubEligible).map((item) => item.videoPath);
   const eligibleCount = eligiblePaths.length;
   const checkedCount = eligiblePaths.filter((p) => checked.has(p)).length;
-  const hardsubbedPaths = items.filter(isHardsubbedItem).map((item) => item.videoPath);
   const listMeta = [
     items.length > 1 ? `${faNum(items.length)} ویدیو` : null,
     !summary && runActive ? "در حال پردازش" : null,
@@ -518,7 +517,7 @@ export function PipelinePanel({
                 )}
               </div>
 
-              {!runActive && (eligibleCount > 0 || hardsubbedPaths.length > 0) && (
+              {!runActive && eligibleCount > 0 && (
                 <details className="group text-xs">
                   <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg border border-line bg-surface-2 px-3 py-1.5 text-ink-2 transition-colors hover:text-ink-1">
                     ابزارهای گروهی
@@ -532,17 +531,6 @@ export function PipelinePanel({
                       >
                         <Film className="size-3.5" />
                         انتخاب برای زیرنویس روی تصویر
-                      </Button>
-                    )}
-                    {hardsubbedPaths.length > 0 && (
-                      <Button
-                        className="h-8 px-2.5 text-[11px]"
-                        disabled={planLoading}
-                        onClick={() => openSoftsub(hardsubbedPaths)}
-                        title="افزودن زیرنویس همراه برای همهٔ ویدیوهای دارای زیرنویس روی تصویر"
-                      >
-                        <Captions className="size-3.5" />
-                        افزودن زیرنویس همراه ({faNum(hardsubbedPaths.length)})
                       </Button>
                     )}
                     {eligibleCount > 0 && (
@@ -614,7 +602,6 @@ export function PipelinePanel({
             checked={checked}
             onToggleHardsub={toggleChecked}
             onRequestHardsub={(paths) => void requestHardsub(paths)}
-            onSoftsub={openSoftsub}
             onImport={setImportTarget}
             onRedo={(videoPath) => void redoSubtitle(videoPath)}
             redoBusy={redoBusy}

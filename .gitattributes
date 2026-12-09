@@ -19,3 +19,5 @@
 
 # باینری‌های باندل‌شده — هیچ تبدیلی رویشان انجام نشود
 src-tauri/resources/tools/*.exe binary
+src-tauri/resources/tools/tesseract/*.exe binary
+src-tauri/resources/tools/tesseract/tessdata/*.traineddata binary

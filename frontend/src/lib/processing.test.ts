@@ -109,7 +109,7 @@ describe("outcome eligibility", () => {
     expect(isHardsubEligible(synced)).toBe(true);
     expect(isRedoEligible(synced)).toBe(true);
     expect(isHardsubbedItem(hardsubbed)).toBe(true);
-    expect(isRedoEligible(hardsubbed)).toBe(true);
+    expect(isRedoEligible(hardsubbed)).toBe(false);
     expect(isHardsubEligible(hardsubbed)).toBe(false);
     expect(isPlayableItem(failed)).toBe(false);
     expect(isHardsubEligible(failed)).toBe(false);

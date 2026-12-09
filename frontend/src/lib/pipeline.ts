@@ -20,6 +20,7 @@ export const PIPELINE_STAGES: PipelineStage[] = [
   "evaluatingExisting",
   "analyzing",
   "extracting",
+  "detectingHardsub",
   "downloading",
   "planningArchives",
   "extractingArchives",
@@ -36,6 +37,7 @@ export const PIPELINE_STAGE_LABELS: Record<PipelineStage, string> = {
   evaluatingExisting: "بررسی زیرنویس‌های موجود",
   analyzing: "بررسی زیرنویس داخلی",
   extracting: "آماده‌سازی زیرنویس",
+  detectingHardsub: "تشخیص زیرنویس سوخته",
   downloading: "دریافت زیرنویس",
   planningArchives: "بررسی آرشیوها",
   extractingArchives: "استخراج از آرشیو",
@@ -69,6 +71,8 @@ export function friendlyStageLabel(stage: PipelineStage | undefined): string {
       return "تحلیل ویدیوها";
     case "extracting":
       return "آماده‌سازی زیرنویس";
+    case "detectingHardsub":
+      return "تشخیص زیرنویس سوخته";
     case "downloading":
     case "planningArchives":
     case "extractingArchives":
@@ -119,7 +123,7 @@ export function outcomeBadge(outcome: ItemOutcome): {
     case "softSubbed":
       return { tone: "success", label: "زیرنویس داخل ویدیو" };
     case "hardsubbed":
-      return { tone: "warn", label: "هاردساب دارد — قابل تغییر نیست" };
+      return { tone: "warn", label: "زیرنویس چسبیده به تصویر" };
     case "alreadySynced":
       return { tone: "success", label: "از قبل آماده" };
     case "unchangedLowQuality":
@@ -218,7 +222,7 @@ export function outcomeDetail(outcome: ItemOutcome): string | null {
       return name ? `زیرنویس فارسی داخل ${name} قرار گرفت` : "زیرنویس فارسی داخل ویدیو قرار گرفت";
     }
     case "hardsubbed":
-      return "زیرنویس فارسی داخل پیکسل‌های تصویر حک شده است و مثل Track زیرنویس قابل ویرایش یا جایگزینی نیست؛ فایل اصلی بدون تغییر می‌ماند. در صورت نیاز می‌توانید یک زیرنویس همراه جداگانه کنار ویدیو اضافه کنید.";
+      return "این زیرنویس‌ها داخل پیکسل‌های تصویر حک شده‌اند و قابل غیرفعال‌کردن، ویرایش یا جایگزینی نیستند. فایل اصلی بدون تغییر باقی مانده است.";
     case "outputConflict": {
       const name = fileBaseName(outcome.preservedPath);
       return name

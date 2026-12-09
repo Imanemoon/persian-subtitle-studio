@@ -128,6 +128,13 @@ describe("completionOverview", () => {
     expect(overview.description).not.toMatch(/ثانیه|دقیقه/);
   });
 
+  it("does not count HardSub as a successful synchronization", () => {
+    const overview = completionOverview("completed", counts({ hardsubbed: 2 }));
+    expect(overview.title).toBe("زیرنویس فارسی چسبیده به تصویر پیدا شد");
+    expect(overview.description).toContain("۲ ویدیو");
+    expect(overview.tone).toBe("warn");
+  });
+
   it("distinguishes partial, failed, and cancelled runs", () => {
     expect(
       completionOverview("completed", counts({ synced: 2, failed: 1 })).title,

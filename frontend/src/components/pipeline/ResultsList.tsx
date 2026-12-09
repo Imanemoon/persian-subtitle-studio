@@ -15,7 +15,6 @@ import { faNum } from "../../lib/format";
 import { fileBaseName } from "../../lib/videoFiles";
 import {
   isHardsubEligible,
-  isHardsubbedItem,
   isPlayableItem,
   isRedoEligible,
   itemProcessingState,
@@ -45,7 +44,6 @@ interface ResultsListProps {
   checked: Set<string>;
   onToggleHardsub: (path: string) => void;
   onRequestHardsub: (paths: string[]) => void;
-  onSoftsub: (paths: string[]) => void;
   onImport: (item: PipelineItemSnapshot) => void;
   onRedo: (videoPath: string) => void;
   redoBusy: Set<string>;
@@ -80,7 +78,6 @@ export function ResultsList({
   checked,
   onToggleHardsub,
   onRequestHardsub,
-  onSoftsub,
   onImport,
   onRedo,
   redoBusy,
@@ -119,7 +116,6 @@ export function ResultsList({
               checked={checked.has(group.item.videoPath)}
               onToggleHardsub={() => onToggleHardsub(group.item.videoPath)}
               onRequestHardsub={onRequestHardsub}
-              onSoftsub={onSoftsub}
               onImport={onImport}
               onRedo={onRedo}
               redoBusy={redoBusy.has(group.item.videoPath)}
@@ -160,7 +156,6 @@ export function ResultsList({
                   checked={checked.has(entry.item.videoPath)}
                   onToggleHardsub={() => onToggleHardsub(entry.item.videoPath)}
                   onRequestHardsub={onRequestHardsub}
-                  onSoftsub={onSoftsub}
                   onImport={onImport}
                   onRedo={onRedo}
                   redoBusy={redoBusy.has(entry.item.videoPath)}
@@ -193,7 +188,6 @@ function ResultRow({
   checked,
   onToggleHardsub,
   onRequestHardsub,
-  onSoftsub,
   onImport,
   onRedo,
   redoBusy,
@@ -205,7 +199,6 @@ function ResultRow({
   checked: boolean;
   onToggleHardsub: () => void;
   onRequestHardsub: (paths: string[]) => void;
-  onSoftsub: (paths: string[]) => void;
   onImport: (item: PipelineItemSnapshot) => void;
   onRedo: (videoPath: string) => void;
   redoBusy: boolean;
@@ -222,7 +215,6 @@ function ResultRow({
   const playable = isPlayableItem(item);
   const hardsubbable = isHardsubEligible(item);
   const redoEligible = isRedoEligible(item);
-  const softsubEligible = isHardsubbedItem(item);
   const recovery = recoveryActions(item.recovery);
   const access = extractedPath
     ? ({ kind: "open", path: extractedPath } as const)
@@ -231,14 +223,12 @@ function ResultRow({
   const hasSubtitle =
     extractedPath !== null ||
     existingSubtitlePath(item) !== null ||
-    item.outcome?.kind === "softSubbed" ||
-    item.outcome?.kind === "hardsubbed";
+    item.outcome?.kind === "softSubbed";
   const hasDetails =
     Boolean(detail) ||
     Boolean(reason) ||
     Boolean(locationPath) ||
     (hardsubbable && !runActive) ||
-    (softsubEligible && !runActive) ||
     (redoEligible && !runActive) ||
     item.importedSubtitle != null ||
     (item.sidecarConflicts?.length ?? 0) > 0;
@@ -483,19 +473,6 @@ function ResultRow({
                 زیرنویس روی تصویر
               </Button>
             )}
-            {!runActive && softsubEligible && (
-              <Button
-                className="h-7 px-2.5 text-[11px]"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onSoftsub([item.videoPath]);
-                }}
-                title="دانلود یا انتخاب فایل زیرنویس همراه — هم‌نام کنار ویدیو"
-              >
-                <Captions className="size-3.5" />
-                زیرنویس همراه
-              </Button>
-            )}
             {!runActive && redoEligible && (
               <Button
                 className="h-7 px-2.5 text-[11px]"
@@ -549,7 +526,7 @@ function outcomeDetailText(item: PipelineItemSnapshot): string | null {
     case "softSubbed":
       return "زیرنویس داخل ویدیو قرار گرفته است.";
     case "hardsubbed":
-      return "زیرنویس داخل تصویر حک شده است.";
+      return "زیرنویس فارسی داخل تصویر حک شده و قابل غیرفعال‌کردن یا تغییر نیست.";
     case "outputConflict": {
       const name = fileBaseName(outcome.preservedPath);
       return name ? `فایل موجود حفظ شد: ${name}` : "فایل موجود حفظ شد.";

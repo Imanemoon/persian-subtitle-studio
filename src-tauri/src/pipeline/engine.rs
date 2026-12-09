@@ -355,6 +355,7 @@ fn serde_plain_stage(stage: PipelineStage) -> String {
         PipelineStage::EvaluatingExisting => "evaluatingExisting",
         PipelineStage::Analyzing => "analyzing",
         PipelineStage::Extracting => "extracting",
+        PipelineStage::DetectingHardsub => "detectingHardsub",
         PipelineStage::Downloading => "downloading",
         PipelineStage::PlanningArchives => "planningArchives",
         PipelineStage::ExtractingArchives => "extractingArchives",
@@ -1395,10 +1396,10 @@ pub(crate) fn run_pipeline_body(
     set_counts_snapshot(control, &mut counts);
     ensure_running()?;
 
-    // ---- S5: Downloading ----
-    control.set_stage(PipelineStage::Downloading);
-    push_state!("دانلود زیرنویس‌های جاافتاده…");
-    let needer_idxs: Vec<usize> = items
+    // ---- S5a: DetectingHardsub ----
+    // فقط آیتم‌هایی که هنوز منبع زیرنویس ندارند بررسی می‌شوند؛ sidecar یا
+    // Track داخلی معتبر باعث صرف‌نظر از OCR می‌شود.
+    let mut needer_idxs: Vec<usize> = items
         .iter()
         .enumerate()
         .filter(|(_, rt)| {
@@ -1410,10 +1411,114 @@ pub(crate) fn run_pipeline_body(
         .map(|(i, _)| i)
         .collect();
 
-    // HardSub name-only heuristic عمداً حذف شده است: نام فایل/گروه رلیز
-    // شاهد تصویری نیست و می‌تواند ویدیوی سالم را اشتباهی skip کند. تا زمان
-    // وجود detector تصویری/OCR معتبر، هیچ آیتمی فقط بر اساس نام Hardsubbed
-    // علامت نمی‌خورد و مسیر معمول با احتیاط ادامه می‌یابد.
+    if !needer_idxs.is_empty() {
+        control.set_stage(PipelineStage::DetectingHardsub);
+        control.set_stage_progress(0, needer_idxs.len() as u32);
+        push_state!("بررسی زیرنویس فارسیِ حک‌شده در تصویر…");
+        let detector = match (
+            crate::commands::media::resolve_tool(state, "ffmpeg"),
+            crate::commands::media::resolve_tool(state, "ffprobe"),
+            crate::commands::media::resolve_tool(state, "tesseract"),
+        ) {
+            (Ok(ffmpeg), Ok(ffprobe), Ok(tesseract)) => {
+                crate::hardsub::detect::Detector::new(ffmpeg, ffprobe, tesseract).ok()
+            }
+            _ => None,
+        };
+        if detector.is_none() {
+            crate::logging::warn(
+                "pipeline",
+                "تشخیص خودکار HardSub در دسترس نیست؛ مسیر عادی ادامه می‌یابد",
+            );
+            warnings
+                .push("تشخیص خودکار زیرنویس سوخته در دسترس نیست؛ پردازش عادی ادامه یافت.".into());
+        }
+        let total = needer_idxs.len() as u32;
+        let mut done = 0u32;
+        for &i in &needer_idxs {
+            ensure_running()?;
+            if items[i].outcome.is_some() {
+                continue;
+            }
+            items[i].stage = PipelineStage::DetectingHardsub;
+            items[i].stage_status = StageStatus::InProgress;
+            control.set_current_file(Some(items[i].video_file_name.clone()));
+            control.set_message(format!("تشخیص زیرنویس سوخته: {}", items[i].video_file_name));
+            emit_state(control, sink);
+            emit_item(control, sink, &items[i]);
+            let Some(detector) = detector.as_ref() else {
+                items[i].stage_status = StageStatus::Done;
+                emit_item(control, sink, &items[i]);
+                done += 1;
+                control.set_stage_progress(done, total);
+                emit_state(control, sink);
+                continue;
+            };
+            let video = PathBuf::from(&items[i].video_path);
+            match detector.detect(&video, &cancel) {
+                Ok(evidence) if evidence.confirmed => {
+                    crate::logging::info(
+                        "pipeline",
+                        &format!(
+                            "هاردساب فارسی تأیید شد — {}: {}",
+                            items[i].video_file_name, evidence.reason
+                        ),
+                    );
+                    items[i].outcome = Some(ItemOutcome::Hardsubbed);
+                    items[i].stage_status = StageStatus::Done;
+                    counts.hardsubbed += 1;
+                }
+                Ok(evidence) => {
+                    if evidence.frames_with_persian == 0
+                        && evidence.samples.iter().any(|sample| sample.error.is_some())
+                    {
+                        crate::logging::warn(
+                            "pipeline",
+                            &format!(
+                                "تشخیص HardSub برای {} ناتمام ماند؛ ادامهٔ مسیر عادی: {}",
+                                items[i].video_file_name, evidence.reason
+                            ),
+                        );
+                    } else {
+                        crate::logging::info(
+                            "pipeline",
+                            &format!(
+                                "HardSub تأیید نشد — {}: {}",
+                                items[i].video_file_name, evidence.reason
+                            ),
+                        );
+                    }
+                    items[i].stage_status = StageStatus::Done;
+                }
+                Err(crate::hardsub::detect::DetectError::Cancelled) => {
+                    mark_all_cancelled(control);
+                    return Err(PipelineError::Cancelled);
+                }
+                Err(err) => {
+                    crate::logging::warn(
+                        "pipeline",
+                        &format!(
+                            "تشخیص HardSub برای {} ناموفق بود؛ ادامهٔ مسیر عادی: {err:?}",
+                            items[i].video_file_name
+                        ),
+                    );
+                    items[i].stage_status = StageStatus::Done;
+                }
+            }
+            emit_item(control, sink, &items[i]);
+            done += 1;
+            control.set_stage_progress(done, total);
+            emit_state(control, sink);
+        }
+        control.clear_stage_progress();
+        needer_idxs.retain(|&i| items[i].outcome.is_none());
+        sync_all(control, sink, &items);
+        ensure_running()?;
+    }
+
+    // ---- S5: Downloading ----
+    control.set_stage(PipelineStage::Downloading);
+    push_state!("دانلود زیرنویس‌های جاافتاده…");
     if !needer_idxs.is_empty() {
         match (io.key_provider)() {
             Err(err) => {

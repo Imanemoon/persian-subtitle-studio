@@ -84,7 +84,7 @@ const FAKE_PROBE_SLOW_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0
 /// ffmpeg جعلی: آخرین آرگومان = مقصد؛ محتوا بر اساس mode.
 /// توجه: capture ورودی‌ها بدون `call` انجام می‌شود — `shift` داخل زیرروتین
 /// `call`-شده آرگومان‌های caller را نمی‌بیند و FIRST خالی می‌ماند.
-const FAKE_FFMPEG_SCRIPT: &str = "@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"TOOLS=%~dp0\"\r\nset \"MODE=success\"\r\nif exist \"%TOOLS%.fake_ffmpeg_mode\" set /p MODE=<\"%TOOLS%.fake_ffmpeg_mode\"\r\nset \"LAST=\"\r\nset \"FIRST=\"\r\nset \"INPUTS=0\"\r\n:loop\r\nif \"%~1\"==\"\" goto run\r\nif /i not \"%~1\"==\"-i\" goto store\r\nshift\r\nset /a INPUTS+=1\r\nif \"%INPUTS%\"==\"1\" set \"FIRST=%~1\"\r\n:store\r\nset \"LAST=%~1\"\r\nshift\r\ngoto loop\r\n:run\r\nif \"%INPUTS%\"==\"2\" goto mux\r\nif /i \"%MODE%\"==\"fail\" exit /b 3\r\nif /i \"%MODE%\"==\"latin\" goto latin\r\nif /i \"%MODE%\"==\"by-stream\" goto by-stream\r\nif /i \"%MODE%\"==\"dialogue\" goto dialogue\r\ncopy /y \"%TOOLS%fixture_fa.srt\" \"%LAST%\" >nul\r\nexit /b 0\r\n:latin\r\ncopy /y \"%TOOLS%fixture_latin.srt\" \"%LAST%\" >nul\r\nexit /b 0\r\n:dialogue\r\ncopy /y \"%TOOLS%fixture_dialogue.srt\" \"%LAST%\" >nul\r\nexit /b 0\r\n:by-stream\r\necho %* | findstr /C:\"0:3\" >nul\r\nif not errorlevel 1 (\r\n  copy /y \"%TOOLS%fixture_ads.srt\" \"%LAST%\" >nul\r\n) else (\r\n  copy /y \"%TOOLS%fixture_dialogue.srt\" \"%LAST%\" >nul\r\n)\r\nexit /b 0\r\n:mux\r\necho %* > \"%TOOLS%mux_args.txt\"\r\nif /i \"%MODE%\"==\"mux-fail\" exit /b 9\r\nif /i \"%MODE%\"==\"mux-slow\" (\r\n  echo started > \"%TOOLS%mux_started.marker\"\r\n  ping -n 12 127.0.0.1 >nul\r\n)\r\ncopy /y \"%FIRST%\" \"%LAST%\" >nul\r\n>>\"%LAST%\" echo SOFTSUB-REMUX-MARKER\r\nexit /b 0\r\n";
+const FAKE_FFMPEG_SCRIPT: &str = "@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"TOOLS=%~dp0\"\r\nset \"MODE=success\"\r\nif exist \"%TOOLS%.fake_ffmpeg_mode\" set /p MODE=<\"%TOOLS%.fake_ffmpeg_mode\"\r\nset \"LAST=\"\r\nset \"PNG1=\"\r\nset \"PNG2=\"\r\nset \"FIRST=\"\r\nset \"INPUTS=0\"\r\n:loop\r\nif \"%~1\"==\"\" goto run\r\nif /i not \"%~1\"==\"-i\" goto store\r\nshift\r\nset /a INPUTS+=1\r\nif \"%INPUTS%\"==\"1\" set \"FIRST=%~1\"\r\n:store\r\nif /i \"%~x1\"==\".png\" (\r\n  if not defined PNG1 (set \"PNG1=%~1\") else (if not \"%~1\"==\"%PNG1%\" set \"PNG2=%~1\")\r\n)\r\nset \"LAST=%~1\"\r\nshift\r\ngoto loop\r\n:run\r\nif \"%INPUTS%\"==\"2\" goto mux\r\nif /i \"%MODE%\"==\"fail\" exit /b 3\r\nif /i \"%MODE%\"==\"hardsub\" if defined PNG1 goto hardsub\r\nif /i \"%MODE%\"==\"latin\" goto latin\r\nif /i \"%MODE%\"==\"by-stream\" goto by-stream\r\nif /i \"%MODE%\"==\"dialogue\" goto dialogue\r\ncopy /y \"%TOOLS%fixture_fa.srt\" \"%LAST%\" >nul\r\nexit /b 0\r\n:hardsub\r\nif defined PNG1 copy /y \"%TOOLS%fixture_frame.png\" \"%PNG1%\" >nul\r\nif defined PNG2 copy /y \"%TOOLS%fixture_frame.png\" \"%PNG2%\" >nul\r\nexit /b 0\r\n:latin\r\ncopy /y \"%TOOLS%fixture_latin.srt\" \"%LAST%\" >nul\r\nexit /b 0\r\n:dialogue\r\ncopy /y \"%TOOLS%fixture_dialogue.srt\" \"%LAST%\" >nul\r\nexit /b 0\r\n:by-stream\r\necho %* | findstr /C:\"0:3\" >nul\r\nif not errorlevel 1 (\r\n  copy /y \"%TOOLS%fixture_ads.srt\" \"%LAST%\" >nul\r\n) else (\r\n  copy /y \"%TOOLS%fixture_dialogue.srt\" \"%LAST%\" >nul\r\n)\r\nexit /b 0\r\n:mux\r\necho %* > \"%TOOLS%mux_args.txt\"\r\nif /i \"%MODE%\"==\"mux-fail\" exit /b 9\r\nif /i \"%MODE%\"==\"mux-slow\" (\r\n  echo started > \"%TOOLS%mux_started.marker\"\r\n  ping -n 12 127.0.0.1 >nul\r\n)\r\ncopy /y \"%FIRST%\" \"%LAST%\" >nul\r\n>>\"%LAST%\" echo SOFTSUB-REMUX-MARKER\r\nexit /b 0\r\n";
 
 /// ffmpeg جعلی شمارنده — تعداد فراخوانی‌ها را در `ffmpeg_calls.txt` ثبت می‌کند
 /// و محتوای دیالوگ فارسی می‌نویسد. فقط برای تست کش کشف بین‌فایلی.
@@ -112,8 +112,11 @@ fn unique_dir(tag: &str) -> PathBuf {
 fn compile_fake(src_name: &str, exe_name: &str) -> PathBuf {
     static FAKE_7Z: OnceLock<PathBuf> = OnceLock::new();
     static FAKE_SUB: OnceLock<PathBuf> = OnceLock::new();
+    static FAKE_TESS: OnceLock<PathBuf> = OnceLock::new();
     let slot = if src_name.contains("7z") {
         &FAKE_7Z
+    } else if src_name.contains("tesseract") {
+        &FAKE_TESS
     } else {
         &FAKE_SUB
     };
@@ -191,6 +194,12 @@ impl Harness {
         fs::write(tools.join("fixture_latin.srt"), SRT_LATIN).unwrap();
         fs::write(tools.join("fixture_ads.srt"), SRT_ADS).unwrap();
         fs::write(tools.join("fixture_dialogue.srt"), SRT_DIALOGUE).unwrap();
+        let frame_fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("hardsub")
+            .join("persian.png");
+        let _ = fs::copy(frame_fixture, tools.join("fixture_frame.png"));
 
         settings.tool_paths.ffprobe = Some(probe.to_string_lossy().into_owned());
         settings.tool_paths.ffmpeg = Some(ffmpeg.to_string_lossy().into_owned());
@@ -288,6 +297,31 @@ impl Harness {
     fn set_seven_zip_tool(&self) {
         let exe = compile_fake("fake_7z.rs", "fake_7z_e2e.exe");
         self.state.settings.lock().unwrap().tool_paths.seven_zip =
+            Some(exe.to_string_lossy().into_owned());
+    }
+
+    /// فعال‌کردن تشخیص HardSub با Tesseract جعلی؛ فریم‌ها هم از PNG ثابت
+    /// ساخته می‌شوند تا wiring خط لوله مستقل از OCR واقعی تست شود.
+    fn set_hardsub_detection(&self, mode: &str) {
+        let base = compile_fake("fake_tesseract.rs", "fake_tesseract_e2e.exe");
+        let exe = self.tools.join("fake_tesseract.exe");
+        fs::copy(&base, &exe).unwrap();
+        fs::write(self.tools.join(".fake_tesseract_mode"), mode).unwrap();
+        let tessdata = self.tools.join("tessdata");
+        let _ = fs::create_dir_all(&tessdata);
+        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("tools")
+            .join("tesseract")
+            .join("tessdata");
+        for model in ["fas.traineddata", "eng.traineddata"] {
+            let target = tessdata.join(model);
+            if !target.is_file() {
+                let _ = fs::copy(source.join(model), &target);
+            }
+        }
+        fs::write(self.tools.join(".fake_ffmpeg_mode"), "hardsub").unwrap();
+        self.state.settings.lock().unwrap().tool_paths.tesseract =
             Some(exe.to_string_lossy().into_owned());
     }
 
@@ -1363,6 +1397,192 @@ fn hardsub_name_hint_alone_does_not_skip_video() {
 }
 
 /// سناریو ۷b: خطای مخزن کلید ≠ «کلید تنظیم نشده» — جدا و صادقانه.
+#[test]
+fn hardsub_confirmed_skips_download_and_preserves_source() {
+    let h = Harness::new("hardsub-confirmed");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("persian");
+    let video = h.video("Show.S01E10.mkv");
+    h.probe_json(&video, JSON_NONE);
+    h.probe_duration(&video, 40.0);
+    let before = h.video_bytes(&video);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(run.outcome(&video), ItemOutcome::Hardsubbed));
+    assert_eq!(run.summary.counts.hardsubbed, 1);
+    assert_eq!(run.summary.counts.downloaded, 0);
+    assert_eq!(run.summary.counts.provider_downloaded, 0);
+    assert!(run.summary.staged_paths.is_empty());
+    assert_eq!(h.video_bytes(&video), before);
+}
+
+#[test]
+fn hardsub_static_scene_text_does_not_skip_video() {
+    let h = Harness::new("hardsub-static");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("static");
+    let video = h.video("Show.S01E11.mkv");
+    h.probe_json(&video, JSON_NONE);
+    h.probe_duration(&video, 40.0);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert_eq!(run.summary.counts.hardsubbed, 0);
+    assert!(!matches!(run.outcome(&video), ItemOutcome::Hardsubbed));
+}
+
+#[test]
+fn hardsub_low_confidence_does_not_skip_video() {
+    let h = Harness::new("hardsub-low");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("low");
+    let video = h.video("Show.S01E12.mkv");
+    h.probe_json(&video, JSON_NONE);
+    h.probe_duration(&video, 40.0);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.counts.hardsubbed, 0);
+    assert!(!matches!(run.outcome(&video), ItemOutcome::Hardsubbed));
+}
+
+#[test]
+fn hardsub_one_cluster_does_not_skip_video() {
+    let h = Harness::new("hardsub-one-cluster");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("one-cluster");
+    let video = h.video("Show.S01E13.mkv");
+    h.probe_json(&video, JSON_NONE);
+    h.probe_duration(&video, 40.0);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.counts.hardsubbed, 0);
+    assert!(!matches!(run.outcome(&video), ItemOutcome::Hardsubbed));
+}
+
+#[test]
+fn hardsub_batch_mixes_hardsub_and_clean_sidecars() {
+    let h = Harness::sidecar_mode("hardsub-batch");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("persian");
+
+    let burned = h.video("Show.S01E20.mkv");
+    h.probe_json(&burned, JSON_NONE);
+    h.probe_duration(&burned, 40.0);
+    let clean_a = h.video("Show.S01E21.mkv");
+    h.probe_json(&clean_a, JSON_NONE);
+    h.sidecar(&clean_a, ".fa.synced.srt", SRT_FA_A);
+    let clean_b = h.video("Show.S01E22.mkv");
+    h.probe_json(&clean_b, JSON_NONE);
+    h.sidecar(&clean_b, ".fa.synced.srt", SRT_FA_A);
+    let before_burned = h.video_bytes(&burned);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            burned.to_string_lossy().into_owned(),
+            clean_a.to_string_lossy().into_owned(),
+            clean_b.to_string_lossy().into_owned(),
+        ],
+        None,
+        KeyChoice::Missing,
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert_eq!(run.summary.counts.hardsubbed, 1);
+    assert_eq!(run.summary.counts.already_synced, 2);
+    assert_eq!(run.summary.counts.downloaded, 0);
+    assert!(matches!(run.outcome(&burned), ItemOutcome::Hardsubbed));
+    assert!(matches!(run.outcome(&clean_a), ItemOutcome::AlreadySynced));
+    assert!(matches!(run.outcome(&clean_b), ItemOutcome::AlreadySynced));
+    assert_eq!(h.video_bytes(&burned), before_burned);
+}
+#[test]
+fn hardsub_ocr_failure_continues_normal_pipeline() {
+    let h = Harness::new("hardsub-ocr-fail");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("fail");
+    let video = h.video("Show.S01E15.mkv");
+    h.probe_json(&video, JSON_NONE);
+    h.probe_duration(&video, 40.0);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert_eq!(run.summary.counts.hardsubbed, 0);
+    assert!(!matches!(run.outcome(&video), ItemOutcome::Hardsubbed));
+    assert!(run.summary.counts.downloaded > 0);
+}
+#[test]
+fn hardsub_missing_detector_continues_normal_pipeline() {
+    let h = Harness::new("hardsub-missing");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    let video = h.video("Show.S01E14.mkv");
+    h.probe_json(&video, JSON_NONE);
+    h.probe_duration(&video, 40.0);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert_eq!(run.summary.counts.hardsubbed, 0);
+    assert!(!matches!(run.outcome(&video), ItemOutcome::Hardsubbed));
+    assert!(run.summary.counts.downloaded > 0);
+}
 #[test]
 fn keystore_failure_is_reported_separately_from_missing_key() {
     let h = Harness::new("keystore-err");

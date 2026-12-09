@@ -165,6 +165,23 @@ describe("TaskDock notifications", () => {
     expect(screen.getByRole("status")).toBeInTheDocument();
   });
 
+  it("shows HardSub as a warning count, not a successful synchronization", () => {
+    mocks.summary = summary("completed", { hardsubbed: 1 });
+    renderDock("settings");
+
+    expect(
+      screen.getByText("زیرنویس فارسی چسبیده به تصویر پیدا شد"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(8_000);
+    });
+    expect(
+      screen.getByText("زیرنویس فارسی چسبیده به تصویر پیدا شد"),
+    ).toBeInTheDocument();
+  });
+
   it("limits the toast stack to three visible notifications", () => {
     mocks.summary = summary("completed", { synced: 1 });
     mocks.hardsub.summary = summary("completed", { hardsubbed: 1 });

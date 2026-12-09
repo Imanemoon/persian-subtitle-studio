@@ -45,7 +45,6 @@ function listElement(
       checked={new Set()}
       onToggleHardsub={vi.fn()}
       onRequestHardsub={vi.fn()}
-      onSoftsub={vi.fn()}
       onImport={vi.fn()}
       onRedo={vi.fn()}
       redoBusy={new Set()}
@@ -162,7 +161,12 @@ describe("ResultsList", () => {
     expect(
       screen.queryByRole("button", { name: "استخراج زیرنویس" }),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "زیرنویس همراه" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "زیرنویس همراه" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "تنظیم دوباره" }),
+    ).not.toBeInTheDocument();
   });
 
   it("surfaces play failures without opening an embedded player", async () => {

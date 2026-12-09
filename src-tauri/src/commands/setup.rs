@@ -199,6 +199,16 @@ fn find_resource_file(app: &AppHandle, file_name: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// یافتن پوشهٔ باندل‌شده در resource_dir؛ چند چیدمان شناخته‌شده امتحان می‌شود.
+fn find_resource_dir(app: &AppHandle, dir_name: &str) -> Option<PathBuf> {
+    let dir = app.path().resource_dir().ok()?;
+    let candidates = [
+        dir.join("resources").join("tools").join(dir_name),
+        dir.join("tools").join(dir_name),
+    ];
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
 // ---------------------------------------------------------------------
 // امتیاز، Defender، میان‌بر — wrapper نازک روی هستهٔ setup
 // ---------------------------------------------------------------------
@@ -266,6 +276,11 @@ pub fn create_admin_shortcut() -> Result<String, String> {
 /// پیش‌آماده‌سازی ابزارهای باندل‌شده هنگام شروع — sub-rs از resources به
 /// پوشهٔ tools کپی می‌شود فقط اگر ابزار در هیچ‌جا یافت نشود.
 pub fn seed_bundled_tools(app: &AppHandle) {
+    seed_bundled_subsource(app);
+    seed_bundled_tesseract(app);
+}
+
+fn seed_bundled_subsource(app: &AppHandle) {
     let state = app.state::<AppState>();
     let paths = app.state::<AppPaths>();
     let missing_subsource = {
@@ -297,5 +312,93 @@ pub fn seed_bundled_tools(app: &AppHandle) {
         }
         Ok(None) => {}
         Err(e) => crate::logging::warn("setup", &format!("پیش‌آماده‌سازی sub-rs ناموفق: {e}")),
+    }
+}
+
+/// Tesseract و مدل‌های fas/eng را در tools/tesseract آماده می‌کند. اگر کپی
+/// ممکن نبود، مسیر resources به‌عنوان fallback ثبت می‌شود (فقط-خواندنی کافی است).
+fn version_matches(dest: &std::path::Path, source: &Option<PathBuf>) -> bool {
+    let Some(source) = source else {
+        return true;
+    };
+    let source_version = std::fs::read_to_string(source.join("VERSION")).ok();
+    let dest_version = std::fs::read_to_string(dest.join("VERSION")).ok();
+    match (source_version, dest_version) {
+        (Some(source), Some(dest)) => source.trim() == dest.trim(),
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+fn seed_bundled_tesseract(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let paths = app.state::<AppPaths>();
+    let dest_dir = paths.inner().tools_dir().join("tesseract");
+    let dest_exe = dest_dir.join("tesseract.exe");
+    let dest_model = dest_dir.join("tessdata").join("fas.traineddata");
+    let dest_eng = dest_dir.join("tessdata").join("eng.traineddata");
+
+    let already_seeded = dest_exe.is_file()
+        && dest_model.is_file()
+        && dest_eng.is_file()
+        && version_matches(&dest_dir, &find_resource_dir(app, "tesseract"));
+    let source_dir = if already_seeded {
+        Some(dest_dir.clone())
+    } else {
+        find_resource_dir(app, "tesseract")
+    };
+    let Some(source_dir) = source_dir else {
+        crate::logging::warn(
+            "setup",
+            "Tesseract باندل‌شده پیدا نشد؛ تشخیص خودکار HardSub غیرفعال می‌ماند",
+        );
+        return;
+    };
+
+    if !already_seeded {
+        if let Err(e) = crate::copy_dir_recursive(&source_dir, &dest_dir) {
+            crate::logging::warn(
+                "setup",
+                &format!(
+                    "کپی Tesseract به tools ناموفق بود ({e})؛ اجرا مستقیم از resources: {}",
+                    source_dir.display()
+                ),
+            );
+        }
+    }
+
+    let executable = if dest_exe.is_file() && dest_model.is_file() {
+        dest_exe
+    } else if source_dir.join("tesseract.exe").is_file()
+        && source_dir
+            .join("tessdata")
+            .join("fas.traineddata")
+            .is_file()
+    {
+        source_dir.join("tesseract.exe")
+    } else {
+        crate::logging::warn(
+            "setup",
+            "فایل اجرایی یا مدل Tesseract ناقص است؛ تشخیص HardSub غیرفعال می‌ماند",
+        );
+        return;
+    };
+
+    let mut settings = state.settings.lock().unwrap_or_else(|p| p.into_inner());
+    if settings.tool_paths.tesseract.as_deref() == Some(executable.to_string_lossy().as_ref()) {
+        return;
+    }
+    settings.tool_paths.tesseract = Some(executable.display().to_string());
+    let config_dir = paths.inner().config_dir.clone();
+    let snapshot = settings.clone();
+    drop(settings);
+    match crate::settings::save(&config_dir, &snapshot) {
+        Ok(()) => crate::logging::info(
+            "setup",
+            &format!("Tesseract OCR آماده است — {}", executable.display()),
+        ),
+        Err(e) => crate::logging::warn(
+            "setup",
+            &format!("ثبت مسیر Tesseract ناموفق بود؛ تشخیص HardSub ممکن است غیرفعال بماند: {e}"),
+        ),
     }
 }
