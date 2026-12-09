@@ -31,10 +31,15 @@ function item(
   };
 }
 
-function renderList(items: PipelineItemSnapshot[], runActive = false) {
-  return render(
+function listElement(
+  items: PipelineItemSnapshot[],
+  runActive = false,
+  runId = "run-1",
+) {
+  return (
     <ResultsList
       items={items}
+      runId={runId}
       runActive={runActive}
       hardsubSelectMode={false}
       checked={new Set()}
@@ -44,8 +49,12 @@ function renderList(items: PipelineItemSnapshot[], runActive = false) {
       onImport={vi.fn()}
       onRedo={vi.fn()}
       redoBusy={new Set()}
-    />,
+    />
   );
+}
+
+function renderList(items: PipelineItemSnapshot[], runActive = false) {
+  return render(listElement(items, runActive));
 }
 
 const synced = (path: string, output: string) =>
@@ -171,6 +180,91 @@ describe("ResultsList", () => {
       ),
     );
     expect(mocks.playVideo).toHaveBeenCalledWith("C:\\Media\\Missing.mkv");
+  });
+
+  it("keeps the list collapsed to five videos and expands/collapses on demand", () => {
+    const movies = (count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        item(`C:\\Media\\Film${String(index + 1).padStart(2, "0")}.2024.mkv`),
+      );
+
+    const { rerender } = renderList(movies(0));
+    expect(screen.queryByText("نمایش بیشتر")).not.toBeInTheDocument();
+
+    rerender(listElement(movies(1)));
+    expect(screen.getByText("Film01.2024.mkv")).toBeInTheDocument();
+    expect(screen.queryByText("نمایش بیشتر")).not.toBeInTheDocument();
+
+    rerender(listElement(movies(5)));
+    expect(screen.queryByText("نمایش بیشتر")).not.toBeInTheDocument();
+
+    rerender(listElement(movies(6)));
+    expect(screen.getByText("Film05.2024.mkv")).toBeInTheDocument();
+    expect(screen.queryByText("Film06.2024.mkv")).not.toBeInTheDocument();
+    expect(screen.getByText("نمایش بیشتر")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("نمایش بیشتر"));
+    expect(screen.getByText("Film06.2024.mkv")).toBeInTheDocument();
+    expect(screen.getByText("نمایش کمتر")).toBeInTheDocument();
+    expect(screen.getAllByText(/^Film\d{2}\.2024\.mkv$/)).toHaveLength(6);
+
+    fireEvent.click(screen.getByText("نمایش کمتر"));
+    expect(screen.queryByText("Film06.2024.mkv")).not.toBeInTheDocument();
+    expect(screen.getByText("نمایش بیشتر")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("نمایش بیشتر"));
+    expect(screen.getByText("Film06.2024.mkv")).toBeInTheDocument();
+  });
+
+  it("starts a new run collapsed even when the previous list was expanded", () => {
+    const movies = Array.from({ length: 7 }, (_, index) =>
+      item(`C:\\Media\\Film${String(index + 1).padStart(2, "0")}.2024.mkv`),
+    );
+    const { rerender } = renderList(movies, false);
+
+    fireEvent.click(screen.getByText("نمایش بیشتر"));
+    expect(screen.getAllByText(/^Film\d{2}\.2024\.mkv$/)).toHaveLength(7);
+
+    rerender(listElement(movies, true, "run-2"));
+    expect(screen.getAllByText(/^Film\d{2}\.2024\.mkv$/)).toHaveLength(5);
+    expect(screen.queryByText("Film06.2024.mkv")).not.toBeInTheDocument();
+    expect(screen.getByText("نمایش بیشتر")).toBeInTheDocument();
+  });
+
+  it("keeps the expanded list stable when statuses update and processing finishes", () => {
+    const movies = (count: number, runActive: boolean) =>
+      Array.from({ length: count }, (_, index) =>
+        item(`C:\\Media\\Film${String(index + 1).padStart(2, "0")}.2024.mkv`, {
+          stage: runActive ? "syncing" : "done",
+          stageStatus: runActive ? { kind: "inProgress" } : { kind: "done" },
+          finalized: !runActive,
+          outcome: runActive
+            ? null
+            : { kind: "failed", reason: "خطای تست" },
+        }),
+      );
+
+    const { rerender } = renderList(movies(6, true), true);
+    fireEvent.click(screen.getByText("نمایش بیشتر"));
+    expect(screen.getAllByText(/^Film\d{2}\.2024\.mkv$/)).toHaveLength(6);
+
+    rerender(listElement(movies(6, false), false));
+    expect(screen.getAllByText(/^Film\d{2}\.2024\.mkv$/)).toHaveLength(6);
+    expect(screen.getAllByText("ناموفق")).toHaveLength(6);
+    expect(screen.getByText("نمایش کمتر")).toBeInTheDocument();
+  });
+
+  it("shows every video exactly once in a large expanded batch", () => {
+    const movies = Array.from({ length: 40 }, (_, index) =>
+      item(`C:\\Media\\Film${String(index + 1).padStart(2, "0")}.2024.mkv`),
+    );
+    renderList(movies);
+
+    expect(screen.getAllByText(/^Film\d{2}\.2024\.mkv$/)).toHaveLength(5);
+    fireEvent.click(screen.getByText("نمایش بیشتر"));
+    const rows = screen.getAllByText(/^Film\d{2}\.2024\.mkv$/);
+    expect(rows).toHaveLength(40);
+    expect(new Set(rows.map((row) => row.textContent)).size).toBe(40);
   });
 
   it("makes an extracted subtitle available after SoftSub extraction", async () => {

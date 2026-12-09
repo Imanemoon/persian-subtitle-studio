@@ -608,6 +608,7 @@ export function PipelinePanel({
 
           <ResultsList
             items={items}
+            runId={snapshot?.runId ?? summary?.runId}
             runActive={runActive}
             hardsubSelectMode={hardsubSelectMode}
             checked={checked}

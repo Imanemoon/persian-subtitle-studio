@@ -30,7 +30,7 @@ export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
       dir="rtl"
       data-testid="cinema-corner"
       aria-label="گوشهٔ سینما — فکت سینمایی"
-      className="relative w-full overflow-hidden rounded-lg border border-line/60 bg-surface-1/55"
+      className="relative w-full"
     >
       <div
         key={fact.id}
@@ -92,8 +92,9 @@ export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
  * بخش پایینی و مستقل گوشهٔ سینما — بیرون از ناحیهٔ اسکرول پردازش.
  *
  * این wrapper فقط برای چیدمان است: هیچ پس‌زمینه، border یا قاب اضافی ندارد؛
- * قاب و پس‌زمینهٔ خود کارت داخل CinemaCornerCard حفظ می‌شود. تا پایان نمای
- * تسک (شامل خلاصهٔ پایان) رندر می‌شود تا حذف ناگهانی باعث پرش layout نشود.
+ * خود کارت هم بدون قاب/پس‌زمینهٔ بیرونی رندر می‌شود تا فقط پوستر و متن دیده
+ * شود. تا پایان نمای تسک (شامل خلاصهٔ پایان) رندر می‌شود تا حذف ناگهانی
+ * باعث پرش layout نشود.
  */
 export function CinemaCorner() {
   const { currentFact, active } = useCinemaCorner();

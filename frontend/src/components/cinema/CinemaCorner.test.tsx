@@ -144,6 +144,18 @@ describe("CinemaCornerCard", () => {
     ).toHaveAttribute("src", "/posters/test.webp");
   });
 
+  it("renders the card content without an outer background or border frame", () => {
+    render(<CinemaCornerCard fact={makeFact()} />);
+
+    const card = screen.getByTestId("cinema-corner");
+    expect(card.className).not.toMatch(/\bbg-/);
+    expect(card.className).not.toMatch(/\bborder(-|$)/);
+    expect(screen.getByTestId("cinema-poster")).toBeInTheDocument();
+    expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
+      "این یک فکت کوتاه",
+    );
+  });
+
   it("renders the bottom dock without an extra frame, border or background", () => {
     cinemaState.currentFact = makeFact();
     cinemaState.active = true;
