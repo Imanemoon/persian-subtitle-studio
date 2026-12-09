@@ -412,14 +412,15 @@ fn run_engine(
             summary: control.summary(cancelled),
         },
     );
+    // یک‌بار قفل و کپی شمارنده‌ها — چند `control.lock()` در یک format! باعث
+    // self-deadlock می‌شود و cleanup/آزادسازی control و batch guard هرگز اجرا
+    // نمی‌شود (stale hardsub run و رد شدن اجرای بعدی).
+    let counts = control.lock().counts;
     crate::logging::info(
         "hardsub",
         &format!(
             "[{run_id}] هاردساب پایان یافت — موفق: {}، شکست: {}، تعارض: {}، لغو: {}",
-            control.lock().counts.done,
-            control.lock().counts.failed,
-            control.lock().counts.conflicts,
-            control.lock().counts.cancelled,
+            counts.done, counts.failed, counts.conflicts, counts.cancelled,
         ),
     );
 }
@@ -567,5 +568,75 @@ pub fn cancel_active_hardsub(state: &AppState) -> bool {
             true
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::provenance::ProvenanceRegistry;
+    use crate::hardsub::encoder::VideoEncoder;
+    use crate::settings::{HardsubQuality, HardsubTypography};
+    use crate::state::OpsRegistry;
+    use std::sync::mpsc;
+
+    fn make_state() -> AppState {
+        AppState {
+            settings: Mutex::new(crate::settings::Settings::default()),
+            library: Mutex::new(Vec::new()),
+            last_scan: Mutex::new(None),
+            ops: Arc::new(Mutex::new(OpsRegistry::default())),
+            archive_provenance: Mutex::new(ProvenanceRegistry::default()),
+            pipeline: Mutex::new(None),
+            hardsub: Mutex::new(None),
+            hardsub_encoder_cache: Mutex::new(None),
+            setup_cancel: Arc::new(AtomicBool::new(false)),
+            sync_attempts: Mutex::new(std::collections::HashMap::new()),
+            watch_status: Arc::new(Mutex::new(crate::watch::WatchStatus::default())),
+            watch_handle: Mutex::new(None),
+        }
+    }
+
+    /// پایان موتور با پلن خالی باید برگردد و قفل control آزاد بماند.
+    /// رگرسیون: چند `control.lock()` در یک `format!` باعث self-deadlock و
+    /// باقی‌ماندن control/guard قدیمی می‌شد.
+    #[test]
+    fn empty_plan_engine_returns_and_control_lock_is_free() {
+        let state = make_state();
+        let guard = crate::state::acquire_batch_op(&state.ops).unwrap();
+        let control = Arc::new(HardsubControl::from_guard(&guard, "hardsub-test".into()));
+        let sink: SinkStore = Arc::new(Mutex::new(Box::new(|_| {})));
+        let paths = EnginePaths {
+            ffmpeg: PathBuf::from("ffmpeg"),
+            ffprobe: PathBuf::from("ffprobe"),
+        };
+        let config = EngineConfig {
+            encoder: VideoEncoder::Libx264,
+            quality: HardsubQuality::Fast,
+            workers: 1,
+            typography: HardsubTypography::default(),
+        };
+        let plan = HardsubPlan {
+            items: Vec::new(),
+            skipped: Vec::new(),
+            encoder: "test".into(),
+        };
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let control_for_thread = Arc::clone(&control);
+        let handle = std::thread::spawn(move || {
+            run_engine(&control_for_thread, &paths, config, &plan, &sink);
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("run_engine برنگشت — احتمال self-deadlock روی control.lock()");
+        handle.join().unwrap();
+
+        let snapshot = control.snapshot();
+        assert_eq!(snapshot.total, 0);
+        assert!(!snapshot.running);
+        drop(guard);
     }
 }
