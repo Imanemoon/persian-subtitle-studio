@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
   AlertTriangle,
-  ArrowRight,
+  ArrowLeft,
   CheckCircle2,
   Film,
   Info,
@@ -150,14 +150,15 @@ export function HardsubPanel({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <Button
+              type="button"
               onClick={() => {
                 setFocus(null);
                 onNavigate?.("home");
               }}
               title="بازگشت به خانه — تسک در پس‌زمینه ادامه می‌یابد"
             >
-              <ArrowRight className="size-3.5" />
-              بازگشت
+              <span>بازگشت</span>
+              <ArrowLeft className="size-3.5" aria-hidden />
             </Button>
             {runActive && (
               <Button

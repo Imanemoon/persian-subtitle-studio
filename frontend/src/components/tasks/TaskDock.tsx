@@ -32,10 +32,13 @@ interface DockItem {
 
 const AUTO_DISMISS_MS = 5_000;
 const EXIT_ANIMATION_MS = 180;
+/** سقف Toastهای هم‌زمان — نه یک نوار تمام‌عرض و نه چند لایه روی هم. */
+const MAX_VISIBLE_TOASTS = 3;
 
 /**
- * مرکز اعلان‌ها و تسک‌ها — نوار پایین برنامه، خارج از ناحیهٔ اسکرول محتوا:
- * - هیچ دکمه یا کنترلی را نمی‌پوشاند.
+ * مرکز اعلان‌ها و تسک‌ها — پشتهٔ Toast کوچک و شناور در پایین‌راست صفحه:
+ * - بیرون از جریان محتوا؛ هیچ دکمه یا کنترلی را نمی‌پوشاند و layout را جابه‌جا نمی‌کند.
+ * - حداکثر ۳ اعلان هم‌زمان؛ اعلان‌های بعدی در صف می‌مانند.
  * - تسک در جریان تا پایان می‌ماند و پیشرفتش گم نمی‌شود.
  * - پایان موفق بعد از حدود ۵ ثانیه خودکار محو می‌شود.
  * - خطا/نیازمند بررسی می‌ماند تا کاربر ببندد.
@@ -357,14 +360,17 @@ export function TaskDock({
     };
   }, []);
 
-  const visible = items.filter((item) => !dismissed.has(item.key));
+  const visible = items
+    .filter((item) => !dismissed.has(item.key))
+    .slice(0, MAX_VISIBLE_TOASTS);
   if (visible.length === 0) return null;
 
   return (
     <div
-      className="shrink-0 border-t border-line bg-surface-1/95"
+      data-testid="toast-stack"
+      className="pointer-events-none fixed bottom-4 right-4 z-40 flex max-h-[60vh] w-[min(22rem,calc(100vw-2rem))] flex-col gap-2 overflow-y-auto"
       role="region"
-      aria-label="اعلان‌ها و تسک‌ها"
+      aria-label="اعلان‌ها"
       aria-live="polite"
       onPointerEnter={() => {
         hoveredRef.current = true;
@@ -373,59 +379,53 @@ export function TaskDock({
         hoveredRef.current = false;
       }}
     >
-      <div className="mx-auto max-w-6xl px-4 py-2.5">
-        <div className="mb-1.5 text-[11px] font-semibold text-ink-3">
-          اعلان‌ها و تسک‌ها ({faNum(visible.length)})
-        </div>
-        <div className="flex max-h-[26vh] flex-wrap gap-2 overflow-y-auto">
-          {visible.map((item) => {
-            const leaving = exiting.has(item.key);
-            return (
-              <div
-                key={item.key}
-                role={item.tone === "danger" ? "alert" : "status"}
-                className={`relative flex min-w-[16rem] max-w-[22rem] flex-1 items-start rounded-lg border border-line/70 bg-surface-2/35 transition-colors ${
-                  leaving ? "animate-toast-out" : "animate-toast-in"
-                }`}
-              >
-                <button
-                  onClick={item.onClick}
-                  className={`flex min-w-0 flex-1 items-start gap-2.5 rounded-lg px-2.5 py-2 text-start transition-colors hover:bg-surface-2 ${
-                    item.running ? "pe-2.5" : "pe-8"
-                  }`}
-                  title={`${item.title} — ${item.detail}`}
-                >
-                  {item.icon}
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-semibold text-ink-1">
-                        {item.title}
-                      </span>
-                      {item.running && (
-                        <Loader2 className="size-3 shrink-0 animate-spin text-ink-3" />
-                      )}
-                    </span>
-                    <span className="mt-0.5 block truncate text-[11px] text-ink-3">
-                      {item.detail}
-                    </span>
+      {visible.map((item) => {
+        const leaving = exiting.has(item.key);
+        return (
+          <div
+            key={item.key}
+            role={item.tone === "danger" ? "alert" : "status"}
+            className={`pointer-events-auto relative flex w-full items-start rounded-lg border border-line/80 bg-surface-1/95 shadow-lg shadow-black/30 backdrop-blur transition-colors ${
+              leaving ? "animate-toast-out" : "animate-toast-in"
+            }`}
+          >
+            <button
+              type="button"
+              onClick={item.onClick}
+              className={`flex min-w-0 flex-1 items-start gap-2.5 rounded-lg px-2.5 py-2 text-start transition-colors hover:bg-surface-2 ${
+                item.running ? "pe-2.5" : "pe-8"
+              }`}
+              title={`${item.title} — ${item.detail}`}
+            >
+              {item.icon}
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5">
+                  <span className="truncate text-xs font-semibold text-ink-1">
+                    {item.title}
                   </span>
-                </button>
-                {!item.running && (
-                  <button
-                    type="button"
-                    onClick={() => beginDismiss(item.key)}
-                    aria-label={`بستن اعلان ${item.title}`}
-                    title="بستن اعلان"
-                    className="absolute end-1 top-1.5 flex size-6 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink-1"
-                  >
-                    <X className="size-3.5" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
+                  {item.running && (
+                    <Loader2 className="size-3 shrink-0 animate-spin text-ink-3" />
+                  )}
+                </span>
+                <span className="mt-0.5 block truncate text-[11px] text-ink-3">
+                  {item.detail}
+                </span>
+              </span>
+            </button>
+            {!item.running && (
+              <button
+                type="button"
+                onClick={() => beginDismiss(item.key)}
+                aria-label={`بستن اعلان ${item.title}`}
+                title="بستن اعلان"
+                className="absolute end-1 top-1.5 flex size-6 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink-1"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

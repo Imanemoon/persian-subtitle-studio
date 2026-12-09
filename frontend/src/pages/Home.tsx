@@ -140,12 +140,6 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  // اگر خلاصه/اجرای تسک دیگر وجود ندارد، فوکوس کهنه نباید کاربر را در
-  // نمای خالی پردازش نگه دارد (مثلاً پس از Close یا پایان حالت تسک).
-  useEffect(() => {
-    if (focus === "pipeline" && !runActive && !summary) setFocus(null);
-  }, [focus, runActive, setFocus, summary]);
-
   const scanFolderAndWait = useCallback(
     (root: string) =>
       new Promise<ScanSummary | null>((resolve, reject) => {
@@ -539,21 +533,26 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
   // «خانه» (کار در پس‌زمینه ادامه می‌یابد و از جعبهٔ تسک‌ها دوباره باز می‌شود)
   if (focus === "pipeline" && (runActive || summary)) {
     return (
-      <div className="flex h-full flex-col items-center overflow-y-auto px-4 py-5 sm:px-6">
-        <div className="animate-rise-in w-full max-w-4xl space-y-4">
-          <DropZone
-            variant="compact"
-            dragging={dragging}
-            busy={intakeBusy}
-            blocked={runActive}
-            scan={activeScan}
-            onChooseFiles={() => void chooseFiles()}
-            onChooseFolder={() => void chooseFolder()}
-          />
-          {noticeNode}
-          <PipelinePanel onNavigate={onNavigate} />
-          <CinemaCorner />
+      <div className="flex h-full min-h-0 flex-col overflow-hidden">
+        <div
+          data-testid="pipeline-scroll"
+          className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6"
+        >
+          <div className="animate-rise-in mx-auto w-full max-w-4xl space-y-4">
+            <DropZone
+              variant="compact"
+              dragging={dragging}
+              busy={intakeBusy}
+              blocked={runActive}
+              scan={activeScan}
+              onChooseFiles={() => void chooseFiles()}
+              onChooseFolder={() => void chooseFolder()}
+            />
+            {noticeNode}
+            <PipelinePanel onNavigate={onNavigate} />
+          </div>
         </div>
+        <CinemaCorner />
         <PrecheckModal
           open={precheck !== null}
           matches={precheck?.matches ?? []}
