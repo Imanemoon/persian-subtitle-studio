@@ -12,6 +12,9 @@ pub struct ToolPathOverrides {
     pub subsource: Option<String>,
     pub seven_zip: Option<String>,
     pub ffsubsync: Option<String>,
+    /// Tesseract CLI bundled with the installer — used only by HardSub
+    /// detection. Kept internal; there is no settings UI for it.
+    pub tesseract: Option<String>,
 }
 
 /// مقصد نهایی زیرنویس سینک‌شده.
@@ -339,6 +342,7 @@ impl Settings {
         self.tool_paths.subsource = clean(&self.tool_paths.subsource);
         self.tool_paths.seven_zip = clean(&self.tool_paths.seven_zip);
         self.tool_paths.ffsubsync = clean(&self.tool_paths.ffsubsync);
+        self.tool_paths.tesseract = clean(&self.tool_paths.tesseract);
         self.hardsub_typography.sanitized_in_place();
         self
     }

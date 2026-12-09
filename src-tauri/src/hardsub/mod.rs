@@ -10,6 +10,7 @@
 //! - استخر worker موازی از صف `VecDeque` — لغو، آیتم‌های صف را Cancelled می‌کند.
 
 pub mod burn;
+pub mod detect;
 pub mod encoder;
 pub mod plan;
 pub mod types;

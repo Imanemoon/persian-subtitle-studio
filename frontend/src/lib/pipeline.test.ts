@@ -4,7 +4,7 @@ import { outcomeBadge, outcomeDetail } from "./pipeline";
 describe("pipeline outcome labels", () => {
   it("labels burned-in subtitles as non-editable and explains they are pixels", () => {
     expect(outcomeBadge({ kind: "hardsubbed" }).label).toBe(
-      "هاردساب دارد — قابل تغییر نیست",
+      "زیرنویس چسبیده به تصویر",
     );
     expect(outcomeDetail({ kind: "hardsubbed" })).toContain("پیکسل‌های تصویر");
   });

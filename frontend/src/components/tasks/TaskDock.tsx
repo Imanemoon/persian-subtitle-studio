@@ -100,6 +100,8 @@ export function TaskDock({
       });
     } else if (summary && !viewingPipelineView) {
       const c = summary.counts;
+      const ready = c.synced + c.softsubbed + c.alreadySynced;
+      const hardsub = c.hardsubbed;
       const attention =
         c.failed +
         c.needsReview +
@@ -111,7 +113,7 @@ export function TaskDock({
       const tone: DockTone =
         summary.status === "failed"
           ? "danger"
-          : summary.status === "cancelled" || attention > 0
+          : summary.status === "cancelled" || attention > 0 || hardsub > 0
             ? "warning"
             : "success";
       const title =
@@ -119,27 +121,31 @@ export function TaskDock({
           ? "پردازش ناموفق ماند"
           : summary.status === "cancelled"
             ? "پردازش متوقف شد"
-            : attention > 0
-              ? "پردازش با چند مورد نیازمند بررسی تمام شد"
-              : "پردازش کامل شد";
+            : hardsub > 0 && ready === 0 && attention === 0
+              ? "زیرنویس فارسی چسبیده به تصویر پیدا شد"
+              : hardsub > 0
+                ? "پردازش با چند مورد تمام شد"
+                : attention > 0
+                  ? "پردازش با چند مورد نیازمند بررسی تمام شد"
+                  : "پردازش کامل شد";
       result.push({
         key: `pipeline-summary:${summary.runId}`,
         icon: <NotificationIcon tone={tone} fallback="pipeline" />,
         title,
         detail:
-          tone === "success"
-            ? "برای دیدن نتیجه کلیک کنید"
-            : attention > 0
-              ? `${faNum(attention)} مورد نیازمند بررسی — برای دیدن فهرست کلیک کنید`
-              : "برای دیدن جزئیات کلیک کنید",
+          hardsub > 0
+            ? `${faNum(hardsub)} ویدیو دارای زیرنویس حک‌شده${attention > 0 ? ` و ${faNum(attention)} مورد نیازمند بررسی` : ""}؛ فایل اصلی دست‌نخورده است.`
+            : tone === "success"
+              ? "همهٔ ویدیوها بدون خطا آماده یا سینک شدند."
+              : attention > 0
+                ? `${faNum(attention)} مورد نیازمند بررسی — فایل اصلی دست‌نخورده است.`
+                : "همهٔ ویدیوها بدون خطا آماده یا سینک شدند.",
         tone,
         running: false,
         autoDismiss: tone === "success",
         onClick: openPipeline,
       });
     }
-
-    // ---- هاردساب ----
     if (!viewingHardsubView && hardsub.runActive && hardsub.snapshot) {
       const percent =
         hardsub.snapshot.total > 0

@@ -21,6 +21,7 @@ pub fn display_name(id: &str) -> &'static str {
         "sevenZip" => "7-Zip",
         "subsource" => "SubSource CLI (sub-rs)",
         "ffsubsync" => "FFsubsync (ffs)",
+        "tesseract" => "Tesseract OCR",
         _ => "ابزار ناشناس",
     }
 }
@@ -97,6 +98,7 @@ pub fn resolve_tool_path(id: &str, overrides: &ToolPathOverrides) -> Option<Path
         "subsource" => overrides.subsource.as_deref(),
         "sevenZip" => overrides.seven_zip.as_deref(),
         "ffsubsync" => overrides.ffsubsync.as_deref(),
+        "tesseract" => overrides.tesseract.as_deref(),
         _ => None,
     };
     if let Some(p) = override_path.map(str::trim).filter(|p| !p.is_empty()) {
@@ -120,6 +122,7 @@ pub fn detect_all(overrides: &ToolPathOverrides) -> Vec<ToolInfo> {
             "subsource" => overrides.subsource.as_deref(),
             "sevenZip" => overrides.seven_zip.as_deref(),
             "ffsubsync" => overrides.ffsubsync.as_deref(),
+            "tesseract" => overrides.tesseract.as_deref(),
             _ => None,
         };
         detect(

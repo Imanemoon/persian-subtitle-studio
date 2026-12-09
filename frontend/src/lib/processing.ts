@@ -70,8 +70,7 @@ export function isRedoEligible(item: PipelineItemSnapshot): boolean {
   return (
     item.outcome?.kind === "synced" ||
     item.outcome?.kind === "softSubbed" ||
-    item.outcome?.kind === "alreadySynced" ||
-    item.outcome?.kind === "hardsubbed"
+    item.outcome?.kind === "alreadySynced"
   );
 }
 

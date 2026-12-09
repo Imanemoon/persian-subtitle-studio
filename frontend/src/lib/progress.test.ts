@@ -56,8 +56,8 @@ describe("overall run progress", () => {
       true,
     );
 
-    expect(analyzing.percent).toBe(29);
-    expect(extracting.percent).toBe(33);
+    expect(analyzing.percent).toBe(27);
+    expect(extracting.percent).toBe(31);
     expect(extracting.percent).toBeGreaterThanOrEqual(analyzing.percent);
   });
 
@@ -99,7 +99,7 @@ describe("overall run progress", () => {
     );
     expect(progress.stageFraction).toBeNull();
     expect(progress.stageMeasurable).toBe(false);
-    expect(progress.percent).toBe(33);
+    expect(progress.percent).toBe(31);
   });
 
   it("is zero when the current stage is unknown", () => {

@@ -39,6 +39,9 @@ pub enum PipelineStage {
     EvaluatingExisting,
     Analyzing,
     Extracting,
+    /// تشخیص آفلاین زیرنویس فارسیِ حک‌شده در تصویر — فقط برای آیتم‌های بدون
+    /// منبع زیرنویس و پیش از هر جست‌وجو/دانلود/سینک.
+    DetectingHardsub,
     Downloading,
     PlanningArchives,
     ExtractingArchives,

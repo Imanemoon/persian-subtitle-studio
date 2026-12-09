@@ -1,0 +1,73 @@
+//! Fake Tesseract for pipeline E2E tests. It never performs OCR; it writes
+//! deterministic TXT/TSV files so the pipeline wiring can be tested without a
+//! real video. Real OCR accuracy is covered by `hardsub::detect` tests with
+//! bundled fixtures.
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 3 {
+        std::process::exit(2);
+    }
+    let image = PathBuf::from(&args[1]);
+    let output_base = PathBuf::from(&args[2]);
+    let mode = fs::read_to_string(exe_dir().join(".fake_tesseract_mode"))
+        .unwrap_or_else(|_| "persian".into())
+        .trim()
+        .to_string();
+
+    if mode == "fail" {
+        std::process::exit(3);
+    }
+
+    let cluster = image
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix('c'))
+        .and_then(|rest| rest.split('-').next())
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
+
+    let text = match mode.as_str() {
+        "none" => "",
+        "static" => "خیابان ولیعصر",
+        "one-cluster" if cluster > 1 => "",
+        "one-cluster" | "persian" => match cluster {
+            0 | 1 => "سلام حالت چطوره",
+            2 | 3 => "من خیلی خسته هستم",
+            _ => "این آخرین صحنه است",
+        },
+        "low" => "سلام حالت چطوره",
+        _ => "سلام حالت چطوره",
+    };
+    let conf = if mode == "low" { 10.0 } else { 90.0 };
+
+    let _ = fs::write(
+        output_base.with_extension("txt"),
+        if text.is_empty() {
+            String::new()
+        } else {
+            format!("{text}\n")
+        },
+    );
+    let mut tsv = String::from(
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n",
+    );
+    if !text.is_empty() {
+        tsv.push_str(&format!(
+            "4\t1\t1\t1\t1\t0\t100\t50\t700\t42\t-1\t\n\
+             5\t1\t1\t1\t1\t1\t100\t50\t300\t42\t{conf}\t{text}\n"
+        ));
+    }
+    let _ = fs::write(output_base.with_extension("tsv"), tsv);
+}
+
+fn exe_dir() -> PathBuf {
+    env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}

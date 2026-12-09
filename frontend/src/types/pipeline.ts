@@ -9,6 +9,7 @@ export type PipelineStage =
   | "evaluatingExisting"
   | "analyzing"
   | "extracting"
+  | "detectingHardsub"
   | "downloading"
   | "planningArchives"
   | "extractingArchives"

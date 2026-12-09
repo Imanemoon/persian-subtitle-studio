@@ -264,7 +264,10 @@ fn persistent_data_root() -> std::path::PathBuf {
 }
 
 /// کپی بازگشتی دیرکتوری — فقط فایل/پوشهٔ معمولی؛ خروجی: بایت‌های کپی‌شده.
-fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<u64, String> {
+pub(crate) fn copy_dir_recursive(
+    src: &std::path::Path,
+    dst: &std::path::Path,
+) -> Result<u64, String> {
     std::fs::create_dir_all(dst)
         .map_err(|e| format!("ساخت پوشهٔ «{}» ناموفق: {e}", dst.display()))?;
     let mut copied = 0u64;
@@ -354,6 +357,7 @@ fn rewrite_legacy_tool_paths(
         &mut settings.tool_paths.subsource,
         &mut settings.tool_paths.seven_zip,
         &mut settings.tool_paths.ffsubsync,
+        &mut settings.tool_paths.tesseract,
     ];
     for slot in slots {
         if let Some(value) = slot.as_deref().map(str::trim).filter(|v| !v.is_empty()) {

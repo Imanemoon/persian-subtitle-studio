@@ -200,8 +200,8 @@ export function completionOverview(
   status: PipelineStatus,
   counts: PipelineCounts,
 ): { title: string; description: string; tone: CompletionTone } {
-  const ready =
-    counts.synced + counts.softsubbed + counts.hardsubbed + counts.alreadySynced;
+  const ready = counts.synced + counts.softsubbed + counts.alreadySynced;
+  const hardsub = counts.hardsubbed;
   const attention =
     counts.failed +
     counts.needsReview +
@@ -215,47 +215,63 @@ export function completionOverview(
     return {
       title: "پردازش متوقف شد",
       description:
-        ready > 0
-          ? "موارد آماده‌شده در فهرست پایین هستند؛ فایل‌های اصلی دست‌نخورده ماندند."
-          : "فایل‌های اصلی دست‌نخورده ماندند.",
+        ready > 0 || hardsub > 0
+          ? "موارد آماده‌شده و تشخیص‌داده‌شده حفظ شدند؛ بقیهٔ ویدیوها بدون تغییر ماندند."
+          : "هیچ ویدیویی آماده نشد؛ فایل‌ها بدون تغییر ماندند.",
       tone: "neutral",
     };
   }
   if (status === "failed") {
     return {
       title: "پردازش کامل نشد",
-      description: "موارد نیازمند بررسی در فهرست مشخص شده‌اند.",
+      description: "جزئیات خطا در گزارش پردازش ثبت شده است.",
       tone: "danger",
     };
   }
-  if (ready > 0 && attention === 0) {
+  if (hardsub > 0 && ready === 0 && attention === 0) {
+    return {
+      title: "زیرنویس فارسی چسبیده به تصویر پیدا شد",
+      description: `${faNum(hardsub)} ویدیو زیرنویس حک‌شده دارد؛ این زیرنویس‌ها قابل غیرفعال‌کردن یا تغییر نیستند و فایل اصلی دست‌نخورده است.`,
+      tone: "warn",
+    };
+  }
+  if (ready > 0 && attention === 0 && hardsub === 0) {
     return {
       title: "همه‌چیز آماده است",
-      description: "از فهرست پایین پخش را شروع کنید.",
+      description: "همهٔ ویدیوها بدون خطا آماده یا سینک شدند.",
       tone: "success",
     };
   }
-  if (ready > 0) {
+  if ((ready > 0 || hardsub > 0) && attention === 0) {
     return {
       title: "بخشی از ویدیوها آماده است",
-      description: "موارد آماده و نیازمند بررسی در فهرست مشخص شده‌اند.",
+      description: `${faNum(ready)} ویدیو آماده و ${faNum(hardsub)} ویدیو دارای زیرنویس حک‌شده است؛ فایل اصلی هیچ‌کدام تغییر نکرده است.`,
+      tone: "warn",
+    };
+  }
+  if (ready > 0 || hardsub > 0) {
+    return {
+      title: "بخشی از ویدیوها آماده است",
+      description:
+        hardsub > 0
+          ? `${faNum(hardsub)} ویدیو دارای زیرنویس حک‌شده و ${faNum(attention)} مورد نیازمند بررسی است؛ جزئیات در فهرست پایین آمده است.`
+          : `${faNum(ready)} ویدیو آماده و ${faNum(attention)} مورد نیازمند بررسی است؛ جزئیات در فهرست پایین آمده است.`,
       tone: "warn",
     };
   }
   if (attention > 0) {
     return {
       title: "نتیجه‌ای برای پخش آماده نیست",
-      description: "برای موارد مشخص‌شده از اقدام‌های بازیابی استفاده کنید.",
+      description: "ویدیوها بدون تغییر باقی ماندند؛ جزئیات در گزارش پردازش ثبت شده است.",
       tone: "warn",
     };
   }
   return {
     title: "پردازش تمام شد",
-    description: "نتیجه‌ای برای نمایش وجود ندارد.",
+    description: "هیچ ویدیویی برای پردازش پیدا نشد.",
     tone: "neutral",
   };
 }
-
 function isSubtitlePath(path: string | null | undefined): path is string {
   if (!path) return false;
   const name = fileBaseName(path);
