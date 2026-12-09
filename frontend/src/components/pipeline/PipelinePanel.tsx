@@ -32,6 +32,7 @@ import {
 import { isHardsubEligible, isHardsubbedItem } from "../../lib/processing";
 import { completionOverview, type CompletionTone } from "../../lib/results";
 import { formatStageEta } from "../../lib/eta";
+import { runProgress } from "../../lib/progress";
 import { faNum } from "../../lib/format";
 import { fileBaseName } from "../../lib/videoFiles";
 import type {
@@ -275,22 +276,11 @@ export function PipelinePanel({
   const active = runActive ? (snapshot?.active ?? 0) : 0;
   const cancelling = Boolean(snapshot?.cancelling);
 
-  // پیشرفت نوار فقط از شمارش واقعی همین مرحله می‌آید. نبود شمارش = نوار
-  // نامعین؛ هیچ درصدی از روی «اندیس مرحله» ساخته نمی‌شود.
-  const stageProgress = runActive ? (snapshot?.stageProgress ?? null) : null;
-  // هر denominator معتبر ≥۱ یک اندازه‌گیری واقعی است؛ حتی ۰ از ۱ هم
-  // «هنوز تمام نشده» را صادقانه نشان می‌دهد. نبود شمارش = نامعین.
-  const stageRatio =
-    stageProgress &&
-    Number.isFinite(stageProgress.completed) &&
-    Number.isFinite(stageProgress.total) &&
-    stageProgress.total >= 1 &&
-    stageProgress.completed >= 0 &&
-    stageProgress.completed <= stageProgress.total
-      ? Math.min(1, Math.max(0, stageProgress.completed / stageProgress.total))
-      : null;
-  const stagePercent =
-    stageRatio !== null && stageProgress ? Math.round(stageRatio * 100) : null;
+  // نوار اصلی «پیشرفت مراحل» است: مراحل واقعی طی‌شده + کسر واقعی مرحلهٔ
+  // جاری. این عدد زمان نیست، با تغییر مرحله ریست نمی‌شود و تا completed
+  // شدن run به ۱۰۰ نمی‌رسد.
+  const progress = runProgress(snapshot, status, runActive);
+  const overallPct = progress.percent;
 
   const overview =
     summary && counts ? completionOverview(summary.status, counts) : null;
@@ -357,14 +347,21 @@ export function PipelinePanel({
               }}
               title="بازگشت به خانه — پردازش در پس‌زمینه ادامه می‌یابد"
             >
-              <ArrowLeft className="size-3.5" />
-              بازگشت
+              <span data-testid="back-label">بازگشت</span>
+              <ArrowLeft
+                data-testid="back-arrow"
+                className="size-3.5"
+                aria-hidden
+              />
             </Button>
             {summary && !runActive && (
               <Button
                 type="button"
                 className="h-8 px-2.5 text-xs"
-                onClick={dismissSummary}
+                onClick={() => {
+                  dismissSummary();
+                  setFocus(null);
+                }}
               >
                 بستن
               </Button>
@@ -409,30 +406,24 @@ export function PipelinePanel({
             <div className="flex items-center gap-3">
               <div
                 role="progressbar"
-                aria-label="پیشرفت مرحلهٔ جاری"
+                aria-label="پیشرفت مراحل پردازش"
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-valuenow={stagePercent ?? undefined}
+                aria-valuenow={overallPct}
+                data-stage-measurable={progress.stageMeasurable || undefined}
+                title="درصد مراحل تکمیل‌شده — نه تخمین زمان"
                 className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-800"
               >
-                {stageRatio !== null ? (
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      cancelling ? "bg-red-400" : "bg-accent"
-                    }`}
-                    style={{ width: `${Math.round(stageRatio * 100)}%` }}
-                  />
-                ) : (
-                  <div
-                    className={`h-full w-1/3 animate-progress rounded-full ${
-                      cancelling ? "bg-red-400" : "bg-accent"
-                    }`}
-                  />
-                )}
+                <div
+                  className={`h-full rounded-full transition-all ${
+                    cancelling ? "bg-red-400" : "bg-accent"
+                  }`}
+                  style={{ width: `${overallPct}%` }}
+                />
               </div>
-              {stagePercent !== null && !cancelling && (
+              {!cancelling && (
                 <span className="min-w-12 text-end text-sm font-bold text-ink-1">
-                  {faNum(stagePercent)}٪
+                  {faNum(overallPct)}٪
                 </span>
               )}
             </div>

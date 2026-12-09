@@ -7,6 +7,19 @@ const mocks = vi.hoisted(() => ({
   runActive: false,
   snapshot: null as PipelineSnapshot | null,
   summary: null as PipelineSummary | null,
+  hardsub: {
+    runActive: false,
+    snapshot: null as PipelineSnapshot | null,
+    summary: null as PipelineSummary | null,
+  },
+  softsubTask: {
+    active: false,
+    current: 0,
+    total: 0,
+    message: "",
+    lastPaths: [] as string[],
+  },
+  resetTask: { active: false, failed: false, message: "" },
   setFocus: vi.fn(),
   dismissSummary: vi.fn(),
 }));
@@ -20,11 +33,7 @@ vi.mock("../../hooks/usePipeline", () => ({
 }));
 
 vi.mock("../../hooks/useHardsub", () => ({
-  useHardsub: () => ({
-    runActive: false,
-    snapshot: null,
-    summary: null,
-  }),
+  useHardsub: () => mocks.hardsub,
 }));
 
 vi.mock("../../hooks/useTaskFocus", () => ({
@@ -32,15 +41,9 @@ vi.mock("../../hooks/useTaskFocus", () => ({
     focus: null,
     setFocus: mocks.setFocus,
     softsubPaths: null,
-    softsubTask: {
-      active: false,
-      current: 0,
-      total: 0,
-      message: "",
-      lastPaths: [],
-    },
+    softsubTask: mocks.softsubTask,
     openSoftsub: vi.fn(),
-    resetTask: { active: false, failed: false, message: "" },
+    resetTask: mocks.resetTask,
   }),
 }));
 
@@ -111,6 +114,15 @@ describe("TaskDock notifications", () => {
     mocks.runActive = false;
     mocks.snapshot = null;
     mocks.summary = null;
+    mocks.hardsub = { runActive: false, snapshot: null, summary: null };
+    mocks.softsubTask = {
+      active: false,
+      current: 0,
+      total: 0,
+      message: "",
+      lastPaths: [],
+    };
+    mocks.resetTask = { active: false, failed: false, message: "" };
     vi.clearAllMocks();
   });
 
@@ -131,6 +143,43 @@ describe("TaskDock notifications", () => {
 
     expect(screen.queryByText("پردازش کامل شد")).not.toBeInTheDocument();
     expect(mocks.dismissSummary).not.toHaveBeenCalled();
+  });
+
+  it("renders a compact fixed toast stack at the bottom-right, not a full-width panel", () => {
+    mocks.summary = summary("completed", { synced: 1 });
+    renderDock("settings");
+
+    const stack = screen.getByTestId("toast-stack");
+    expect(stack).toHaveClass("fixed", "bottom-4", "right-4");
+    expect(screen.queryByText(/اعلان‌ها و تسک‌ها/)).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveClass("w-full");
+  });
+
+  it("keeps warning notifications readable as a toast", () => {
+    mocks.summary = summary("completed", { needsReview: 1 });
+    renderDock("settings");
+
+    expect(
+      screen.getByText("پردازش با چند مورد نیازمند بررسی تمام شد"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeInTheDocument();
+  });
+
+  it("limits the toast stack to three visible notifications", () => {
+    mocks.summary = summary("completed", { synced: 1 });
+    mocks.hardsub.summary = summary("completed", { hardsubbed: 1 });
+    mocks.resetTask = { active: true, failed: false, message: "در جریان…" };
+    mocks.softsubTask = {
+      active: true,
+      current: 1,
+      total: 2,
+      message: "در جریان…",
+      lastPaths: [],
+    };
+    renderDock("settings");
+
+    expect(screen.getAllByRole("status")).toHaveLength(3);
+    expect(screen.queryByText("افزودن زیرنویس همراه")).not.toBeInTheDocument();
   });
 
   it("allows manual dismissal without deleting the processing result", () => {
@@ -198,7 +247,8 @@ describe("TaskDock notifications", () => {
     rerender(<TaskDock page="settings" onNavigate={vi.fn()} />);
 
     expect(screen.getAllByText("پردازش کامل شد")).toHaveLength(1);
-    expect(screen.getByText(/اعلان‌ها و تسک‌ها \(۱\)/)).toBeInTheDocument();
+    expect(screen.getByTestId("toast-stack")).toBeInTheDocument();
+    expect(screen.getAllByRole("status")).toHaveLength(1);
   });
 
   it("still delivers completion feedback while another section is open", () => {

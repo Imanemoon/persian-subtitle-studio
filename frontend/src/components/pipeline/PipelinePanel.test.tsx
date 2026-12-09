@@ -353,6 +353,7 @@ describe("PipelinePanel processing list", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "بستن" }));
     expect(mocks.dismissSummary).toHaveBeenCalledTimes(1);
+    expect(mocks.setFocus).toHaveBeenCalledWith(null);
     expect(mocks.cancelPipeline).not.toHaveBeenCalled();
   });
 
@@ -374,15 +375,15 @@ describe("PipelinePanel processing list", () => {
     render(<PipelinePanel onNavigate={vi.fn()} />);
 
     expect(screen.getByText("بررسی ویدیوها")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "8");
+    expect(screen.getByText("۸٪")).toBeInTheDocument();
     expect(screen.queryByText(/۰ از ۱/)).not.toBeInTheDocument();
     expect(screen.queryByText("Secret.Name.mkv")).not.toBeInTheDocument();
     expect(screen.queryByText(/اسکن:/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/٪/)).not.toBeInTheDocument();
     expect(screen.queryByText(/برای این مرحله/)).not.toBeInTheDocument();
   });
 
-  it("shows a percentage for a valid single-item stage", () => {
+  it("shows overall stage progress for a valid single-item stage", () => {
     const snapshot: PipelineSnapshot = {
       seq: 1,
       runId: "run-single-progress",
@@ -401,16 +402,16 @@ describe("PipelinePanel processing list", () => {
     mocks.snapshot = snapshot;
     const { rerender } = render(<PipelinePanel onNavigate={vi.fn()} />);
 
-    expect(screen.getByText("۰٪")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
+    expect(screen.getByText("۳۳٪")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "33");
 
     mocks.snapshot = { ...snapshot, stageProgress: { completed: 1, total: 1 } };
     rerender(<PipelinePanel onNavigate={vi.fn()} />);
-    expect(screen.getByText("۱۰۰٪")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "100");
+    expect(screen.getByText("۴۲٪")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "42");
   });
 
-  it("does not invent a percentage for invalid or indeterminate progress", () => {
+  it("does not use an invalid stage fraction and keeps the real stage floor", () => {
     mocks.runActive = true;
     mocks.snapshot = {
       seq: 1,
@@ -428,8 +429,10 @@ describe("PipelinePanel processing list", () => {
     };
     render(<PipelinePanel onNavigate={vi.fn()} />);
 
-    expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
-    expect(screen.queryByText(/٪/)).not.toBeInTheDocument();
+    const progress = screen.getByRole("progressbar");
+    expect(progress).toHaveAttribute("aria-valuenow", "33");
+    expect(progress).not.toHaveAttribute("data-stage-measurable");
+    expect(screen.getByText("۳۳٪")).toBeInTheDocument();
   });
 
   it("shows real stage progress and a reliable stage ETA beside it", () => {
@@ -452,8 +455,9 @@ describe("PipelinePanel processing list", () => {
     render(<PipelinePanel onNavigate={vi.fn()} />);
 
     const progress = screen.getByRole("progressbar");
-    expect(progress).toHaveAttribute("aria-valuenow", "50");
-    expect(screen.getByText("۵۰٪")).toBeInTheDocument();
+    expect(progress).toHaveAttribute("aria-valuenow", "88");
+    expect(progress).toHaveAttribute("data-stage-measurable", "true");
+    expect(screen.getByText("۸۸٪")).toBeInTheDocument();
     expect(
       screen.getByText(/حدود یک دقیقه برای این مرحله/),
     ).toBeInTheDocument();
@@ -506,8 +510,13 @@ describe("PipelinePanel processing list", () => {
     expect(
       stop.compareDocumentPosition(back) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(back.querySelector(".lucide-arrow-left")).not.toBeNull();
+    const label = screen.getByTestId("back-label");
+    const arrow = screen.getByTestId("back-arrow");
+    expect(arrow).toHaveClass("lucide-arrow-left");
     expect(back.querySelector(".lucide-arrow-right")).toBeNull();
+    expect(
+      label.compareDocumentPosition(arrow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
     fireEvent.click(stop);
     expect(mocks.cancelPipeline).toHaveBeenCalledTimes(1);

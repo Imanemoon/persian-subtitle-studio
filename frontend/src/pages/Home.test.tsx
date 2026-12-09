@@ -408,21 +408,23 @@ describe("Home intake", () => {
     expect(onNavigate).toHaveBeenCalledWith("home");
   });
 
-  it("clears a stale task focus when the completed summary is dismissed", () => {
+  it("does not auto-navigate away when completion arrives", () => {
     mocks.taskFocus.focus = "pipeline";
     mocks.pipeline.summary = completedSummary();
-    const { rerender } = render(<Home onNavigate={vi.fn()} />);
+    render(<Home onNavigate={vi.fn()} />);
 
-    mocks.pipeline.summary = null;
-    rerender(<Home onNavigate={vi.fn()} />);
-    expect(mocks.setFocus).toHaveBeenCalledWith(null);
+    expect(screen.getByTestId("pipeline-scroll")).toBeInTheDocument();
+    expect(mocks.setFocus).not.toHaveBeenCalled();
   });
 
-  it("places Cinema Corner inside the active processing view", () => {
+  it("keeps Cinema Corner in a separate bottom dock outside the processing scroll area", () => {
     mocks.taskFocus.focus = "pipeline";
     mocks.pipeline.runActive = true;
     renderHome();
 
-    expect(screen.getByTestId("cinema-corner-mock")).toBeInTheDocument();
+    const scroll = screen.getByTestId("pipeline-scroll");
+    const cinema = screen.getByTestId("cinema-corner-mock");
+    expect(cinema).toBeInTheDocument();
+    expect(scroll.contains(cinema)).toBe(false);
   });
 });

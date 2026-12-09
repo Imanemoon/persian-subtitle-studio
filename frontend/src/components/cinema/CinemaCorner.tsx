@@ -88,11 +88,24 @@ export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
   );
 }
 
-/** نمایش کارت فقط در طول پردازش فعال؛ لایهٔ چرخه در سطح برنامه است. */
+/**
+ * بخش پایینی و مستقل گوشهٔ سینما — بیرون از ناحیهٔ اسکرول پردازش.
+ * فقط در طول پردازش فعال رندر می‌شود؛ نبودش هیچ فضای خالی باقی نمی‌گذارد.
+ */
 export function CinemaCorner() {
   const { currentFact, active } = useCinemaCorner();
 
   if (!active || !currentFact) return null;
 
-  return <CinemaCornerCard fact={currentFact} />;
+  return (
+    <section
+      data-testid="cinema-dock"
+      aria-label="بخش گوشهٔ سینما"
+      className="shrink-0 border-t border-line/50 bg-surface-0/80 px-4 py-3 sm:px-6"
+    >
+      <div className="mx-auto w-full max-w-4xl">
+        <CinemaCornerCard fact={currentFact} />
+      </div>
+    </section>
+  );
 }
