@@ -2,8 +2,6 @@ import { useState } from "react";
 import {
   ArrowUpCircle,
   Clapperboard,
-  FileText,
-  History,
   Home,
   Settings,
 } from "lucide-react";
@@ -15,16 +13,17 @@ import { UpdateModal } from "./update/UpdateModal";
 
 const NAV_ITEMS: Array<{ id: PageId; title: string; icon: LucideIcon }> = [
   { id: "home", title: "خانه", icon: Home },
-  { id: "history", title: "تاریخچهٔ پردازش", icon: History },
-  { id: "editor", title: "ویرایشگر زیرنویس", icon: FileText },
   { id: "settings", title: "تنظیمات", icon: Settings },
 ];
 
 /**
- * هدر سراسری — خانه، تاریخچه، ویرایشگر و تنظیمات همیشه در دسترس‌اند.
- * لوگو هم به‌عنوان میان‌بر خانه کار می‌کند؛ آیتم صفحهٔ فعال هایلایت می‌شود
- * تا کاربر همیشه بداند کجاست. ناوبری تسک‌ها از جعبهٔ اعلان‌ها انجام می‌شود.
- * آیکن به‌روزرسانی فقط وقتی نسخهٔ stable جدیدتری موجود باشد ظاهر می‌شود.
+ * هدر سراسری — فقط خانه و تنظیمات در ناوبری عمومی هستند.
+ *
+ * تاریخچه و ویرایشگر زیرنویس عمداً از ناوبری حذف شده‌اند؛ تاریخچه در
+ * Backend برای تشخیص پردازش تکراری و بازیابی باقی می‌ماند و کد ویرایشگر
+ * برای استفادهٔ داخلی/آینده حفظ می‌شود، اما هیچ ورودی عمومی به آن‌ها
+ * نمایش داده نمی‌شود. لوگو میان‌بر خانه است و آیتم فعال هایلایت می‌شود.
+ * ناوبری تسک‌ها از جعبهٔ اعلان‌ها انجام می‌شود.
  */
 export function Header({
   onNavigate,
@@ -64,10 +63,11 @@ export function Header({
         {updateAvailable && (
           <button
             title="نسخهٔ جدید SubSync Studio موجود است"
+            aria-label="نسخهٔ جدید SubSync Studio موجود است"
             onClick={() => setUpdateModalOpen(true)}
             className="relative flex size-9 items-center justify-center rounded-lg text-amber-400 transition-colors hover:bg-surface-2"
           >
-            <ArrowUpCircle className="size-4.5" />
+            <ArrowUpCircle className="size-4.5" aria-hidden />
             <span className="absolute end-1 top-1 size-1.5 rounded-full bg-amber-400" />
           </button>
         )}

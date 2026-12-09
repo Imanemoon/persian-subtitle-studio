@@ -7,6 +7,7 @@ import {
   Info,
   Loader2,
   Square,
+  X,
 } from "lucide-react";
 import { Button, Card } from "../ui";
 import { useHardsub } from "../../hooks/useHardsub";
@@ -151,18 +152,20 @@ export function HardsubPanel({
           <div className="flex shrink-0 items-center gap-2">
             <Button
               type="button"
+              className="h-8 w-8 px-0"
               onClick={() => {
                 setFocus(null);
                 onNavigate?.("home");
               }}
+              aria-label="بازگشت"
               title="بازگشت به خانه — تسک در پس‌زمینه ادامه می‌یابد"
             >
-              <span>بازگشت</span>
               <ArrowLeft className="size-3.5" aria-hidden />
             </Button>
             {runActive && (
               <Button
                 variant="danger"
+                className="h-8 w-8 px-0"
                 onClick={async () => {
                   setCancelBusy(true);
                   await cancelHardsub();
@@ -170,10 +173,16 @@ export function HardsubPanel({
                 }}
                 disabled={busy || data.cancelling || cancelBusy}
                 loading={busy || cancelBusy}
-                title="توقف هاردساب — فایل‌های اصلی دست‌نخورده می‌مانند"
+                aria-label={data.cancelling ? "در حال توقف" : "توقف"}
+                title={
+                  data.cancelling
+                    ? "هاردساب در حال توقف است"
+                    : "توقف هاردساب — فایل‌های اصلی دست‌نخورده می‌مانند"
+                }
               >
-                <Square className="size-3.5" />
-                {data.cancelling ? "در حال توقف" : "توقف"}
+                {!(busy || cancelBusy) && (
+                  <Square className="size-3.5" aria-hidden />
+                )}
               </Button>
             )}
           </div>
@@ -218,7 +227,14 @@ export function HardsubPanel({
 
         {!runActive && (
           <div className="flex justify-end">
-            <Button onClick={dismiss}>بستن</Button>
+            <Button
+              className="h-8 w-8 px-0"
+              onClick={dismiss}
+              aria-label="بستن"
+              title="بستن خلاصه"
+            >
+              <X className="size-3.5" aria-hidden />
+            </Button>
           </div>
         )}
       </Card>

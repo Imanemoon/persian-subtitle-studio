@@ -264,7 +264,12 @@ export interface Settings {
   setupCompleted: boolean;
 }
 
-export type PageId = "home" | "setup" | "settings" | "editor" | "history";
+/**
+ * صفحاتی که ناوبری عمومی دارند. تاریخچه و ویرایشگر زیرنویس عمداً route
+ * عمومی ندارند؛ منطق داخلی تاریخچه در Backend و فایل‌های ویرایشگر حفظ
+ * می‌شوند اما کاربر از Header به آن‌ها دسترسی ندارد.
+ */
+export type PageId = "home" | "setup" | "settings";
 
 /** انتخاب کاربر در صفحهٔ خانه — پوشه یا چند فایل، هر دو با هم نه */
 export type HomeSelection =

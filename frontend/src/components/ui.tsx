@@ -39,9 +39,18 @@ export function Button({
     ghost: "border border-line bg-surface-2 text-ink-1 hover:bg-zinc-800",
     danger: "border border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20",
   };
+  // کلاس‌های پایه فقط وقتی اعمال می‌شوند که فراخوان اندازهٔ صریح نداده باشد.
+  // ترتیب تولید CSS در Tailwind قابل اتکا نیست؛ مثلاً h-10 بعد از h-8 می‌آید
+  // و دکمهٔ آیکونی ۳۲×۳۲ را به ۴۰px کشیده یا px-4 فضای آیکون را می‌خورد.
+  const hasHeight = /(^|\s)h-/.test(className);
+  const hasPaddingX = /(^|\s)px-/.test(className);
+  const hasFontSize =
+    /(^|\s)text-(?:xs|sm|base|lg|xl|2xl|3xl|4xl|\[[^\]]+\])/.test(className);
   return (
     <button
-      className={`inline-flex h-10 items-center justify-center gap-2 rounded-lg px-4 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${styles[variant]} ${className}`}
+      className={`inline-flex ${hasHeight ? "" : "h-10"} items-center justify-center gap-2 rounded-lg ${
+        hasPaddingX ? "" : "px-4"
+      } ${hasFontSize ? "" : "text-sm"} transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${styles[variant]} ${className}`}
       disabled={disabled || loading}
       {...rest}
     >

@@ -361,22 +361,22 @@ function ResultRow({
 
         {playable && (
           <Button
-            className="h-8 shrink-0 gap-1.5 border-accent/20 bg-accent/10 px-3 text-xs font-semibold text-accent-strong hover:bg-accent/15"
+            className="h-8 w-8 shrink-0 border-accent/20 bg-accent/10 px-0 text-accent-strong hover:bg-accent/15"
             onClick={(event) => {
               event.stopPropagation();
               event.preventDefault();
               void play();
             }}
+            aria-label="پخش"
             title="پخش ویدیو با پخش‌کنندهٔ پیش‌فرض ویندوز"
           >
-            <Play className="size-3.5" />
-            پخش
+            <Play className="size-3.5" aria-hidden />
           </Button>
         )}
 
         {access && (
           <Button
-            className="hidden h-8 shrink-0 gap-1.5 px-2.5 text-[11px] sm:flex"
+            className="hidden h-8 w-8 shrink-0 px-0 sm:flex"
             disabled={subtitleBusy}
             loading={subtitleBusy}
             onClick={(event) => {
@@ -384,14 +384,16 @@ function ResultRow({
               event.preventDefault();
               void openSubtitle();
             }}
+            aria-label={
+              access.kind === "open" ? "زیرنویس" : "استخراج زیرنویس"
+            }
             title={
               access.kind === "open"
                 ? "نمایش زیرنویس در Explorer"
                 : "استخراج زیرنویس از ویدیو و آماده‌سازی آن کنار فایل"
             }
           >
-            <Captions className="size-3.5" />
-            {access.kind === "open" ? "زیرنویس" : "استخراج زیرنویس"}
+            {!subtitleBusy && <Captions className="size-3.5" aria-hidden />}
           </Button>
         )}
 
@@ -453,15 +455,15 @@ function ResultRow({
           <div className="flex flex-wrap gap-1.5">
             {locationPath && (
               <Button
-                className="h-7 px-2.5 text-[11px]"
+                className="h-8 w-8 px-0"
                 onClick={(event) => {
                   event.stopPropagation();
                   void revealLocation();
                 }}
+                aria-label="محل خروجی"
                 title="باز کردن محل خروجی در Explorer"
               >
-                <FolderOpen className="size-3.5" />
-                محل خروجی
+                <FolderOpen className="size-3.5" aria-hidden />
               </Button>
             )}
             {!runActive && hardsubbable && (

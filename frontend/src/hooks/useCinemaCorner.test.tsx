@@ -5,10 +5,11 @@ import { CinemaCornerProvider, useCinemaCorner } from "./useCinemaCorner";
 
 const mocks = vi.hoisted(() => ({
   runActive: false,
+  summary: null as { runId: string } | null,
 }));
 
 vi.mock("./usePipeline", () => ({
-  usePipeline: () => ({ runActive: mocks.runActive }),
+  usePipeline: () => ({ runActive: mocks.runActive, summary: mocks.summary }),
 }));
 
 function Probe() {
@@ -78,6 +79,7 @@ describe("CinemaCornerProvider lifecycle", () => {
     vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
     window.localStorage.clear();
     mocks.runActive = false;
+    mocks.summary = null;
   });
 
   afterEach(() => {
@@ -93,6 +95,22 @@ describe("CinemaCornerProvider lifecycle", () => {
     expect(probe().getAttribute("data-active")).toBe("1");
     expect(probe().getAttribute("data-keys")).toBe("active,currentFact");
     expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("keeps the dock active through the final summary without rotating it", () => {
+    const { rerender } = renderProvider(true);
+    const first = currentFactId();
+    mocks.runActive = false;
+    mocks.summary = { runId: "finished-run" };
+    rerender(
+      <CinemaCornerProvider>
+        <Probe />
+      </CinemaCornerProvider>,
+    );
+
+    expect(probe().getAttribute("data-active")).toBe("1");
+    expect(currentFactId()).toBe(first);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("rotates to one new fact after two minutes", () => {

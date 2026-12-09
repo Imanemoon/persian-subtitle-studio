@@ -82,26 +82,27 @@ export function DropZone({
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Button
-            className="h-8 px-3 text-xs"
+            className="h-8 w-8 px-0"
             disabled={busy || blocked || scan !== null}
             onClick={onChooseFolder}
+            aria-label="انتخاب پوشه"
             title={
               blocked
                 ? "پس از پایان پردازش فعلی"
                 : "افزودن همهٔ ویدیوهای یک پوشه"
             }
           >
-            <FolderOpen className="size-3.5" />
-            پوشه
+            <FolderOpen className="size-3.5" aria-hidden />
           </Button>
           <Button
             variant="primary"
-            className="h-8 px-3 text-xs"
+            className="h-8 w-8 px-0"
             disabled={busy || blocked || scan !== null}
             onClick={onChooseFiles}
+            aria-label="انتخاب فایل"
+            title="افزودن یک فایل ویدیویی تازه"
           >
-            <FileVideo className="size-3.5" />
-            فایل
+            <FileVideo className="size-3.5" aria-hidden />
           </Button>
         </div>
       </section>
@@ -196,10 +197,11 @@ function ScanStatus({ scan }: { scan: ActiveScan }) {
       <button
         type="button"
         onClick={scan.onStop}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300"
+        aria-label="توقف"
+        title="توقف شناسایی پوشه"
+        className="inline-flex size-6 items-center justify-center rounded-md text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300"
       >
-        <Square className="size-2.5" />
-        توقف
+        <Square className="size-2.5" aria-hidden />
       </button>
     </div>
   );

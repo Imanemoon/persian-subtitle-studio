@@ -1,8 +1,22 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CinemaFact } from "../../content/cinema/types";
 import { CINEMA_FACTS_BY_ID } from "../../content/cinema/facts";
-import { CinemaCornerCard } from "./CinemaCorner";
+import { CinemaCorner, CinemaCornerCard } from "./CinemaCorner";
+
+const cinemaState = vi.hoisted(() => ({
+  currentFact: null as CinemaFact | null,
+  active: false,
+}));
+
+vi.mock("../../hooks/useCinemaCorner", () => ({
+  useCinemaCorner: () => cinemaState,
+}));
+
+beforeEach(() => {
+  cinemaState.currentFact = null;
+  cinemaState.active = false;
+});
 
 function makeFact(overrides: Partial<CinemaFact> = {}): CinemaFact {
   return {
@@ -128,6 +142,29 @@ describe("CinemaCornerCard", () => {
     expect(
       screen.getByRole("img", { name: "پوستر آزمایشی" }),
     ).toHaveAttribute("src", "/posters/test.webp");
+  });
+
+  it("renders the bottom dock without an extra frame, border or background", () => {
+    cinemaState.currentFact = makeFact();
+    cinemaState.active = true;
+    render(<CinemaCorner />);
+
+    const dock = screen.getByTestId("cinema-dock");
+    expect(dock.className).not.toMatch(/\bbg-/);
+    expect(dock.className).not.toMatch(/\bborder(-|$)/);
+    expect(dock).toHaveClass("shrink-0");
+    expect(dock).toContainElement(screen.getByTestId("cinema-corner"));
+    expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
+      "این یک فکت کوتاه",
+    );
+  });
+
+  it("returns no dock node while the task view is inactive", () => {
+    cinemaState.currentFact = makeFact();
+    cinemaState.active = false;
+    render(<CinemaCorner />);
+
+    expect(screen.queryByTestId("cinema-dock")).not.toBeInTheDocument();
   });
 
   it("keeps long titles and facts inside the flexible text column", () => {

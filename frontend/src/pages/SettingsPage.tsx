@@ -302,6 +302,7 @@ export function SettingsPage({
           <button
             onClick={() => setMessage(null)}
             aria-label="بستن پیام"
+            title="بستن پیام"
             className="rounded-md p-1 transition-colors hover:bg-black/20"
           >
             <X className="size-3.5" />
@@ -394,6 +395,7 @@ export function SettingsPage({
                 <button
                   onClick={() => setKeyMessage(null)}
                   aria-label="بستن پیام"
+                  title="بستن پیام"
                   className="rounded-md p-1 transition-colors hover:bg-black/20"
                 >
                   <X className="size-3.5" />

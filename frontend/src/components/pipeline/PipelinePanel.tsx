@@ -11,6 +11,7 @@ import {
   Loader2,
   Square,
   Timer,
+  X,
   XCircle,
 } from "lucide-react";
 import { Button, Card, Modal } from "../ui";
@@ -325,19 +326,23 @@ export function PipelinePanel({
               <Button
                 type="button"
                 variant="danger"
-                className="h-8 px-2.5 text-xs"
+                className="h-8 w-8 px-0"
                 onClick={() => void cancelPipeline()}
                 disabled={busy || cancelling}
                 loading={busy}
-                title="توقف پردازش — فایل‌های اصلی دست‌نخورده می‌مانند"
+                aria-label={cancelling ? "در حال توقف" : "توقف"}
+                title={
+                  cancelling
+                    ? "در حال توقف پردازش"
+                    : "توقف پردازش — فایل‌های اصلی دست‌نخورده می‌مانند"
+                }
               >
-                <Square className="size-3.5" />
-                {cancelling ? "در حال توقف" : "توقف"}
+                {!busy && <Square className="size-3.5" aria-hidden />}
               </Button>
             )}
             <Button
               type="button"
-              className="h-8 px-2.5 text-xs"
+              className="h-8 w-8 px-0"
               onClick={() => {
                 // ترک نمای تسک — کار در پس‌زمینه ادامه می‌یابد و از جعبهٔ
                 // اعلان‌ها دوباره باز می‌شود. خلاصهٔ پایان عمداً dismiss
@@ -345,9 +350,9 @@ export function PipelinePanel({
                 setFocus(null);
                 onNavigate("home");
               }}
+              aria-label="بازگشت"
               title="بازگشت به خانه — پردازش در پس‌زمینه ادامه می‌یابد"
             >
-              <span data-testid="back-label">بازگشت</span>
               <ArrowLeft
                 data-testid="back-arrow"
                 className="size-3.5"
@@ -357,13 +362,15 @@ export function PipelinePanel({
             {summary && !runActive && (
               <Button
                 type="button"
-                className="h-8 px-2.5 text-xs"
+                className="h-8 w-8 px-0"
                 onClick={() => {
                   dismissSummary();
                   setFocus(null);
                 }}
+                aria-label="بستن"
+                title="بستن خلاصه"
               >
-                بستن
+                <X className="size-3.5" aria-hidden />
               </Button>
             )}
           </div>

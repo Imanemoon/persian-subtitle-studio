@@ -10,8 +10,6 @@ import { SoftsubAddModal } from "./components/pipeline/SoftsubAddModal";
 import { Header } from "./components/Header";
 import { Home } from "./pages/Home";
 import { SettingsPage } from "./pages/SettingsPage";
-import { EditorPage } from "./pages/EditorPage";
-import { HistoryPage } from "./pages/HistoryPage";
 import { SetupPage } from "./pages/SetupPage";
 import { api } from "./lib/api";
 import type { PageId } from "./types";
@@ -46,9 +44,10 @@ function Shell() {
   const { settings, tools, toolsLoading, reloadSettings } = useAppData();
   const { softsubPaths, closeSoftsub } = useTaskFocus();
   const decidedRef = useRef(false);
-  // کار ناتمام کاربر با تغییر صفحه از بین نرود — ویرایشگر/تنظیمات وقتی
-  // تغییرات ذخیره‌نشده دارند، پنهان (نه unmount) باقی می‌مانند.
-  const [editorDirty, setEditorDirty] = useState(false);
+  // کار ناتمام تنظیمات با تغییر صفحه از بین نرود — وقتی تغییرات
+  // ذخیره‌نشده دارد، پنهان (نه unmount) باقی می‌ماند. تاریخچه و ویرایشگر
+  // زیرنویس عمداً مسیر عمومی ندارند؛ منطق داخلی تاریخچه در Backend حفظ شده
+  // است و فایل‌های ویرایشگر برای استفادهٔ داخلی/آینده باقی می‌مانند.
   const [settingsDirty, setSettingsDirty] = useState(false);
 
   useEffect(() => {
@@ -92,12 +91,7 @@ function Shell() {
               <SettingsPage onDirtyChange={setSettingsDirty} />
             </div>
           )}
-          {(page === "editor" || editorDirty) && (
-            <div className={page === "editor" ? "" : "hidden"}>
-              <EditorPage onDirtyChange={setEditorDirty} />
-            </div>
-          )}
-          {page === "history" && <HistoryPage onNavigate={setPage} />}
+          {/* صفحهٔ تاریخچه/ویرایشگر عمداً route عمومی ندارد. */}
         </main>
         <TaskDock onNavigate={setPage} page={page} />
       </div>

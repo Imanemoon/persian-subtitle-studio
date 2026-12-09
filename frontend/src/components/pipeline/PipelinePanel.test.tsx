@@ -510,13 +510,19 @@ describe("PipelinePanel processing list", () => {
     expect(
       stop.compareDocumentPosition(back) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    const label = screen.getByTestId("back-label");
     const arrow = screen.getByTestId("back-arrow");
     expect(arrow).toHaveClass("lucide-arrow-left");
     expect(back.querySelector(".lucide-arrow-right")).toBeNull();
-    expect(
-      label.compareDocumentPosition(arrow) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    expect(back).toHaveAccessibleName("بازگشت");
+    expect(back).toHaveAttribute(
+      "title",
+      "بازگشت به خانه — پردازش در پس‌زمینه ادامه می‌یابد",
+    );
+    expect(stop).toHaveAccessibleName("توقف");
+    expect(stop).toHaveAttribute(
+      "title",
+      "توقف پردازش — فایل‌های اصلی دست‌نخورده می‌مانند",
+    );
 
     fireEvent.click(stop);
     expect(mocks.cancelPipeline).toHaveBeenCalledTimes(1);
