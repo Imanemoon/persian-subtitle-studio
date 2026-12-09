@@ -901,54 +901,6 @@ fn real_b1_no_key_downloads_anonymously() {
     assert_no_softsub_leftover(&video);
 }
 
-/// آزمون H — ویدیوی واقعی با قرارداد نام هاردساب فارسی (مثل Film2Media):
-/// دانلود انجام نمی‌شود و آیتم با Hardsubbed صادقانه بسته می‌شود.
-/// ورودی: SUBSYNC_REAL_HARDSUB_VIDEO = مسیر یک ویدیوی واقعی هاردساب‌دار.
-#[test]
-#[ignore = "فقط اجرای دستی real-world — به SUBSYNC_REAL_HARDSUB_VIDEO و ابزارهای واقعی نیاز دارد"]
-fn real_hardsub_named_video_skips_download_and_reports_hardsubbed() {
-    let Ok(src) = std::env::var("SUBSYNC_REAL_HARDSUB_VIDEO") else {
-        eprintln!("SKIP: SUBSYNC_REAL_HARDSUB_VIDEO تنظیم نشده — این تست اختیاری است");
-        return;
-    };
-    let h = RealHarness::new("real-hardsub", SubtitleOutputMode::SoftSub, true);
-    let src_path = std::path::PathBuf::from(&src);
-    let name = src_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Overlord.IV.S04E13.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv".into());
-    let video = h.copy_external(&src_path, &name);
-    let before = h.video_hash(&video);
-
-    let run = run_real_pipeline(
-        Arc::clone(&h.state),
-        vec![video.to_string_lossy().into_owned()],
-        None,
-    );
-
-    assert_eq!(run.summary.status, PipelineStatus::Completed);
-    assert_eq!(
-        run.summary.counts.hardsubbed, 1,
-        "ویدیوی هاردساب باید در شمارش خودش بیاید: {:?}",
-        run.summary.counts
-    );
-    assert_eq!(
-        run.summary.counts.downloaded, 0,
-        "برای هاردساب نباید دانلود رخ دهد"
-    );
-    assert!(
-        matches!(run.outcome_of(&video), ItemOutcome::Hardsubbed),
-        "انتظار Hardsubbed: {:?}",
-        run.outcome_of(&video)
-    );
-    assert_eq!(h.video_hash(&video), before, "ویدیو نباید دست بخورد");
-    assert!(
-        run.summary.staged_paths.is_empty(),
-        "برای هاردساب نباید staging ساخته شود"
-    );
-    assert_no_softsub_leftover(&video);
-}
-
 /// آزمون H2 — جریان کامل «افزودن زیرنویس چسبیده» روی همان ویدیوی هاردساب:
 /// place_sidecar_copy واقعی (هم‌نام ویدیو) → سینک واقعی ffsubsync → remux
 /// SoftSub داخل ویدیو — دقیقاً همان مسیری که کاربر از UI طی می‌کند.

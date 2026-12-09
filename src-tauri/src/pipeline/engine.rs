@@ -1410,30 +1410,10 @@ pub(crate) fn run_pipeline_body(
         .map(|(i, _)| i)
         .collect();
 
-    // ویدیوهای هاردساب‌دار (قرارداد نام‌گذاری) — دانلود برایشان بی‌معناست:
-    // زیرنویس داخل تصویر حک شده و کاربر می‌تواند بعداً زیرنویس چسبیده اضافه کند
-    let (hardsub_idxs, needer_idxs): (Vec<usize>, Vec<usize>) =
-        needer_idxs.into_iter().partition(|&i| {
-            crate::scanner::naming::name_suggests_fa_hardsub(&items[i].video_file_name)
-        });
-    for &i in &hardsub_idxs {
-        items[i].stage = PipelineStage::Downloading;
-        items[i].outcome = Some(ItemOutcome::Hardsubbed);
-        items[i].stage_status = StageStatus::Done;
-        counts.hardsubbed += 1;
-    }
-    if !hardsub_idxs.is_empty() {
-        crate::logging::info(
-            "pipeline",
-            &format!(
-                "{} ویدیو با نشانهٔ هاردساب فارسی از دانلود کنار گذاشته شد",
-                hardsub_idxs.len()
-            ),
-        );
-        sync_all(control, sink, &items);
-        ensure_running()?;
-    }
-
+    // HardSub name-only heuristic عمداً حذف شده است: نام فایل/گروه رلیز
+    // شاهد تصویری نیست و می‌تواند ویدیوی سالم را اشتباهی skip کند. تا زمان
+    // وجود detector تصویری/OCR معتبر، هیچ آیتمی فقط بر اساس نام Hardsubbed
+    // علامت نمی‌خورد و مسیر معمول با احتیاط ادامه می‌یابد.
     if !needer_idxs.is_empty() {
         match (io.key_provider)() {
             Err(err) => {
@@ -3287,19 +3267,14 @@ fn recovery_actions_for(rt: &ItemRuntime) -> Option<RecoveryActions> {
 }
 
 /// کاندیدای کشف بین‌فایلی — ویدیویی که از فایل خودش هیچ منبع زیرنویس
-/// قابل‌استفاده نگرفته و هیچ نتیجهٔ نهایی‌ای ندارد. ویدیوهای با نشانهٔ
-/// هاردساب فارسی کشف نمی‌شوند (زیرنویس جایگزین برایشان بی‌معناست — هم‌راستا
-/// با حذفشان از مسیر دانلود).
+/// قابل‌استفاده نگرفته و هیچ نتیجهٔ نهایی‌ای ندارد. نام فایل/گروه رلیز
+/// به‌تنهایی شاهد هاردساب نیست و در این تصمیم استفاده نمی‌شود.
 fn discovery_eligible(rt: &ItemRuntime) -> bool {
-    if rt.outcome.is_some()
+    !(rt.outcome.is_some()
         || rt.has_sidecar
         || !rt.sidecar_valid.is_empty()
         || rt.inspection_failed
-        || rt.artifacts.sync_input_path.is_some()
-    {
-        return false;
-    }
-    !crate::scanner::naming::name_suggests_fa_hardsub(&rt.video_file_name)
+        || rt.artifacts.sync_input_path.is_some())
 }
 
 /// نتیجه‌هایی که دانلود موفق از Provider جایگزین می‌تواند صادقانه جانشین‌شان شود.

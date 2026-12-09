@@ -297,7 +297,7 @@ fn migrate_legacy_data(
     data_dir: &std::path::Path,
 ) {
     let new_settings = config_dir.join("settings.json");
-    if new_settings.exists() {
+    if new_settings.exists() || crate::settings::user_config_file_path(config_dir).exists() {
         return; // مهاجرت قبلاً انجام شده
     }
     let mut migrated = Vec::new();

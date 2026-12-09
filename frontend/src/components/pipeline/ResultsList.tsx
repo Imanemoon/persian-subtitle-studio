@@ -33,10 +33,13 @@ import {
 } from "../../lib/results";
 import type { PipelineItemSnapshot } from "../../types/pipeline";
 
-const SERIES_INITIAL_VISIBLE = 12;
+/** حداقل تعداد ردیف در نمای جمع‌شده — بقیه با «نمایش بیشتر» باز می‌شوند. */
+const COLLAPSED_VISIBLE = 5;
 
 interface ResultsListProps {
   items: PipelineItemSnapshot[];
+  /** شناسهٔ اجرای جاری — با شروع اجرای تازه، نمای جمع‌شده بازنشانی می‌شود. */
+  runId?: string;
   runActive: boolean;
   hardsubSelectMode: boolean;
   checked: Set<string>;
@@ -71,6 +74,7 @@ const DOT: Record<ProcessingTone, string> = {
  */
 export function ResultsList({
   items,
+  runId,
   runActive,
   hardsubSelectMode,
   checked,
@@ -82,21 +86,29 @@ export function ResultsList({
   redoBusy,
 }: ResultsListProps) {
   const groups = useMemo(() => groupResultItems(items), [items]);
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  const [listExpanded, setListExpanded] = useState(false);
 
-  const toggleGroup = (key: string) => {
-    setExpandedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
+  // هر اجرای تازه با نمای جمع‌شده شروع می‌شود؛ گسترش دستی هنگام
+  // به‌روزرسانی آیتم‌ها/پایان همان اجرا حفظ می‌شود.
+  useEffect(() => {
+    setListExpanded(false);
+  }, [runId]);
+
+  const visiblePaths = useMemo(() => {
+    if (listExpanded || items.length <= COLLAPSED_VISIBLE) return null;
+    const ordered = groups.flatMap((group) =>
+      group.kind === "single"
+        ? [group.item.videoPath]
+        : group.episodes.map((entry) => entry.item.videoPath),
+    );
+    return new Set(ordered.slice(0, COLLAPSED_VISIBLE));
+  }, [groups, items.length, listExpanded]);
 
   return (
     <div>
       {groups.map((group) => {
         if (group.kind === "single") {
+          if (visiblePaths && !visiblePaths.has(group.item.videoPath)) return null;
           return (
             <ResultRow
               key={group.key}
@@ -115,11 +127,10 @@ export function ResultsList({
           );
         }
 
-        const expanded = expandedGroups.has(group.key);
-        const visible = expanded
-          ? group.episodes
-          : group.episodes.slice(0, SERIES_INITIAL_VISIBLE);
-        const hidden = group.episodes.length - visible.length;
+        const visible = visiblePaths
+          ? group.episodes.filter((entry) => visiblePaths.has(entry.item.videoPath))
+          : group.episodes;
+        if (visible.length === 0) return null;
 
         return (
           <section key={group.key} className="border-b border-line/60 last:border-0">
@@ -156,25 +167,18 @@ export function ResultsList({
                 />
               ))}
             </div>
-            {hidden > 0 && (
-              <button
-                onClick={() => toggleGroup(group.key)}
-                className="w-full border-t border-line/50 px-5 py-2.5 text-center text-[11px] text-ink-3 transition-colors hover:bg-surface-2/40 hover:text-ink-1"
-              >
-                نمایش {faNum(hidden)} قسمت دیگر
-              </button>
-            )}
-            {expanded && group.episodes.length > SERIES_INITIAL_VISIBLE && (
-              <button
-                onClick={() => toggleGroup(group.key)}
-                className="w-full border-t border-line/50 px-5 py-2.5 text-center text-[11px] text-ink-3 transition-colors hover:bg-surface-2/40 hover:text-ink-1"
-              >
-                نمایش کمتر
-              </button>
-            )}
           </section>
         );
       })}
+      {items.length > COLLAPSED_VISIBLE && (
+        <button
+          type="button"
+          onClick={() => setListExpanded((expanded) => !expanded)}
+          className="w-full border-t border-line/50 px-5 py-2.5 text-center text-[11px] text-ink-3 transition-colors hover:bg-surface-2/40 hover:text-ink-1"
+        >
+          {listExpanded ? "نمایش کمتر" : "نمایش بیشتر"}
+        </button>
+      )}
     </div>
   );
 }

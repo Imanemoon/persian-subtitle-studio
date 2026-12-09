@@ -353,6 +353,14 @@ pub fn config_file_path(config_dir: &Path) -> PathBuf {
     config_dir.join("settings.json")
 }
 
+/// فایل تنظیمات قابل‌نوشتن کاربر — وقتی `settings.json` مشترک در ProgramData
+/// برای کاربر عادی قابل جایگزینی نیست (ACL فقط Read دارد) استفاده می‌شود.
+/// فایل قبلی هرگز حذف/بازنویسی نمی‌شود؛ فقط یک override کاربرمحور کنارش
+/// ساخته می‌شود و در بارگذاری بعدی اولویت دارد.
+pub fn user_config_file_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("settings.user.json")
+}
+
 /// بارگذاری تنظیمات؛ در صورت خرابی فایل، از آن پشتیبان گرفته و پیش‌فرض برمی‌گردد.
 ///
 /// اگر فایل قدیمی حاوی `subsource.apiKey` باشد، ابتدا کلید به Credential Manager
@@ -366,6 +374,26 @@ fn load_with_store(
     config_dir: &Path,
     store_api_key: impl FnOnce(&str) -> Result<(), String>,
 ) -> Settings {
+    // override کاربرمحور اولویت دارد؛ اگر خراب/ناخوانا بود، فایل مشترک
+    // ProgramData به‌عنوان fallback خوانده می‌شود.
+    let user_path = user_config_file_path(config_dir);
+    if user_path.is_file() {
+        match std::fs::read(&user_path) {
+            Ok(bytes) => match serde_json::from_slice::<Settings>(&bytes) {
+                Ok(settings) => return settings.sanitized(),
+                Err(err) => backup_corrupt(config_dir, &user_path, &err.to_string()),
+            },
+            Err(err) => {
+                crate::logging::warn(
+                    "settings",
+                    &format!(
+                        "خواندن تنظیمات کاربرمحور ناموفق بود؛ fallback به settings.json: {err}"
+                    ),
+                );
+            }
+        }
+    }
+
     let path = config_file_path(config_dir);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -567,22 +595,61 @@ fn save_with_store(
 
     let clean = settings.clone().sanitized();
     let data = serde_json::to_vec_pretty(&clean).map_err(|e| format!("سریال‌سازی تنظیمات: {e}"))?;
-    write_atomic(config_dir, &data)
+    write_settings_data(config_dir, &data)
 }
 
 fn save_raw(config_dir: &Path, value: &serde_json::Value) -> Result<(), String> {
     let data = serde_json::to_vec_pretty(value)
         .map_err(|e| format!("سریال‌سازی تنظیمات برای مهاجرت: {e}"))?;
-    write_atomic(config_dir, &data)
+    write_settings_data(config_dir, &data)
 }
 
-fn write_atomic(config_dir: &Path, data: &[u8]) -> Result<(), String> {
-    std::fs::create_dir_all(config_dir).map_err(|e| format!("عدم امکان ساخت پوشه تنظیمات: {e}"))?;
-    let tmp = config_dir.join("settings.json.tmp");
-    std::fs::write(&tmp, data).map_err(|e| format!("نوشتن تنظیمات ناموفق بود: {e}"))?;
-    if let Err(err) = std::fs::rename(&tmp, config_file_path(config_dir)) {
+/// نوشتن اتمیک + fallback امن برای فایل مشترک ProgramData.
+///
+/// در نصب‌های Windows، `settings.json` ممکن است با ACL فقط-خواندنی برای
+/// `BUILTIN\Users` ساخته شده باشد؛ در این حالت rename روی فایل موجود با
+/// Access Denied شکست می‌خورد. فایل قبلی را هرگز حذف نمی‌کنیم؛ نسخهٔ کامل
+/// تنظیمات را در `settings.user.json` می‌نویسیم که مالک آن کاربر جاری است و
+/// از این پس در load اولویت دارد. اگر fallback هم شکست بخورد، هر دو خطا
+/// برگردانده می‌شوند و هیچ خطایی بی‌صدا بلعیده نمی‌شود.
+fn write_settings_data(config_dir: &Path, data: &[u8]) -> Result<(), String> {
+    let user_path = user_config_file_path(config_dir);
+
+    // بعد از اولین fallback، مرجع همان فایل کاربرمحور است تا دو نسخهٔ
+    // هم‌زمان با اولویت مبهم نداشته باشیم.
+    if user_path.is_file() {
+        return write_atomic_to(&user_path, data)
+            .map_err(|err| format!("ذخیرهٔ تنظیمات کاربرمحور ناموفق بود: {err}"));
+    }
+
+    match write_atomic_to(&config_file_path(config_dir), data) {
+        Ok(()) => Ok(()),
+        Err(primary) => {
+            crate::logging::warn(
+                "settings",
+                &format!(
+                    "جایگزینی فایل تنظیمات مشترک ناموفق بود ({primary})؛ نوشتن override کاربرمحور: {}",
+                    user_path.display()
+                ),
+            );
+            write_atomic_to(&user_path, data).map_err(|fallback| {
+                format!(
+                    "جایگزینی فایل تنظیمات ناموفق بود: {primary}؛ ذخیرهٔ جایگزین کاربرمحور هم ناموفق بود: {fallback}"
+                )
+            })
+        }
+    }
+}
+
+fn write_atomic_to(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, data)?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("جایگزینی فایل تنظیمات ناموفق بود: {err}"));
+        return Err(err);
     }
     Ok(())
 }
@@ -619,6 +686,126 @@ mod tests {
         // فایل موقت باقی نمانده باشد
         assert!(!dir.join("settings.json.tmp").exists());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// override کاربرمحور بر فایل مشترک ProgramData اولویت دارد و ذخیرهٔ
+    /// بعدی همان فایل را اتمیک جایگزین می‌کند؛ فایل مشترک دست‌نخورده می‌ماند.
+    #[test]
+    fn user_override_has_priority_and_is_replaced_atomically() {
+        let dir = unique_temp_dir("user-override");
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Settings {
+            processing: ProcessingSettings {
+                sync_workers: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let shared_bytes = serde_json::to_vec_pretty(&shared).unwrap();
+        std::fs::write(config_file_path(&dir), &shared_bytes).unwrap();
+
+        let user = Settings {
+            processing: ProcessingSettings {
+                sync_workers: 7,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        std::fs::write(
+            user_config_file_path(&dir),
+            serde_json::to_vec_pretty(&user).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(load(&dir).processing.sync_workers, 7);
+
+        let next = Settings {
+            processing: ProcessingSettings {
+                sync_workers: 9,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        save(&dir, &next).expect("save user override");
+        assert_eq!(load(&dir).processing.sync_workers, 9);
+        assert_eq!(
+            std::fs::read(config_file_path(&dir)).unwrap(),
+            shared_bytes,
+            "فایل مشترک ProgramData باید دست‌نخورده بماند"
+        );
+        assert!(!dir.join("settings.user.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// اگر فایل مشترک قابل جایگزینی نباشد (ACL فقط-خواندنی/قفل)، تنظیمات
+    /// در fallback کاربرمحور ذخیره می‌شود و همان در بارگذاری بعدی برمی‌گردد.
+    #[test]
+    fn save_falls_back_when_shared_settings_cannot_be_replaced() {
+        let dir = unique_temp_dir("shared-readonly");
+        std::fs::create_dir_all(&dir).unwrap();
+        // مسیر فایل مشترک را به یک دایرکتوری تبدیل می‌کنیم تا rename شکست بخورد
+        std::fs::create_dir_all(config_file_path(&dir)).unwrap();
+
+        let desired = Settings {
+            processing: ProcessingSettings {
+                sync_workers: 6,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        save(&dir, &desired).expect("fallback save should succeed");
+        assert!(user_config_file_path(&dir).is_file());
+        assert_eq!(load(&dir).processing.sync_workers, 6);
+        assert!(!dir.join("settings.json.tmp").exists());
+        assert!(!dir.join("settings.user.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// اگر override کاربرمحور خراب باشد، پشتیبان گرفته می‌شود و فایل مشترک
+    /// ProgramData مبنای بارگذاری است؛ ذخیرهٔ بعدی همان فایل خراب را اتمیک
+    /// با نسخهٔ سالم جایگزین می‌کند.
+    #[test]
+    fn corrupt_user_override_falls_back_to_shared_settings() {
+        let dir = unique_temp_dir("corrupt-user-override");
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Settings {
+            processing: ProcessingSettings {
+                sync_workers: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let shared_bytes = serde_json::to_vec_pretty(&shared).unwrap();
+        std::fs::write(config_file_path(&dir), &shared_bytes).unwrap();
+        std::fs::write(user_config_file_path(&dir), b"not-json{{{").unwrap();
+
+        assert_eq!(load(&dir).processing.sync_workers, 3);
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.corrupt-")),
+            "فایل خراب کاربرمحور باید پشتیبان گرفته شود"
+        );
+
+        let fixed = Settings {
+            processing: ProcessingSettings {
+                sync_workers: 5,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        save(&dir, &fixed).expect("save over corrupt user override");
+        assert_eq!(load(&dir).processing.sync_workers, 5);
+        assert_eq!(
+            std::fs::read(config_file_path(&dir)).unwrap(),
+            shared_bytes,
+            "فایل مشترک ProgramData باید دست‌نخورده بماند"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -119,7 +119,7 @@ export function outcomeBadge(outcome: ItemOutcome): {
     case "softSubbed":
       return { tone: "success", label: "زیرنویس داخل ویدیو" };
     case "hardsubbed":
-      return { tone: "info", label: "زیرنویس روی تصویر" };
+      return { tone: "warn", label: "هاردساب دارد — قابل تغییر نیست" };
     case "alreadySynced":
       return { tone: "success", label: "از قبل آماده" };
     case "unchangedLowQuality":
@@ -218,7 +218,7 @@ export function outcomeDetail(outcome: ItemOutcome): string | null {
       return name ? `زیرنویس فارسی داخل ${name} قرار گرفت` : "زیرنویس فارسی داخل ویدیو قرار گرفت";
     }
     case "hardsubbed":
-      return "زیرنویس فارسی داخل تصویر حک شده است؛ می‌توانید برای همان ویدیو زیرنویس همراه هم اضافه کنید.";
+      return "زیرنویس فارسی داخل پیکسل‌های تصویر حک شده است و مثل Track زیرنویس قابل ویرایش یا جایگزینی نیست؛ فایل اصلی بدون تغییر می‌ماند. در صورت نیاز می‌توانید یک زیرنویس همراه جداگانه کنار ویدیو اضافه کنید.";
     case "outputConflict": {
       const name = fileBaseName(outcome.preservedPath);
       return name
