@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScanSummary, VideoEntry } from "../types";
-import type { PipelineSummary } from "../types/pipeline";
+import type { PipelineSnapshot, PipelineSummary } from "../types/pipeline";
 import { Home } from "./Home";
 
 const mocks = vi.hoisted(() => {
@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => {
       stopScan,
     },
     pipeline: {
+      snapshot: null as PipelineSnapshot | null,
       runActive: false,
       summary: null as PipelineSummary | null,
       items: [],
@@ -173,6 +174,7 @@ describe("Home intake", () => {
     mocks.dropHandler = null;
     mocks.scanDone = null;
     mocks.taskFocus.focus = null;
+    mocks.pipeline.snapshot = null;
     mocks.pipeline.runActive = false;
     mocks.pipeline.busy = false;
     mocks.pipeline.summary = null;
@@ -415,6 +417,49 @@ describe("Home intake", () => {
 
     expect(screen.getByTestId("pipeline-scroll")).toBeInTheDocument();
     expect(mocks.setFocus).not.toHaveBeenCalled();
+  });
+
+  it("never falls back to the Home hero between terminal state and summary", () => {
+    mocks.taskFocus.focus = "pipeline";
+    mocks.pipeline.runActive = false;
+    mocks.pipeline.summary = null;
+    mocks.pipeline.snapshot = {
+      seq: 99,
+      runId: "terminal-gap",
+      stage: "done",
+      status: "completed",
+      total: 1,
+      completed: 1,
+      active: 0,
+      cancelling: false,
+      currentFile: null,
+      counts: {
+        analyzed: 1,
+        extracted: 0,
+        downloaded: 0,
+        archivesPlaced: 0,
+        synced: 1,
+        softsubbed: 0,
+        hardsubbed: 0,
+        unchangedLowQuality: 0,
+        needsReview: 0,
+        providerDownloaded: 0,
+        alreadySynced: 0,
+        conflicts: 0,
+        needsApiKey: 0,
+        keyStoreUnavailable: 0,
+        skipped: 0,
+        failed: 0,
+        decisionsPending: 0,
+      },
+      message: "done",
+    };
+    renderHome();
+
+    expect(screen.getByTestId("pipeline-scroll")).toBeInTheDocument();
+    expect(
+      screen.queryByText("فایل‌هات رو اینجا رها کن"),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps Cinema Corner in a separate bottom dock outside the processing scroll area", () => {

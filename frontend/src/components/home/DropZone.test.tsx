@@ -80,7 +80,13 @@ describe("DropZone", () => {
       />,
     );
     expect(screen.getByText("افزودن ویدیو یا پوشه")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "فایل" }));
+    fireEvent.click(screen.getByRole("button", { name: "انتخاب فایل" }));
     expect(onChooseFiles).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole("button", { name: "انتخاب فایل" }),
+    ).toHaveAttribute("title", "افزودن یک فایل ویدیویی تازه");
+    expect(
+      screen.getByRole("button", { name: "انتخاب پوشه" }),
+    ).toHaveAttribute("title", "افزودن همهٔ ویدیوهای یک پوشه");
   });
 });

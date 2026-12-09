@@ -61,6 +61,12 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
   const finishedRunRef = useRef<string | null>(null);
 
   const applySnapshot = useCallback((next: PipelineSnapshot) => {
+    if (finishedRunRef.current === next.runId) return; // رویداد کهنه پس از پایان
+    // موتور پیش از `pipeline:done` یک State پایانی (completed/cancelled/failed)
+    // می‌فرستد. آن snapshot نباید runActive را زودتر از رسیدن summary خاموش
+    // کند؛ وگرنه نمای تسک برای یک فریم به Home برمی‌گردد و بلافاصله Summary
+    // می‌آید. Snapshot زندهٔ قبلی را نگه می‌داریم و خلاصه مرجع پایان است.
+    if (TERMINAL_STATUSES.has(next.status)) return;
     if (runIdRef.current !== null && runIdRef.current !== next.runId) {
       // run جدید → وضعیت run قبلی پاک می‌شود (رویدادهای قدیمی معتبر نیستند)
       setItems([]);
@@ -69,7 +75,6 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
       seqRef.current = 0;
       finishedRunRef.current = null;
     }
-    if (finishedRunRef.current === next.runId) return; // رویداد کهنه پس از پایان
     runIdRef.current = next.runId;
     // رویداد قدیمی‌تر از snapshot فعلی هرگز وضعیت جدیدتر را overwrite نمی‌کند
     if (next.seq > 0 && next.seq <= seqRef.current) return;

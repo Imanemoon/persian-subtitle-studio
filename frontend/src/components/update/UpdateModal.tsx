@@ -31,7 +31,7 @@ export function UpdateModal({
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>بستن</Button>
+          {/* بستن فقط با آیکون X در سربرگ مودال انجام می‌شود. */}
           <Button variant="ghost" loading={checking} onClick={onManualCheck}>
             بررسی دوباره
           </Button>

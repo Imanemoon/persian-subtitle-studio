@@ -42,7 +42,7 @@ const CinemaCornerContext = createContext<CinemaCornerState | null>(null);
  * تازه انتخاب می‌شود؛ بنابراین تأخیر مرورگر باعث پرش چند فکت نمی‌شود.
  */
 export function CinemaCornerProvider({ children }: { children: ReactNode }) {
-  const { runActive } = usePipeline();
+  const { runActive, summary } = usePipeline();
   const [rotation, setRotation] = useState<CinemaRotationState>(() =>
     loadRotationState(CINEMA_FACTS),
   );
@@ -106,9 +106,11 @@ export function CinemaCornerProvider({ children }: { children: ReactNode }) {
   const value = useMemo<CinemaCornerState>(
     () => ({
       currentFact,
-      active: runActive,
+      // تا وقتی نمای تسک (شامل خلاصهٔ پایان) باز است، footer سر جای خود
+      // می‌ماند؛ حذف ناگهانی آن در لحظهٔ پایان باعث پرش layout نمی‌شود.
+      active: runActive || Boolean(summary),
     }),
-    [currentFact, runActive],
+    [currentFact, runActive, summary],
   );
 
   return (

@@ -529,9 +529,10 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
     />
   ) : null;
 
-  // نمای تسک — فقط وقتی کاربر روی همان تسک فوکوس دارد؛ ترک آن با دکمهٔ
-  // «خانه» (کار در پس‌زمینه ادامه می‌یابد و از جعبهٔ تسک‌ها دوباره باز می‌شود)
-  if (focus === "pipeline" && (runActive || summary)) {
+  // نمای تسک — تا وقتی کاربر روی همان تسک فوکوس دارد، حتی در فاصلهٔ کوتاه
+  // بین State پایانی و رسیدن Summary، همین نما حفظ می‌شود؛ بازگشت موقت به
+  // Home ممنوع است. ترک آن فقط با «خانه»/«بازگشت»/«بستن» انجام می‌شود.
+  if (focus === "pipeline") {
     return (
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
         <div
@@ -679,6 +680,7 @@ function NoticeBanner({
         type="button"
         onClick={onDismiss}
         aria-label="بستن پیام"
+        title="بستن پیام"
         className="shrink-0 rounded-md p-1 text-current/70 transition-colors hover:bg-white/5 hover:text-current"
       >
         <X className="size-3.5" />
