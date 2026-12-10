@@ -164,18 +164,33 @@ describe("CinemaCornerCard", () => {
     ).toHaveAttribute("src", "/posters/test.webp");
   });
 
-  it("renders a distinct floating card with a rounded surface", () => {
+  it("renders a compact but distinct floating card", () => {
     render(<CinemaCornerCard fact={makeFact()} />);
 
     const card = screen.getByTestId("cinema-corner");
     expect(card.className).toMatch(/\bbg-surface-1\/95\b/);
     expect(card.className).toMatch(/\bborder\b/);
-    expect(card.className).toMatch(/rounded-\[28px\]/);
+    expect(card.className).toMatch(/rounded-\[24px\]/);
     expect(card.className).toMatch(/\bshadow-\[/);
-    expect(screen.getByTestId("cinema-poster")).toBeInTheDocument();
-    expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
-      "این یک فکت کوتاه",
-    );
+
+    const poster = screen.getByTestId("cinema-poster");
+    expect(poster.className).toMatch(/\bw-20\b/);
+    expect(poster.className).toMatch(/\bsm:w-24\b/);
+
+    const fact = screen.getByTestId("cinema-fact-text");
+    expect(fact.className).toMatch(/\bline-clamp-3\b/);
+    expect(fact.className).toMatch(/\btext-\[12px\]/);
+    expect(fact.className).toMatch(/\bsm:text-\[12\.5px\]/);
+    expect(fact).toHaveTextContent("این یک فکت کوتاه");
+  });
+
+  it("has no close button or close icon", () => {
+    render(<CinemaCornerCard fact={makeFact()} />);
+
+    const card = screen.getByTestId("cinema-corner");
+    expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+    expect(card.querySelector(".lucide-x")).toBeNull();
+    expect(card.textContent).not.toContain("بستن");
   });
 
   it("floats above the results area without moving with its scroll", () => {
@@ -188,23 +203,34 @@ describe("CinemaCornerCard", () => {
     expect(dock.className).toMatch(/\bbottom-4\b/);
     expect(dock.className).toMatch(/\bz-30\b/);
     expect(dock.className).toMatch(/pointer-events-none/);
+    expect(dock.querySelector(".max-w-4xl")).not.toBeNull();
     expect(dock).toContainElement(screen.getByTestId("cinema-corner"));
     expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
       "این یک فکت کوتاه",
     );
+    expect(within(dock).queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("can be dismissed and reappears with the next fact", () => {
+  it("keeps showing the rotated fact when the fact changes", () => {
     cinemaState.currentFact = makeFact();
     cinemaState.active = true;
     const { rerender } = render(<CinemaCorner />);
+    expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
+      "این یک فکت کوتاه",
+    );
 
-    fireEvent.click(screen.getByRole("button", { name: "بستن گوشهٔ سینما" }));
-    expect(screen.queryByTestId("cinema-dock")).not.toBeInTheDocument();
-
-    cinemaState.currentFact = makeFact({ id: "film-next-2025" });
+    cinemaState.currentFact = makeFact({
+      id: "film-next-2025",
+      fact: "فکت تازه بعد از چرخش برای نمایش در کارت فشرده.",
+    });
     rerender(<CinemaCorner />);
+
     expect(screen.getByTestId("cinema-dock")).toBeInTheDocument();
+    expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
+      "فکت تازه بعد از چرخش",
+    );
+    expect(screen.queryByText("این یک فکت کوتاه")).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("cinema-dock")).queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("returns no dock node while the task view is inactive", () => {

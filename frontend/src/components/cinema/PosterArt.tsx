@@ -20,7 +20,7 @@ export function PosterArt({ fact }: { fact: CinemaFact }) {
     <div
       data-testid="cinema-poster"
       data-artwork-motif={motif}
-      className="relative aspect-[2/3] w-24 shrink-0 self-start overflow-hidden rounded-lg border border-white/10 bg-surface-2 shadow-[0_8px_24px_rgba(0,0,0,0.32)] sm:w-28"
+      className="relative aspect-[2/3] w-20 shrink-0 self-start overflow-hidden rounded-lg border border-white/10 bg-surface-2 shadow-[0_6px_18px_rgba(0,0,0,0.3)] sm:w-24"
       aria-hidden={showImage ? undefined : true}
     >
       {showImage && fact.poster ? (
