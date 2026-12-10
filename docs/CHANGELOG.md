@@ -4,7 +4,7 @@
 قالب بر اساس [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) و
 نسخه‌دهی [SemVer](https://semver.org/) است.
 
-## [Unreleased]
+## [0.9.5] — 2026-12-10
 
 ### Added / افزوده‌ها
 - فضای موقت واحد `%LOCALAPPDATA%\SubSync Studio\Temp`: staging دانلود،
