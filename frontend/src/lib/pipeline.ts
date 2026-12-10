@@ -37,7 +37,7 @@ export const PIPELINE_STAGE_LABELS: Record<PipelineStage, string> = {
   evaluatingExisting: "بررسی زیرنویس‌های موجود",
   analyzing: "بررسی زیرنویس داخلی",
   extracting: "آماده‌سازی زیرنویس",
-  detectingHardsub: "تشخیص زیرنویس سوخته",
+  detectingHardsub: "تشخیص هاردساب",
   downloading: "دریافت زیرنویس",
   planningArchives: "بررسی آرشیوها",
   extractingArchives: "استخراج از آرشیو",
@@ -72,7 +72,7 @@ export function friendlyStageLabel(stage: PipelineStage | undefined): string {
     case "extracting":
       return "آماده‌سازی زیرنویس";
     case "detectingHardsub":
-      return "تشخیص زیرنویس سوخته";
+      return "تشخیص هاردساب";
     case "downloading":
     case "planningArchives":
     case "extractingArchives":
@@ -123,7 +123,7 @@ export function outcomeBadge(outcome: ItemOutcome): {
     case "softSubbed":
       return { tone: "success", label: "زیرنویس داخل ویدیو" };
     case "hardsubbed":
-      return { tone: "warn", label: "زیرنویس چسبیده به تصویر" };
+      return { tone: "warn", label: "دارای هاردساب" };
     case "alreadySynced":
       return { tone: "success", label: "از قبل آماده" };
     case "unchangedLowQuality":
@@ -253,9 +253,6 @@ export function outcomeDetail(outcome: ItemOutcome): string | null {
 export function formatOffset(offset: number): string {
   if (!Number.isFinite(offset)) return "—";
   const sign = offset >= 0 ? "+" : "−";
-  const value = Math.abs(offset)
-    .toFixed(3)
-    .replace(".", "٫")
-    .replace(/\d/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[Number(digit)]);
+  const value = Math.abs(offset).toFixed(3);
   return `${sign}${value} ثانیه`;
 }

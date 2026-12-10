@@ -21,7 +21,7 @@ use subsync_studio_lib::subsource::plan::{
     SkipReasonCode,
 };
 use subsync_studio_lib::subsource::staging::{
-    build, group_by_volume, hard_link_no_overwrite, volume_root_of, StagedPlacement,
+    build, group_by_volume, placeholder_no_overwrite, volume_root_of, StagedPlacement,
     STAGING_DIR_PREFIX,
 };
 
@@ -506,7 +506,7 @@ fn test_protection_against_overwriting_existing_files() {
     fs::write(&src, b"SOURCE").unwrap();
     fs::write(&existing_target, b"EXISTING_DO_NOT_TOUCH").unwrap();
 
-    let err = hard_link_no_overwrite(&src, &existing_target).unwrap_err();
+    let err = placeholder_no_overwrite(&src, &existing_target).unwrap_err();
     assert!(err.contains("بازنویسی ممنوع"));
     assert_eq!(
         fs::read(&existing_target).unwrap(),
@@ -818,7 +818,7 @@ fn test_staging_build_failure_rolls_back_cleanly() {
     let root = base_dir.join(format!("{STAGING_DIR_PREFIX}rollback_test"));
     let err = build(root.clone(), &placements, None, &mut |_, _, _| {}).unwrap_err();
 
-    assert!(err.message.contains("hard link"));
+    assert!(err.message.contains("فایل اصلی"));
     assert!(err.cleanup.is_success());
     assert!(err.session.is_none());
     assert!(

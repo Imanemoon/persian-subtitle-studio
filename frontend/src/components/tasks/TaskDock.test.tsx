@@ -170,7 +170,7 @@ describe("TaskDock notifications", () => {
     renderDock("settings");
 
     expect(
-      screen.getByText("زیرنویس فارسی چسبیده به تصویر پیدا شد"),
+      screen.getByText("هاردساب در ویدیوها پیدا شد"),
     ).toBeInTheDocument();
     expect(screen.getByRole("status")).toBeInTheDocument();
 
@@ -178,7 +178,7 @@ describe("TaskDock notifications", () => {
       vi.advanceTimersByTime(8_000);
     });
     expect(
-      screen.getByText("زیرنویس فارسی چسبیده به تصویر پیدا شد"),
+      screen.getByText("هاردساب در ویدیوها پیدا شد"),
     ).toBeInTheDocument();
   });
 
@@ -243,7 +243,7 @@ describe("TaskDock notifications", () => {
     });
 
     expect(screen.getByText("پردازش در جریان است")).toBeInTheDocument();
-    expect(screen.getByText(/۲ از ۴/)).toBeInTheDocument();
+    expect(screen.getByText(/2 از 4/)).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /بستن اعلان/ }),
     ).not.toBeInTheDocument();
@@ -255,7 +255,7 @@ describe("TaskDock notifications", () => {
     renderDock("settings");
 
     expect(screen.getByText("هم‌زمان‌سازی")).toBeInTheDocument();
-    expect(screen.queryByText(/۰ از ۱/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/0 از 1/)).not.toBeInTheDocument();
   });
 
   it("shows one notification per completed run even after re-render", () => {

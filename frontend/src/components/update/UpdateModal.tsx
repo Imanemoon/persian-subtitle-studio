@@ -1,6 +1,6 @@
 import { AlertTriangle, ArrowUpCircle, CheckCircle2, ExternalLink, Loader2 } from "lucide-react";
 import { Button, Modal } from "../ui";
-import { faNum, formatTimestamp } from "../../lib/format";
+import { formatNumber, formatTimestamp } from "../../lib/format";
 import type { UpdateState } from "../../types/update";
 
 /**
@@ -119,7 +119,7 @@ export function UpdateModal({
         {state?.lastCheckedMs !== undefined && state.status !== "failed" && (
           <p className="text-[11px] text-ink-3">
             آخرین بررسی: {formatTimestamp(state.lastCheckedMs)} — بررسی خودکار
-            حداکثر {faNum(1)} بار در روز انجام می‌شود.
+            حداکثر {formatNumber(1)} بار در روز انجام می‌شود.
           </p>
         )}
       </div>

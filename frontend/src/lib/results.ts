@@ -1,5 +1,5 @@
 import { fileBaseName, folderBaseName, pathKey } from "./videoFiles";
-import { faNum } from "./format";
+import { formatNumber } from "./format";
 import type {
   PipelineCounts,
   PipelineItemSnapshot,
@@ -186,11 +186,11 @@ export function groupResultItems(items: PipelineItemSnapshot[]): ResultGroup[] {
 
 /** برچسب خوانای قسمت برای ردیف‌های گروه‌بندی‌شده. */
 export function episodeLabel(identity: EpisodeIdentity): string {
-  return `قسمت ${faNum(identity.episode)}`;
+  return `قسمت ${formatNumber(identity.episode)}`;
 }
 
 export function seasonLabel(season: number | null): string {
-  return season === null ? "مجموعه" : `فصل ${faNum(season)}`;
+  return season === null ? "مجموعه" : `فصل ${formatNumber(season)}`;
 }
 
 export type CompletionTone = "success" | "warn" | "danger" | "neutral";
@@ -230,8 +230,8 @@ export function completionOverview(
   }
   if (hardsub > 0 && ready === 0 && attention === 0) {
     return {
-      title: "زیرنویس فارسی چسبیده به تصویر پیدا شد",
-      description: `${faNum(hardsub)} ویدیو زیرنویس حک‌شده دارد؛ این زیرنویس‌ها قابل غیرفعال‌کردن یا تغییر نیستند و فایل اصلی دست‌نخورده است.`,
+      title: "هاردساب در ویدیوها پیدا شد",
+      description: `${formatNumber(hardsub)} ویدیو هاردساب دارد؛ این زیرنویس‌ها در پیکسل‌های تصویر حک شده‌اند و قابل غیرفعال‌کردن یا تغییر نیستند. فایل اصلی دست‌نخورده است.`,
       tone: "warn",
     };
   }
@@ -245,7 +245,7 @@ export function completionOverview(
   if ((ready > 0 || hardsub > 0) && attention === 0) {
     return {
       title: "بخشی از ویدیوها آماده است",
-      description: `${faNum(ready)} ویدیو آماده و ${faNum(hardsub)} ویدیو دارای زیرنویس حک‌شده است؛ فایل اصلی هیچ‌کدام تغییر نکرده است.`,
+      description: `${formatNumber(ready)} ویدیو آماده و ${formatNumber(hardsub)} ویدیو دارای هاردساب است؛ فایل اصلی هیچ‌کدام تغییر نکرده است.`,
       tone: "warn",
     };
   }
@@ -254,8 +254,8 @@ export function completionOverview(
       title: "بخشی از ویدیوها آماده است",
       description:
         hardsub > 0
-          ? `${faNum(hardsub)} ویدیو دارای زیرنویس حک‌شده و ${faNum(attention)} مورد نیازمند بررسی است؛ جزئیات در فهرست پایین آمده است.`
-          : `${faNum(ready)} ویدیو آماده و ${faNum(attention)} مورد نیازمند بررسی است؛ جزئیات در فهرست پایین آمده است.`,
+          ? `${formatNumber(hardsub)} ویدیو دارای هاردساب و ${formatNumber(attention)} مورد نیازمند بررسی است؛ جزئیات در فهرست پایین آمده است.`
+          : `${formatNumber(ready)} ویدیو آماده و ${formatNumber(attention)} مورد نیازمند بررسی است؛ جزئیات در فهرست پایین آمده است.`,
       tone: "warn",
     };
   }

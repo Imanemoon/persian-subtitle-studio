@@ -320,7 +320,7 @@ describe("stage ETA estimation", () => {
   it("formats estimates without false precision", () => {
     expect(formatStageEta(20)).toBe("کمتر از یک دقیقه");
     expect(formatStageEta(60)).toBe("حدود یک دقیقه");
-    expect(formatStageEta(130)).toBe("حدود ۲ دقیقه");
-    expect(formatStageEta(3_900)).toBe("حدود یک ساعت و ۵ دقیقه");
+    expect(formatStageEta(130)).toBe("حدود 2 دقیقه");
+    expect(formatStageEta(3_900)).toBe("حدود یک ساعت و 5 دقیقه");
   });
 });

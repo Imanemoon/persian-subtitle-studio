@@ -71,7 +71,7 @@ const FAKE_FFS_SCRIPT: &str = "@echo off\r\nsetlocal enabledelayedexpansion\r\ns
 /// (مدت نامعلوم، همان رفتار fail-closed واقعی).
 /// توجه: `shift` در cmd مقدار %0 را هم جابه‌جا می‌کند — پس `%~dp0` باید
 /// **قبل از حلقه** در متغیر ثبت شود، وگرنه به پوشهٔ ویدیو اشاره می‌کند!
-const FAKE_PROBE_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0\"\r\nset \"VID=\"\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif /i \"%~x1\"==\".mkv\" set \"VID=%~n1\"\r\nif /i \"%~x1\"==\".mp4\" set \"VID=%~n1\"\r\nshift\r\ngoto loop\r\n:done\r\necho %* | findstr /C:\"format=duration\" >nul\r\nif not errorlevel 1 goto duration\r\necho %* | findstr /C:\".subsync-softsub-\" >nul\r\nif not errorlevel 1 goto postprobe\r\ntype \"%TOOLS%%VID%.probe.json\"\r\ngoto :eof\r\n:postprobe\r\nif exist \"%TOOLS%%VID%.postprobe.json\" type \"%TOOLS%%VID%.postprobe.json\"\r\ngoto :eof\r\n:duration\r\nif exist \"%TOOLS%%VID%.duration\" type \"%TOOLS%%VID%.duration\"\r\nexit /b 0\r\n";
+const FAKE_PROBE_SCRIPT: &str = "@echo off\r\nsetlocal\r\nset \"TOOLS=%~dp0\"\r\nset \"VID=\"\r\n:loop\r\nif \"%~1\"==\"\" goto done\r\nif /i \"%~x1\"==\".mkv\" set \"VID=%~n1\"\r\nif /i \"%~x1\"==\".mp4\" set \"VID=%~n1\"\r\nshift\r\ngoto loop\r\n:done\r\necho %* | findstr /C:\"format=duration\" >nul\r\nif not errorlevel 1 goto duration\r\necho %* | findstr /C:\".subsync-softsub-\" >nul\r\nif not errorlevel 1 goto postprobe\r\necho %* | findstr /C:\"width,height,codec_name\" >nul\r\nif not errorlevel 1 goto fingerprint\r\ntype \"%TOOLS%%VID%.probe.json\"\r\ngoto :eof\r\n:fingerprint\r\necho {\"streams\":[{\"width\":1920,\"height\":1080,\"codec_name\":\"h264\"}]}\r\ngoto :eof\r\n:postprobe\r\nif exist \"%TOOLS%%VID%.postprobe.json\" type \"%TOOLS%%VID%.postprobe.json\"\r\ngoto :eof\r\n:duration\r\nif exist \"%TOOLS%%VID%.duration\" type \"%TOOLS%%VID%.duration\"\r\nexit /b 0\r\n";
 
 /// ffprobe شمارنده — هر فراخوانی را در `probe_calls.txt` ثبت و به probe اصلی
 /// واگذار می‌کند؛ برای سنجش تعداد کاندیداهای بررسی‌شده در کشف بین‌فایلی.
@@ -1424,6 +1424,143 @@ fn hardsub_confirmed_skips_download_and_preserves_source() {
     assert_eq!(run.summary.counts.provider_downloaded, 0);
     assert!(run.summary.staged_paths.is_empty());
     assert_eq!(h.video_bytes(&video), before);
+}
+
+/// بهینه‌سازی گروهی: پس از دو تأیید مستقل در یک گروه انتشارِ قطعی،
+/// آیتم‌های بعدی همان گروه از تصمیم گروهی استفاده می‌کنند و provenance آن‌ها
+/// `group` است — نه ادعای OCR مستقل.
+#[test]
+fn hardsub_confirmed_group_skips_repeated_ocr_for_later_episodes() {
+    let h = Harness::new("hardsub-group-opt");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("persian");
+
+    let names = [
+        "Show.S01E01.1080p.WEB-DL.x264-GalaxyRG.mkv",
+        "Show.S01E02.1080p.WEB-DL.x264-GalaxyRG.mkv",
+        "Show.S01E03.1080p.WEB-DL.x264-GalaxyRG.mkv",
+        "Show.S01E04.1080p.WEB-DL.x264-GalaxyRG.mkv",
+    ];
+    let mut videos = Vec::new();
+    for name in names {
+        let video = h.video(name);
+        h.probe_json(&video, JSON_NONE);
+        h.probe_duration(&video, 40.0);
+        videos.push(video);
+    }
+    let before: Vec<Vec<u8>> = videos.iter().map(|v| h.video_bytes(v)).collect();
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert_eq!(run.summary.counts.hardsubbed, 4);
+    assert_eq!(run.summary.counts.downloaded, 0);
+    for (index, video) in videos.iter().enumerate() {
+        assert!(matches!(run.outcome(video), ItemOutcome::Hardsubbed));
+        let provenance = run.artifacts(video).hardsub_provenance.as_deref();
+        if index < 2 {
+            assert_eq!(provenance, Some("ocr"), "دو نمونهٔ اول باید مستقل باشند");
+        } else {
+            assert_eq!(
+                provenance,
+                Some("group"),
+                "آیتم‌های بعدی باید با تصمیم گروهی و بدون ادعای OCR جدا ثبت شوند"
+            );
+        }
+        assert_eq!(&h.video_bytes(video), &before[index]);
+    }
+}
+
+/// گروه دیگر (برچسب انتشار متفاوت) هرگز از تصمیم گروه اول استفاده نمی‌کند.
+#[test]
+fn hardsub_group_decision_does_not_cross_release_groups() {
+    let h = Harness::new("hardsub-group-cross");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("persian");
+
+    let names = [
+        "Show.S01E01.1080p.WEB-DL.x264-GalaxyRG.mkv",
+        "Show.S01E02.1080p.WEB-DL.x264-GalaxyRG.mkv",
+        "Show.S01E03.1080p.WEB-DL.x264-OtherGroup.mkv",
+    ];
+    let mut videos = Vec::new();
+    for name in names {
+        let video = h.video(name);
+        h.probe_json(&video, JSON_NONE);
+        h.probe_duration(&video, 40.0);
+        videos.push(video);
+    }
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.counts.hardsubbed, 3);
+    assert_eq!(
+        run.artifacts(&videos[2]).hardsub_provenance.as_deref(),
+        Some("ocr"),
+        "گروه انتشار متفاوت باید مستقلاً OCR شود"
+    );
+}
+
+/// نام‌های بدون هویت گروهیِ کافی (بدون برچسب گروه/امضای فنی) هرگز گروه‌بندی
+/// نمی‌شوند؛ حتی اگر دو ویدیو پشت سر هم مثبت باشند.
+#[test]
+fn hardsub_ambiguous_names_never_use_group_decision() {
+    let h = Harness::new("hardsub-group-ambiguous");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("persian");
+
+    let names = ["Show.S01E10.mkv", "Show.S01E11.mkv", "Show.S01E12.mkv"];
+    let mut videos = Vec::new();
+    for name in names {
+        let video = h.video(name);
+        h.probe_json(&video, JSON_NONE);
+        h.probe_duration(&video, 40.0);
+        videos.push(video);
+    }
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.counts.hardsubbed, 3);
+    for video in &videos {
+        assert_eq!(
+            run.artifacts(video).hardsub_provenance.as_deref(),
+            Some("ocr"),
+            "هویت مبهم باید به OCR مستقل برگردد"
+        );
+    }
 }
 
 #[test]

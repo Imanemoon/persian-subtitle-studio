@@ -13,7 +13,7 @@ import { usePipeline } from "../../hooks/usePipeline";
 import { useHardsub } from "../../hooks/useHardsub";
 import { useTaskFocus } from "../../hooks/useTaskFocus";
 import { friendlyStageLabel } from "../../lib/pipeline";
-import { faNum } from "../../lib/format";
+import { formatNumber } from "../../lib/format";
 import type { PageId } from "../../types";
 
 type DockTone = "running" | "success" | "warning" | "danger";
@@ -91,7 +91,7 @@ export function TaskDock({
         title: "پردازش در جریان است",
         detail:
           snapshot.total > 1
-            ? `${faNum(snapshot.completed)} از ${faNum(snapshot.total)} — ${faNum(percent)}٪`
+            ? `${formatNumber(snapshot.completed)} از ${formatNumber(snapshot.total)} — ${formatNumber(percent)}٪`
             : friendlyStageLabel(snapshot.stage),
         tone: "running",
         running: true,
@@ -122,7 +122,7 @@ export function TaskDock({
           : summary.status === "cancelled"
             ? "پردازش متوقف شد"
             : hardsub > 0 && ready === 0 && attention === 0
-              ? "زیرنویس فارسی چسبیده به تصویر پیدا شد"
+              ? "هاردساب در ویدیوها پیدا شد"
               : hardsub > 0
                 ? "پردازش با چند مورد تمام شد"
                 : attention > 0
@@ -134,11 +134,11 @@ export function TaskDock({
         title,
         detail:
           hardsub > 0
-            ? `${faNum(hardsub)} ویدیو دارای زیرنویس حک‌شده${attention > 0 ? ` و ${faNum(attention)} مورد نیازمند بررسی` : ""}؛ فایل اصلی دست‌نخورده است.`
+            ? `${formatNumber(hardsub)} ویدیو دارای هاردساب${attention > 0 ? ` و ${formatNumber(attention)} مورد نیازمند بررسی` : ""}؛ فایل اصلی دست‌نخورده است.`
             : tone === "success"
               ? "همهٔ ویدیوها بدون خطا آماده یا سینک شدند."
               : attention > 0
-                ? `${faNum(attention)} مورد نیازمند بررسی — فایل اصلی دست‌نخورده است.`
+                ? `${formatNumber(attention)} مورد نیازمند بررسی — فایل اصلی دست‌نخورده است.`
                 : "همهٔ ویدیوها بدون خطا آماده یا سینک شدند.",
         tone,
         running: false,
@@ -160,7 +160,7 @@ export function TaskDock({
         key: `hardsub-run:${hardsub.snapshot.runId}`,
         icon: <Film className="size-4 shrink-0 text-sky-400" />,
         title: "هاردساب در جریان است",
-        detail: `${faNum(hardsub.snapshot.completed)} از ${faNum(hardsub.snapshot.total)} — ${faNum(percent)}٪`,
+        detail: `${formatNumber(hardsub.snapshot.completed)} از ${formatNumber(hardsub.snapshot.total)} — ${formatNumber(percent)}٪`,
         tone: "running",
         running: true,
         autoDismiss: false,
@@ -228,7 +228,7 @@ export function TaskDock({
         title: "افزودن زیرنویس همراه",
         detail:
           softsubTask.total > 0
-            ? `${faNum(softsubTask.current)} از ${faNum(softsubTask.total)}`
+            ? `${formatNumber(softsubTask.current)} از ${formatNumber(softsubTask.total)}`
             : "در جریان…",
         tone: "running",
         running: true,

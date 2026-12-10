@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { Button } from "../ui";
 import { api } from "../../lib/api";
-import { faNum } from "../../lib/format";
+import { formatNumber } from "../../lib/format";
 import { fileBaseName } from "../../lib/videoFiles";
 import {
   isHardsubEligible,
@@ -140,7 +140,7 @@ export function ResultsList({
                     {group.showName}
                   </h3>
                   <p className="mt-0.5 text-[11px] text-ink-3">
-                    {seasonLabel(group.season)} · {faNum(group.episodes.length)} قسمت
+                    {seasonLabel(group.season)} · {formatNumber(group.episodes.length)} قسمت
                   </p>
                 </div>
               </div>
@@ -312,7 +312,7 @@ function ResultRow({
               event.preventDefault();
             }}
             onChange={onToggleHardsub}
-            aria-label={`انتخاب ${item.videoFileName} برای زیرنویس روی تصویر`}
+            aria-label={`انتخاب ${item.videoFileName} برای هاردساب`}
           />
         )}
 
@@ -470,7 +470,7 @@ function ResultRow({
                 title="حک کردن زیرنویس داخل تصویر — خروجی فایل جدید کنار ویدیو"
               >
                 <Film className="size-3.5" />
-                زیرنویس روی تصویر
+                هاردساب
               </Button>
             )}
             {!runActive && redoEligible && (
@@ -490,6 +490,15 @@ function ResultRow({
             )}
           </div>
           {detail && <p className="text-[11px] leading-5 text-ink-3">{detail}</p>}
+          {item.hardsubProvenance === "group" && (
+            <p
+              data-testid="hardsub-group-provenance"
+              className="text-[11px] leading-5 text-ink-3"
+            >
+              این نتیجه از الگوی تأییدشدهٔ همان گروه انتشار به دست آمده است، نه OCR
+              مستقل همین ویدیو.
+            </p>
+          )}
           {reason && <p className="text-[11px] leading-5 text-ink-3">{reason}</p>}
           {item.importedSubtitle && (
             <p

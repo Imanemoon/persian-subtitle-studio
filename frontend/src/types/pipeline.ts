@@ -127,6 +127,8 @@ export interface ItemArtifacts {
   providerSearch?: ProviderSearchArtifact;
   /** رکورد تلاش‌های سینک — هر استراتژی با وضعیت و آفستش */
   syncAttempts?: SyncAttemptRecord[];
+  /** منشأ تشخیص هاردساب: ocr = تأیید مستقل همین ویدیو، group = تصمیم معتبر گروه */
+  hardsubProvenance?: "ocr" | "group" | string;
   /** نتیجهٔ تطبیق زیرنویس ارائه‌شده توسط کاربر */
   importedSubtitle?: {
     status: "matched" | "ambiguous";

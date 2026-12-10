@@ -12,6 +12,7 @@
 pub mod burn;
 pub mod detect;
 pub mod encoder;
+pub mod grouping;
 pub mod plan;
 pub mod types;
 pub mod typography;

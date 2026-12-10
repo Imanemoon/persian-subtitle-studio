@@ -10,7 +10,7 @@ import {
 import { Button, Modal } from "../ui";
 import { api } from "../../lib/api";
 import { fileBaseName } from "../../lib/videoFiles";
-import { faNum } from "../../lib/format";
+import { formatNumber } from "../../lib/format";
 import type { OpsProgress } from "../../types";
 
 /** kind رویدادهای بک‌اند — قرینهٔ SOFTSUB_ADD_EVENT_KIND */
@@ -134,7 +134,7 @@ export function SoftsubAddModal({
           {!running && (
             <Button variant="primary" onClick={() => void startDownload()}>
               <Download className="size-3.5" />
-              دانلود از SubSource ({faNum(paths.length)} مورد)
+              دانلود از SubSource ({formatNumber(paths.length)} مورد)
             </Button>
           )}
         </>
@@ -197,7 +197,7 @@ export function SoftsubAddModal({
         )}
         {doneCount > 0 && (
           <p className="text-xs text-emerald-300/90">
-            {faNum(doneCount)} مورد زیرنویس چسبیده گرفت.
+            {formatNumber(doneCount)} مورد زیرنویس چسبیده گرفت.
           </p>
         )}
 
@@ -238,7 +238,7 @@ export function SoftsubAddModal({
           >
             {listExpanded
               ? "نمایش کمتر"
-              : `نمایش همهٔ ${faNum(paths.length)} مورد`}
+              : `نمایش همهٔ ${formatNumber(paths.length)} مورد`}
           </button>
         )}
         {batch && (

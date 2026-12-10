@@ -162,34 +162,23 @@ impl SyncWorkspace {
     pub(crate) fn create(base: Option<&Path>) -> Result<SyncWorkspace, String> {
         let base = base
             .map(Path::to_path_buf)
-            .unwrap_or_else(std::env::temp_dir);
-        if let Err(e) = std::fs::create_dir_all(&base) {
-            return Err(format!("ساخت ریشهٔ workspace موقت: {e}"));
+            .unwrap_or_else(crate::temp_workspace::root);
+        let root = crate::temp_workspace::create_dir_in(&base, WORKSPACE_PREFIX)?;
+        let out_dir = root.join("out");
+        let log_dir = root.join("logs");
+        if let Err(e) = std::fs::create_dir(&out_dir) {
+            let _ = crate::temp_workspace::remove_owned_dir(&root, WORKSPACE_PREFIX);
+            return Err(format!("ساخت پوشهٔ خروجی workspace: {e}"));
         }
-        let mut last_error = String::new();
-        for _ in 0..8 {
-            let root = base.join(format!("{WORKSPACE_PREFIX}{}", cli::unique_token()));
-            if let Err(e) = std::fs::create_dir(&root) {
-                last_error = format!("ساخت workspace موقت: {e}");
-                continue;
-            }
-            let out_dir = root.join("out");
-            let log_dir = root.join("logs");
-            if let Err(e) = std::fs::create_dir(&out_dir) {
-                let _ = std::fs::remove_dir_all(&root);
-                return Err(format!("ساخت پوشهٔ خروجی workspace: {e}"));
-            }
-            if let Err(e) = std::fs::create_dir(&log_dir) {
-                let _ = std::fs::remove_dir_all(&root);
-                return Err(format!("ساخت پوشهٔ لاگ workspace: {e}"));
-            }
-            return Ok(SyncWorkspace {
-                root,
-                out_dir,
-                log_dir,
-            });
+        if let Err(e) = std::fs::create_dir(&log_dir) {
+            let _ = crate::temp_workspace::remove_owned_dir(&root, WORKSPACE_PREFIX);
+            return Err(format!("ساخت پوشهٔ لاگ workspace: {e}"));
         }
-        Err(last_error)
+        Ok(SyncWorkspace {
+            root,
+            out_dir,
+            log_dir,
+        })
     }
 
     /// نام کاندیدای خروجی — همان قرارداد نام نهایی آینده، داخل workspace موقت.

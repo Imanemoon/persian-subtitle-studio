@@ -1110,18 +1110,6 @@ fn fetch_staged_subtitle(
     Ok((staged, source.clone(), result.staging_paths))
 }
 
-/// پاک‌سازی ریشه‌های staging پس از مصرف — بهترین تلاش، خطا فقط لاگ.
-fn cleanup_staging(staging_paths: &[String]) {
-    for root in staging_paths {
-        if let Err(e) = std::fs::remove_dir_all(root) {
-            crate::logging::warn(
-                "subsource",
-                &format!("پاک‌سازی staging ناموفق بود ({}): {e}", root),
-            );
-        }
-    }
-}
-
 fn download_and_place_core(
     state: &AppState,
     video_path: &str,
@@ -1132,6 +1120,11 @@ fn download_and_place_core(
     let video = std::path::PathBuf::from(video_path);
     let (staged, source, staging_paths) =
         fetch_staged_subtitle(state, video_path, api_key, cancel, on_progress)?;
+    // هر خروجی (موفق یا خطا) ریشه‌های همین اجرا را پاک می‌کند.
+    let mut staging_guard = staging::StagingCleanupGuard::new();
+    for root in &staging_paths {
+        staging_guard.add(root);
+    }
     let placed = match staged {
         StagedSubtitle::Extracted(staged_srt) => {
             normalize_downloaded_subtitle_file(&staged_srt)?;
@@ -1143,7 +1136,6 @@ fn download_and_place_core(
             extract_from_staged_archive(state, &source, cancel, on_progress)?
         }
     };
-    cleanup_staging(&staging_paths);
     Ok(placed)
 }
 
@@ -1537,6 +1529,10 @@ pub fn reset_subtitle(
                     p.video_path = video_path.clone();
                     emit(&p.message);
                 })?;
+            let mut staging_guard = staging::StagingCleanupGuard::new();
+            for root in &staging_paths {
+                staging_guard.add(root);
+            }
 
             // ۳) جانمایی زیرنویس تازه هم‌نام ویدیو
             emit("جانمایی زیرنویس تازه…");
@@ -1569,7 +1565,6 @@ pub fn reset_subtitle(
                         .unwrap_or_default()
                 }
             };
-            cleanup_staging(&staging_paths);
             crate::logging::info(
                 "subsource",
                 &format!(

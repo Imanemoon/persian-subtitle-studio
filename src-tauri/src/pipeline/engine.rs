@@ -42,7 +42,7 @@ pub(crate) enum PipelineError {
 pub(crate) struct PipelineIo<'a> {
     /// بازیابی API key از مخزن کلید (همان `retrieve_api_key` در تولید).
     pub key_provider: &'a (dyn Fn() -> Result<Option<String>, String> + Send + Sync),
-    /// ریشهٔ staging دانلود — `None` = ریشهٔ volume (رفتار تولید).
+    /// ریشهٔ staging دانلود — `None` = فضای موقت واحد برنامه (رفتار تولید).
     pub staging_base: Option<&'a std::path::Path>,
     /// پوشهٔ مقصد گزارش batch — `None` = گزارش غیرفعال (تست‌ها بدون نیاز).
     pub report_dir: Option<&'a std::path::Path>,
@@ -398,6 +398,9 @@ pub(crate) fn run_pipeline_body(
     let mut counts = PipelineCounts::default();
     let mut warnings: Vec<String> = Vec::new();
     let mut staged_paths: Vec<String> = Vec::new();
+    // ریشه‌های staging این اجرا تا پایان فاز آرشیو زنده می‌مانند و در هر
+    // خروجی (موفق/ناموفق/لغو) توسط Drop پاک می‌شوند.
+    let mut staging_guard = crate::subsource::staging::StagingCleanupGuard::new();
     let mut items: Vec<ItemRuntime> = Vec::new();
 
     macro_rules! push_state {
@@ -459,6 +462,8 @@ pub(crate) fn run_pipeline_body(
         items.push(ItemRuntime {
             video_path: entry.path.clone(),
             video_file_name: entry.file_name.clone(),
+            show_name: entry.show_name.clone(),
+            season: entry.season,
             stage: PipelineStage::Scanning,
             stage_status: StageStatus::Done,
             outcome: None,
@@ -848,8 +853,8 @@ pub(crate) fn run_pipeline_body(
                 // متن را در RTL به‌هم می‌ریزد
                 control.set_message(format!(
                     "استخراج فایل {} از {} — {}",
-                    fa_num(p.current),
-                    fa_num(p.total),
+                    display_num(p.current),
+                    display_num(p.total),
                     p.video_path
                 ));
                 // callback در شروع مورد n-اُم می‌آید؛ n-1 مورد تمام شده است
@@ -1414,14 +1419,20 @@ pub(crate) fn run_pipeline_body(
     if !needer_idxs.is_empty() {
         control.set_stage(PipelineStage::DetectingHardsub);
         control.set_stage_progress(0, needer_idxs.len() as u32);
-        push_state!("بررسی زیرنویس فارسیِ حک‌شده در تصویر…");
+        push_state!("بررسی هاردساب فارسی در تصویر…");
+        let mut group_ffprobe: Option<PathBuf> = None;
         let detector = match (
             crate::commands::media::resolve_tool(state, "ffmpeg"),
             crate::commands::media::resolve_tool(state, "ffprobe"),
             crate::commands::media::resolve_tool(state, "tesseract"),
         ) {
             (Ok(ffmpeg), Ok(ffprobe), Ok(tesseract)) => {
-                crate::hardsub::detect::Detector::new(ffmpeg, ffprobe, tesseract).ok()
+                let detector =
+                    crate::hardsub::detect::Detector::new(ffmpeg, ffprobe.clone(), tesseract).ok();
+                if detector.is_some() {
+                    group_ffprobe = Some(ffprobe);
+                }
+                detector
             }
             _ => None,
         };
@@ -1430,9 +1441,39 @@ pub(crate) fn run_pipeline_body(
                 "pipeline",
                 "تشخیص خودکار HardSub در دسترس نیست؛ مسیر عادی ادامه می‌یابد",
             );
-            warnings
-                .push("تشخیص خودکار زیرنویس سوخته در دسترس نیست؛ پردازش عادی ادامه یافت.".into());
+            warnings.push("تشخیص خودکار هاردساب در دسترس نیست؛ پردازش عادی ادامه یافت.".into());
         }
+
+        // هویت گروه فقط با شواهد چندگانه: نام سریال/فصل + امضای فنی نام فایل
+        // (حداقل سه دسته و برچسب گروه) + اثر انگشت واقعی FFprobe. اگر هر بخش
+        // مبهم باشد، آیتم به‌صورت مستقل OCR می‌شود.
+        let mut group_keys: HashMap<usize, Option<crate::hardsub::grouping::GroupKey>> =
+            HashMap::new();
+        if let (Some(_), Some(ffprobe)) = (detector.as_ref(), group_ffprobe.as_ref()) {
+            for &i in &needer_idxs {
+                let video = PathBuf::from(&items[i].video_path);
+                let fingerprint = match crate::media::ffprobe::probe_video_fingerprint(
+                    ffprobe, &video, &cancel,
+                ) {
+                    Ok(value) => value,
+                    Err(crate::media::ffprobe::ProbeError::Cancelled) => {
+                        mark_all_cancelled(control);
+                        return Err(PipelineError::Cancelled);
+                    }
+                    Err(_) => None,
+                };
+                let key = fingerprint.and_then(|fingerprint| {
+                    crate::hardsub::grouping::group_key(
+                        items[i].show_name.as_deref(),
+                        items[i].season,
+                        &items[i].video_file_name,
+                        &fingerprint,
+                    )
+                });
+                group_keys.insert(i, key);
+            }
+        }
+        let mut group_tracker = crate::hardsub::grouping::GroupDecisionTracker::new();
         let total = needer_idxs.len() as u32;
         let mut done = 0u32;
         for &i in &needer_idxs {
@@ -1443,7 +1484,7 @@ pub(crate) fn run_pipeline_body(
             items[i].stage = PipelineStage::DetectingHardsub;
             items[i].stage_status = StageStatus::InProgress;
             control.set_current_file(Some(items[i].video_file_name.clone()));
-            control.set_message(format!("تشخیص زیرنویس سوخته: {}", items[i].video_file_name));
+            control.set_message(format!("تشخیص هاردساب: {}", items[i].video_file_name));
             emit_state(control, sink);
             emit_item(control, sink, &items[i]);
             let Some(detector) = detector.as_ref() else {
@@ -1454,7 +1495,61 @@ pub(crate) fn run_pipeline_body(
                 emit_state(control, sink);
                 continue;
             };
+
+            let group_key = group_keys.get(&i).and_then(|key| key.clone());
             let video = PathBuf::from(&items[i].video_path);
+            // تصمیم معتبر سطح گروه: دست‌کم دو تأیید مستقل در همین گروه و
+            // هیچ شاهد متناقضی. پیش از استفاده، یک تأیید سبک (دو لحظه/دو
+            // ناحیه) انجام می‌شود تا ویدیوی تمیزِ هم‌گروه به‌اشتباه هاردساب
+            // اعلام نشود؛ اگر شاهد سبک کافی نبود، OCR کامل ادامه می‌یابد.
+            if let Some(key) = group_key.as_ref() {
+                if group_tracker.can_use_group(key) {
+                    match detector.quick_group_confirm(&video, &cancel) {
+                        Ok(true) => {
+                            crate::logging::info(
+                                "pipeline",
+                                &format!(
+                                    "هاردساب از تصمیم گروه تأییدشده استفاده کرد — {}: {}",
+                                    items[i].video_file_name,
+                                    key.as_str()
+                                ),
+                            );
+                            items[i].outcome = Some(ItemOutcome::Hardsubbed);
+                            items[i].artifacts.hardsub_provenance = Some("group".into());
+                            items[i].stage_status = StageStatus::Done;
+                            counts.hardsubbed += 1;
+                            emit_item(control, sink, &items[i]);
+                            done += 1;
+                            control.set_stage_progress(done, total);
+                            emit_state(control, sink);
+                            continue;
+                        }
+                        Ok(false) => {
+                            crate::logging::info(
+                                "pipeline",
+                                &format!(
+                                    "شاهد سبک گروه برای {} کافی نبود؛ OCR کامل ادامه می‌یابد",
+                                    items[i].video_file_name
+                                ),
+                            );
+                        }
+                        Err(crate::hardsub::detect::DetectError::Cancelled) => {
+                            mark_all_cancelled(control);
+                            return Err(PipelineError::Cancelled);
+                        }
+                        Err(err) => {
+                            crate::logging::warn(
+                                "pipeline",
+                                &format!(
+                                    "تأیید سبک گروه برای {} ناموفق بود؛ OCR کامل ادامه می‌یابد: {err:?}",
+                                    items[i].video_file_name
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+
             match detector.detect(&video, &cancel) {
                 Ok(evidence) if evidence.confirmed => {
                     crate::logging::info(
@@ -1465,8 +1560,12 @@ pub(crate) fn run_pipeline_body(
                         ),
                     );
                     items[i].outcome = Some(ItemOutcome::Hardsubbed);
+                    items[i].artifacts.hardsub_provenance = Some("ocr".into());
                     items[i].stage_status = StageStatus::Done;
                     counts.hardsubbed += 1;
+                    if let Some(key) = group_key.as_ref() {
+                        group_tracker.record_confirmed(key);
+                    }
                 }
                 Ok(evidence) => {
                     if evidence.frames_with_persian == 0
@@ -1488,6 +1587,9 @@ pub(crate) fn run_pipeline_body(
                             ),
                         );
                     }
+                    if let Some(key) = group_key.as_ref() {
+                        group_tracker.record_non_confirmed(key);
+                    }
                     items[i].stage_status = StageStatus::Done;
                 }
                 Err(crate::hardsub::detect::DetectError::Cancelled) => {
@@ -1502,6 +1604,9 @@ pub(crate) fn run_pipeline_body(
                             items[i].video_file_name
                         ),
                     );
+                    if let Some(key) = group_key.as_ref() {
+                        group_tracker.record_non_confirmed(key);
+                    }
                     items[i].stage_status = StageStatus::Done;
                 }
             }
@@ -1585,6 +1690,9 @@ pub(crate) fn run_pipeline_body(
                         );
                         control.set_staged_paths(result.staging_paths.clone());
                         staged_paths.extend(result.staging_paths.iter().cloned());
+                        for root in &result.staging_paths {
+                            staging_guard.add(root);
+                        }
                         counts.downloaded += result.staged as u64;
                         for skipped in &result.skipped {
                             if let Some(rt) = items
@@ -1991,8 +2099,8 @@ pub(crate) fn run_pipeline_body(
                     // پیام وضعیت فارسی و کاربر-محور — جزئیات منبع در ردیف آیتم
                     control.set_message(format!(
                         "جست‌وجوی زیرنویس از منبع {} از {}…",
-                        fa_num(pi as u64 + 1),
-                        fa_num(ranked.len() as u64)
+                        display_num(pi as u64 + 1),
+                        display_num(ranked.len() as u64)
                     ));
                     let started = Instant::now();
                     let outcome = match provider.as_str() {
@@ -2720,18 +2828,9 @@ pub(crate) fn run_pipeline_body(
 // helperها
 // ---------------------------------------------------------------------
 
-/// ارقام فارسی برای پیام‌ها — ارقام لاتین در متن RTL کنار مسیر، ترتیب نمایش
-/// را به‌هم می‌ریزند (bidi)؛ ارقام فارسی جهت‌خنثی‌اند و متن را سالم نگه می‌دارند.
-fn fa_num(value: u64) -> String {
-    let fa: &[char; 10] = &['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
-    value
-        .to_string()
-        .chars()
-        .map(|c| match c {
-            '0'..='9' => fa[c as usize - '0' as usize],
-            other => other,
-        })
-        .collect()
+/// همهٔ اعداد نمایشی با ارقام لاتین — سیاست واحد UI.
+fn display_num(value: u64) -> String {
+    value.to_string()
 }
 
 fn resolve_all_tools(state: &AppState) -> HashMap<&'static str, Option<PathBuf>> {

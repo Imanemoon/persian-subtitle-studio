@@ -6,7 +6,7 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { Button } from "../ui";
-import { faNum } from "../../lib/format";
+import { formatNumber } from "../../lib/format";
 
 export interface ActiveScan {
   folderName: string;
@@ -185,13 +185,13 @@ function ScanStatus({ scan }: { scan: ActiveScan }) {
         شناسایی ویدیوها در «{scan.folderName}»
         {scan.total > 1 && (
           <span className="text-ink-3">
-            ({faNum(scan.index)} از {faNum(scan.total)})
+            ({formatNumber(scan.index)} از {formatNumber(scan.total)})
           </span>
         )}
       </span>
       {scan.videosFound !== null && (
         <span className="text-ink-3">
-          {faNum(scan.videosFound)} ویدیو تا این لحظه
+          {formatNumber(scan.videosFound)} ویدیو تا این لحظه
         </span>
       )}
       <button
@@ -208,8 +208,8 @@ function ScanStatus({ scan }: { scan: ActiveScan }) {
 }
 
 function scanLabel(scan: ActiveScan): string {
-  const position = scan.total > 1 ? ` (${faNum(scan.index)} از ${faNum(scan.total)})` : "";
+  const position = scan.total > 1 ? ` (${formatNumber(scan.index)} از ${formatNumber(scan.total)})` : "";
   const found =
-    scan.videosFound !== null ? ` — ${faNum(scan.videosFound)} ویدیو` : "";
+    scan.videosFound !== null ? ` — ${formatNumber(scan.videosFound)} ویدیو` : "";
   return `شناسایی «${scan.folderName}»${position}${found}`;
 }

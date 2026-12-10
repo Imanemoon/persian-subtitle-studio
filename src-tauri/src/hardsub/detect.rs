@@ -7,31 +7,37 @@
 //! دو ناحیهٔ احتمالی زیرنویس، آستانهٔ اطمینان و شرط «حداقل دو متن متفاوت».
 //! اگر شاهد کافی نباشد، نتیجه منفی است و pipeline عادی ادامه می‌یابد.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
 /// تعداد خوشه‌های زمانی نمونه‌گیری در طول ویدیو.
-pub const SAMPLE_CLUSTERS: usize = 6;
+pub const SAMPLE_CLUSTERS: usize = 8;
 /// دو فریم با فاصلهٔ کوتاه در هر خوشه؛ برای اثبات پایداری موقت.
 pub const FRAMES_PER_CLUSTER: usize = 2;
 /// فاصلهٔ فریم دوم هر خوشه (ثانیه).
 pub const CLUSTER_FRAME_GAP: f64 = 0.5;
 /// حداقل خوشهٔ تأییدشده برای نتیجهٔ مثبت.
-pub const MIN_CONFIRMED_CLUSTERS: usize = 2;
+pub const MIN_CONFIRMED_CLUSTERS: usize = 1;
 /// حداقل تعداد فریم دارای متن فارسی.
 pub const MIN_FRAMES_WITH_PERSIAN: usize = 3;
+/// حداقل خوشه‌های دارای متن فارسی (تداوم موقت) — حتی بدون جفت هندسی کامل.
+pub const MIN_CLUSTERS_WITH_TEXT: usize = 2;
 /// حداقل تعداد گروه متنی متفاوت (ضد تابلو/نوشتهٔ ثابت صحنه).
 pub const MIN_DISTINCT_TEXTS: usize = 2;
 pub const MIN_PERSIAN_LETTERS: usize = 4;
 pub const MIN_PERSIAN_WORDS: usize = 2;
 pub const MIN_PERSIAN_RATIO: f64 = 0.65;
 pub const MIN_LINE_CONFIDENCE: f64 = 55.0;
-pub const MIN_BEST_CONFIDENCE: f64 = 60.0;
+/// کف پذیرش خطوط کم‌اطمینان اما متنیِ قوی (فونت‌های چسبیده/نستعلیق).
+pub const MIN_LINE_CONFIDENCE_WEAK: f64 = 20.0;
+pub const MIN_WEAK_PERSIAN_LETTERS: usize = 8;
+pub const MIN_WEAK_TEXT_CHARS: usize = 12;
+pub const MIN_BEST_CONFIDENCE: f64 = 25.0;
 pub const MIN_TEXT_SIMILARITY: f64 = 0.55;
 
 const OCR_TIMEOUT: Duration = Duration::from_secs(20);
@@ -49,6 +55,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub enum Band {
     Bottom,
     Middle,
+    Top,
 }
 
 impl Band {
@@ -56,6 +63,7 @@ impl Band {
         match self {
             Band::Bottom => "bottom",
             Band::Middle => "middle",
+            Band::Top => "top",
         }
     }
 }
@@ -89,6 +97,7 @@ pub struct HardSubEvidence {
     pub frames_sampled: usize,
     pub frames_with_persian: usize,
     pub confirmed_clusters: usize,
+    pub clusters_with_text: usize,
     pub distinct_texts: usize,
     pub best_confidence: f64,
     pub reason: String,
@@ -143,6 +152,28 @@ impl OcrEngine {
         output_base: &Path,
         cancel: &AtomicBool,
     ) -> Result<Option<OcrCandidate>, DetectError> {
+        self.read_image_variant(image, output_base, cancel, 6, false)
+    }
+
+    /// تلاش دومِ سبک برای تصاویر سخت: PSM 7 (یک خط) + thresholding جایگزین.
+    /// فقط وقتی اجرا می‌شود که تلاش اصلی کاندیدایی نداشته باشد.
+    fn read_image_fallback(
+        &self,
+        image: &Path,
+        output_base: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Option<OcrCandidate>, DetectError> {
+        self.read_image_variant(image, output_base, cancel, 7, true)
+    }
+
+    fn read_image_variant(
+        &self,
+        image: &Path,
+        output_base: &Path,
+        cancel: &AtomicBool,
+        psm: u8,
+        alternate_threshold: bool,
+    ) -> Result<Option<OcrCandidate>, DetectError> {
         let mut cmd = Command::new(&self.tesseract);
         cmd.arg(image)
             .arg(output_base)
@@ -154,23 +185,21 @@ impl OcrEngine {
                 "--oem",
                 "1",
                 "--psm",
-                "6",
+                &psm.to_string(),
                 "-c",
                 "tessedit_create_tsv=1",
                 "-c",
-                "tessedit_create_txt=1",
-                "-c",
                 "preserve_interword_spaces=1",
             ]);
+        if alternate_threshold {
+            cmd.args(["-c", "thresholding_method=1"]);
+        }
         run_process(&mut cmd, OCR_TIMEOUT, cancel)?;
 
-        let txt_path = output_base.with_extension("txt");
         let tsv_path = output_base.with_extension("tsv");
-        let text = std::fs::read_to_string(&txt_path)
-            .map_err(|e| DetectError::Failed(format!("خواندن خروجی OCR ناموفق بود: {e}")))?;
         let tsv = std::fs::read_to_string(&tsv_path)
             .map_err(|e| DetectError::Failed(format!("خواندن TSV OCR ناموفق بود: {e}")))?;
-        Ok(best_candidate(&text, &tsv))
+        Ok(best_candidate(&tsv))
     }
 }
 
@@ -203,6 +232,168 @@ impl Detector {
         })
     }
 
+    /// تأیید سبک برای تصمیم سطح گروه: فقط دو لحظهٔ دور از هم، دو ناحیه، و
+    /// شرط «دو متن متفاوت». اگر شاهد کافی نبود `Ok(false)` برمی‌گردد تا
+    /// مسیر کامل OCR (و رد/تأیید مستقل) ادامه یابد. این متد هرگز به‌تنهایی
+    /// هاردساب را قطعی نمی‌کند؛ فقط اجازهٔ استفاده از تصمیم گروه را می‌دهد.
+    pub fn quick_group_confirm(
+        &self,
+        video: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<bool, DetectError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(DetectError::Cancelled);
+        }
+        let duration = crate::media::ffprobe::probe_duration(&self.ffprobe, video, cancel)
+            .map_err(|e| DetectError::Failed(format!("خواندن مدت ویدیو ناموفق بود: {e:?}")))?
+            .ok_or_else(|| DetectError::Unavailable("مدت ویدیو برای نمونه‌گیری مشخص نشد".into()))?;
+        if duration < 4.0 {
+            return Ok(false);
+        }
+        let workspace = TempWorkspace::new()?;
+        let mut texts = Vec::new();
+        // چهار لحظهٔ پراکنده؛ دو متن متفاوت برای عبور از گیت تابلو/نوشتهٔ ثابت.
+        for (index, fraction) in [0.2_f64, 0.4, 0.6, 0.8].into_iter().enumerate() {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(DetectError::Cancelled);
+            }
+            let time = (duration * fraction).clamp(0.8, duration - 1.0);
+            let stem = format!("quick{index}");
+            let bottom = workspace.path.join(format!("{stem}-bottom.png"));
+            let middle = workspace.path.join(format!("{stem}-middle.png"));
+            match self.extract_bands(video, time, &bottom, &middle, cancel) {
+                Ok(()) => {}
+                Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+                Err(_) => continue,
+            }
+            let mut best: Option<OcrCandidate> = None;
+            for (band, image) in [(Band::Bottom, &bottom), (Band::Middle, &middle)] {
+                let output_base = workspace.path.join(format!("{stem}-{}", band.label()));
+                match self.ocr.read_image(image, &output_base, cancel) {
+                    Ok(Some(mut candidate)) => {
+                        candidate.band = band;
+                        if best
+                            .as_ref()
+                            .map(|current| candidate_score(&candidate) > candidate_score(current))
+                            .unwrap_or(true)
+                        {
+                            best = Some(candidate);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+                    Err(_) => {}
+                }
+            }
+            if best.is_none() {
+                for (band, image) in [(Band::Bottom, &bottom), (Band::Middle, &middle)] {
+                    let output_base = workspace.path.join(format!("{stem}-{}-alt", band.label()));
+                    match self.ocr.read_image_fallback(image, &output_base, cancel) {
+                        Ok(Some(mut candidate)) => {
+                            candidate.band = band;
+                            best = Some(candidate);
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+                        Err(_) => {}
+                    }
+                }
+            }
+            if let Some(candidate) = best {
+                texts.push(normalize_text(&candidate.text));
+            }
+        }
+        if texts.len() < 2 {
+            return Ok(false);
+        }
+        Ok(count_text_groups(&texts) >= MIN_DISTINCT_TEXTS)
+    }
+
+    /// نمونه‌گیری و OCR یک فریم (دو ناحیهٔ اصلی + fallbackهای سبک).
+    fn ocr_frame(
+        &self,
+        video: &Path,
+        time: f64,
+        stem: &str,
+        workspace: &TempWorkspace,
+        cancel: &AtomicBool,
+        allow_fallback: bool,
+    ) -> Result<(Option<OcrCandidate>, Option<String>), DetectError> {
+        let bottom = workspace.path.join(format!("{stem}-bottom.png"));
+        let middle = workspace.path.join(format!("{stem}-middle.png"));
+        match self.extract_bands(video, time, &bottom, &middle, cancel) {
+            Ok(()) => {}
+            Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+            Err(err) => return Ok((None, Some(format!("{err:?}")))),
+        }
+
+        let mut best: Option<OcrCandidate> = None;
+        let mut last_error = None;
+        for (band, image) in [(Band::Bottom, &bottom), (Band::Middle, &middle)] {
+            let output_base = workspace.path.join(format!("{stem}-{}", band.label()));
+            match self.ocr.read_image(image, &output_base, cancel) {
+                Ok(Some(mut candidate)) => {
+                    candidate.band = band;
+                    if best
+                        .as_ref()
+                        .map(|current| candidate_score(&candidate) > candidate_score(current))
+                        .unwrap_or(true)
+                    {
+                        best = Some(candidate);
+                    }
+                }
+                Ok(None) => {}
+                Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+                Err(err) => last_error = Some(format!("{err:?}")),
+            }
+        }
+
+        // تلاش دوم فقط برای تصاویر سخت (PSM 7 + threshold جایگزین).
+        if allow_fallback && best.is_none() {
+            for (band, image) in [(Band::Bottom, &bottom), (Band::Middle, &middle)] {
+                let output_base = workspace.path.join(format!("{stem}-{}-alt", band.label()));
+                match self.ocr.read_image_fallback(image, &output_base, cancel) {
+                    Ok(Some(mut candidate)) => {
+                        candidate.band = band;
+                        if best
+                            .as_ref()
+                            .map(|current| candidate_score(&candidate) > candidate_score(current))
+                            .unwrap_or(true)
+                        {
+                            best = Some(candidate);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+                    Err(err) => last_error = Some(format!("{err:?}")),
+                }
+            }
+        }
+
+        // ناحیهٔ بالای فریم — فقط اگر دو ناحیهٔ اصلی نتیجه‌ای نداشتند.
+        if allow_fallback && best.is_none() {
+            let top = workspace.path.join(format!("{stem}-top.png"));
+            match self.extract_top_band(video, time, &top, cancel) {
+                Ok(()) => {
+                    let output_base = workspace.path.join(format!("{stem}-top"));
+                    match self.ocr.read_image(&top, &output_base, cancel) {
+                        Ok(Some(mut candidate)) => {
+                            candidate.band = Band::Top;
+                            best = Some(candidate);
+                        }
+                        Ok(None) => {}
+                        Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+                        Err(err) => last_error = Some(format!("{err:?}")),
+                    }
+                }
+                Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+                Err(_) => {}
+            }
+        }
+        Ok((best, last_error))
+    }
+
     pub fn detect(
         &self,
         video: &Path,
@@ -226,60 +417,27 @@ impl Detector {
             Vec::with_capacity(SAMPLE_CLUSTERS);
 
         for cluster in 0..SAMPLE_CLUSTERS {
-            let fraction = 0.1 + cluster as f64 * 0.15;
+            // پوشش یکنواخت‌تر از ابتدا تا انتهای ویدیو (۸ خوشه).
+            let fraction = 0.06 + cluster as f64 * 0.12;
             let base = (duration * fraction).clamp(0.8, duration - 1.0);
             let mut frame_candidates: Vec<Option<OcrCandidate>> = Vec::new();
-            for frame in 0..FRAMES_PER_CLUSTER {
+            let mut times: Vec<f64> = (0..FRAMES_PER_CLUSTER)
+                .map(|frame| (base + frame as f64 * CLUSTER_FRAME_GAP).min(duration - 0.1))
+                .collect();
+            // اگر دو فریم اول جفت پایدار نساختند، یک فریم سوم در فاصلهٔ
+            // کوتاه‌تر امتحان می‌شود تا زیرنویسِ کوتاه/متغیر از دست نرود.
+            times.push((base + 1.0).min(duration - 0.1));
+            let mut pair = None;
+            for (frame, time) in times.iter().enumerate() {
                 if cancel.load(Ordering::SeqCst) {
                     return Err(DetectError::Cancelled);
                 }
-                let time = (base + frame as f64 * CLUSTER_FRAME_GAP).min(duration - 0.1);
                 let stem = format!("c{cluster}-f{frame}");
-                let bottom = workspace.path.join(format!("{stem}-bottom.png"));
-                let middle = workspace.path.join(format!("{stem}-middle.png"));
-                match self.extract_bands(video, time, &bottom, &middle, cancel) {
-                    Ok(()) => {}
-                    Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
-                    Err(err) => {
-                        samples.push(SampleEvidence {
-                            cluster,
-                            frame,
-                            text: None,
-                            confidence: 0.0,
-                            top: 0,
-                            height: 0,
-                            width: 0,
-                            band: None,
-                            error: Some(format!("{err:?}")),
-                        });
-                        frame_candidates.push(None);
-                        continue;
-                    }
-                }
-
-                let mut best: Option<OcrCandidate> = None;
-                let mut last_error = None;
-                for (band, image) in [(Band::Bottom, &bottom), (Band::Middle, &middle)] {
-                    let output_base = workspace.path.join(format!("{stem}-{}", band.label()));
-                    match self.ocr.read_image(image, &output_base, cancel) {
-                        Ok(Some(mut candidate)) => {
-                            candidate.band = band;
-                            if best
-                                .as_ref()
-                                .map(|current| {
-                                    candidate_score(&candidate) > candidate_score(current)
-                                })
-                                .unwrap_or(true)
-                            {
-                                best = Some(candidate);
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
-                        Err(err) => last_error = Some(format!("{err:?}")),
-                    }
-                }
-
+                // بودجهٔ fallback محدود: فقط فریم اولِ خوشه‌های زوج؛ ویدیوهای
+                // تمیز بدون پنج OCR اضافی در هر فریم معطل نمی‌شوند.
+                let allow_fallback = frame == 0 && cluster % 2 == 0;
+                let (best, last_error) =
+                    self.ocr_frame(video, *time, &stem, &workspace, cancel, allow_fallback)?;
                 samples.push(SampleEvidence {
                     cluster,
                     frame,
@@ -292,14 +450,13 @@ impl Detector {
                     error: if best.is_none() { last_error } else { None },
                 });
                 frame_candidates.push(best);
-            }
-
-            let pair = match (frame_candidates.first(), frame_candidates.get(1)) {
-                (Some(Some(a)), Some(Some(b))) if a.band == b.band && geometry_similar(a, b) => {
-                    Some((a.clone(), b.clone()))
+                if frame + 1 >= FRAMES_PER_CLUSTER {
+                    pair = best_pair(&frame_candidates);
+                    if pair.is_some() {
+                        break;
+                    }
                 }
-                _ => None,
-            };
+            }
             cluster_best.push(pair);
         }
 
@@ -315,9 +472,10 @@ impl Detector {
         middle: &Path,
         cancel: &AtomicBool,
     ) -> Result<(), DetectError> {
+        // پوشش ۳۸٪ تا ۱۰۰٪ ارتفاع؛ هم زیرنویس‌های پایین و هم میانی/بالاتر.
         let filter = "[0:v]scale=1280:-2,split=2[b][m];\
-                      [b]crop=iw:ih*0.25:0:ih*0.75[bo];\
-                      [m]crop=iw:ih*0.25:0:ih*0.45[mo]";
+                      [b]crop=iw:ih*0.32:0:ih*0.68[bo];\
+                      [m]crop=iw:ih*0.34:0:ih*0.38[mo]";
         let mut cmd = Command::new(&self.ffmpeg);
         cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"])
             .args(["-ss", &format!("{time:.3}")])
@@ -332,6 +490,31 @@ impl Detector {
         if !bottom.is_file() || !middle.is_file() {
             return Err(DetectError::Failed(
                 "FFmpeg فریم‌های ناحیهٔ زیرنویس را نساخت".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// ناحیهٔ بالای فریم برای زیرنویس‌های غیرمعمول — فقط به‌عنوان fallback.
+    fn extract_top_band(
+        &self,
+        video: &Path,
+        time: f64,
+        top: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<(), DetectError> {
+        let filter = "[0:v]scale=1280:-2,crop=iw:ih*0.22:0:ih*0.06";
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"])
+            .args(["-ss", &format!("{time:.3}")])
+            .arg("-i")
+            .arg(video)
+            .args(["-vf", filter, "-frames:v", "1", "-y"])
+            .arg(top);
+        run_process(&mut cmd, EXTRACT_TIMEOUT, cancel)?;
+        if !top.is_file() {
+            return Err(DetectError::Failed(
+                "FFmpeg فریم ناحیهٔ بالای تصویر را نساخت".into(),
             ));
         }
         Ok(())
@@ -373,6 +556,28 @@ fn geometry_similar(a: &OcrCandidate, b: &OcrCandidate) -> bool {
     top_diff <= 34 && (0.5..=2.0).contains(&height_ratio)
 }
 
+/// بهترین جفت پایدار در یک خوشه — هر دو کاندیدا هم‌ناحیه و با هندسهٔ نزدیک.
+fn best_pair(candidates: &[Option<OcrCandidate>]) -> Option<(OcrCandidate, OcrCandidate)> {
+    let mut best: Option<(OcrCandidate, OcrCandidate)> = None;
+    let mut best_score = f64::MIN;
+    for i in 0..candidates.len() {
+        for j in (i + 1)..candidates.len() {
+            let (Some(a), Some(b)) = (&candidates[i], &candidates[j]) else {
+                continue;
+            };
+            if a.band != b.band || !geometry_similar(a, b) {
+                continue;
+            }
+            let score = candidate_score(a) + candidate_score(b);
+            if score > best_score {
+                best_score = score;
+                best = Some((a.clone(), b.clone()));
+            }
+        }
+    }
+    best
+}
+
 /// ارزیابی شواهد؛ جدا از فرایندها تا قابل تست باشد.
 fn evaluate(
     samples: &[SampleEvidence],
@@ -381,31 +586,53 @@ fn evaluate(
     let frames_sampled = samples.len();
     let frames_with_persian = samples.iter().filter(|s| s.text.is_some()).count();
     let confirmed_clusters = cluster_best.iter().filter(|p| p.is_some()).count();
+    let clusters_with_text = samples
+        .iter()
+        .filter(|s| s.text.is_some())
+        .map(|s| s.cluster)
+        .collect::<BTreeSet<_>>()
+        .len();
     let best_confidence = samples.iter().map(|s| s.confidence).fold(0.0_f64, f64::max);
 
-    let mut cluster_texts: Vec<String> = Vec::new();
+    // تنوع متن فقط از شواهد پایدار سنجیده می‌شود:
+    // - هر دو متن یک جفت هندسیِ تأییدشده (تنوع OCR همان زیرنویس هم شاهد است)
+    // - هر متنی که در دست‌کم دو فریم دیده شده (تکرار واقعی، نه نویز یک‌فریمی)
+    // نویز یک‌فریمیِ ناحیهٔ بالا یا تابلوهای ثابت نمی‌توانند متن دوم بسازند.
+    let sample_texts: Vec<String> = samples
+        .iter()
+        .filter_map(|sample| sample.text.as_deref())
+        .map(normalize_text)
+        .filter(|text| !text.is_empty())
+        .collect();
+    let mut selected_texts: Vec<String> = Vec::new();
     for pair in cluster_best.iter().flatten() {
-        let best = if pair.0.confidence >= pair.1.confidence {
-            &pair.0
-        } else {
-            &pair.1
-        };
-        cluster_texts.push(normalize_text(&best.text));
+        selected_texts.push(normalize_text(&pair.0.text));
+        selected_texts.push(normalize_text(&pair.1.text));
     }
-    let distinct_texts = count_text_groups(&cluster_texts);
+    for (index, text) in sample_texts.iter().enumerate() {
+        if sample_texts.iter().enumerate().any(|(other, candidate)| {
+            other != index && text_similarity(text, candidate) >= MIN_TEXT_SIMILARITY
+        }) {
+            selected_texts.push(text.clone());
+        }
+    }
+    let distinct_texts = count_text_groups(&selected_texts);
 
     let confirmed = confirmed_clusters >= MIN_CONFIRMED_CLUSTERS
+        && clusters_with_text >= MIN_CLUSTERS_WITH_TEXT
         && frames_with_persian >= MIN_FRAMES_WITH_PERSIAN
         && distinct_texts >= MIN_DISTINCT_TEXTS
         && best_confidence >= MIN_BEST_CONFIDENCE;
 
     let reason = if confirmed {
         format!(
-            "متن فارسی پایدار در {confirmed_clusters} خوشه از {SAMPLE_CLUSTERS} و {distinct_texts} متن متفاوت دیده شد"
+            "متن فارسی پایدار در {clusters_with_text} خوشه از {SAMPLE_CLUSTERS} و {distinct_texts} متن متفاوت دیده شد"
         )
-    } else if confirmed_clusters < MIN_CONFIRMED_CLUSTERS {
+    } else if clusters_with_text < MIN_CLUSTERS_WITH_TEXT
+        || confirmed_clusters < MIN_CONFIRMED_CLUSTERS
+    {
         format!(
-            "شاهد پایدار کافی نبود ({confirmed_clusters} خوشهٔ تأییدشده از حداقل {MIN_CONFIRMED_CLUSTERS})"
+            "شاهد پایدار کافی نبود ({clusters_with_text} خوشهٔ دارای متن، {confirmed_clusters} جفت هندسی)"
         )
     } else if distinct_texts < MIN_DISTINCT_TEXTS {
         "متن فارسی در چند خوشه تکرار شد اما یکسان بود؛ احتمالاً نوشتهٔ ثابت صحنه است".into()
@@ -422,6 +649,7 @@ fn evaluate(
         frames_sampled,
         frames_with_persian,
         confirmed_clusters,
+        clusters_with_text,
         distinct_texts,
         best_confidence,
         reason,
@@ -445,25 +673,17 @@ fn count_text_groups(texts: &[String]) -> usize {
     groups.len()
 }
 
-fn best_candidate(txt: &str, tsv: &str) -> Option<OcrCandidate> {
+fn best_candidate(tsv: &str) -> Option<OcrCandidate> {
     let lines = parse_tsv(tsv);
-    let text_lines: Vec<&str> = txt
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
     let mut best: Option<OcrCandidate> = None;
-    for (index, line) in lines.iter().enumerate() {
-        let Some(raw_text) = text_lines.get(index) else {
-            continue;
-        };
-        let text = clean_text(raw_text);
+    for line in &lines {
+        let text = clean_text(&line.text);
         if !line_looks_like_subtitle(&text, line) {
             continue;
         }
         let candidate = OcrCandidate {
             text,
-            confidence: line.average_confidence(),
+            confidence: line.confidence_score(),
             top: line.top,
             height: line.height,
             width: line.width,
@@ -480,13 +700,15 @@ fn best_candidate(txt: &str, tsv: &str) -> Option<OcrCandidate> {
     best
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct LineBox {
     top: u32,
     height: u32,
     width: u32,
     conf_sum: f64,
     conf_count: u32,
+    max_confidence: f64,
+    text: String,
 }
 
 impl LineBox {
@@ -497,13 +719,20 @@ impl LineBox {
             self.conf_sum / self.conf_count as f64
         }
     }
+
+    /// Tesseract روی خطوط فارسیِ چسبیده/نستعلیق گاهی به چند واژه conf=0
+    /// می‌دهد؛ برای همین واژهٔ مطمئن‌ترین هم در امتیاز خط دیده می‌شود، اما
+    /// با وزن کمتر از میانگین تا نویز تک‌واژه‌ای غالب نشود.
+    fn confidence_score(&self) -> f64 {
+        self.average_confidence().max(self.max_confidence * 0.8)
+    }
 }
 
 fn parse_tsv(tsv: &str) -> Vec<LineBox> {
     let mut lines: BTreeMap<u32, LineBox> = BTreeMap::new();
     for row in tsv.lines().skip(1) {
         let fields: Vec<&str> = row.split('\t').collect();
-        if fields.len() < 11 {
+        if fields.len() < 12 {
             continue;
         }
         let Ok(level) = fields[0].parse::<u32>() else {
@@ -525,6 +754,8 @@ fn parse_tsv(tsv: &str) -> Vec<LineBox> {
                         width,
                         conf_sum: 0.0,
                         conf_count: 0,
+                        max_confidence: 0.0,
+                        text: String::new(),
                     },
                 );
             }
@@ -534,7 +765,17 @@ fn parse_tsv(tsv: &str) -> Vec<LineBox> {
                         if conf >= 0.0 {
                             line.conf_sum += conf;
                             line.conf_count += 1;
+                            if conf > line.max_confidence {
+                                line.max_confidence = conf;
+                            }
                         }
+                    }
+                    let word = fields[11].trim();
+                    if !word.is_empty() {
+                        if !line.text.is_empty() {
+                            line.text.push(' ');
+                        }
+                        line.text.push_str(word);
                     }
                 }
             }
@@ -567,12 +808,23 @@ fn line_looks_like_subtitle(text: &str, line: &LineBox) -> bool {
     if persian_words < MIN_PERSIAN_WORDS {
         return false;
     }
-    line.average_confidence() >= MIN_LINE_CONFIDENCE
+    let confidence = line.confidence_score();
+    if confidence >= MIN_LINE_CONFIDENCE {
+        return true;
+    }
+    // خطوط فارسیِ خوانده‌شده اما کم‌اطمینان فقط وقتی پذیرفته می‌شوند که
+    // شواهد متنی به‌تنهایی قوی باشند: طول کافی، چند واژه، فارسی غالب و عرض
+    // واقعی زیرنویس. قواعد خوشه/تداوم/تعداد متن در evaluate همچنان اعمال
+    // می‌شوند تا نوشتهٔ ثابت صحنه به هاردساب تبدیل نشود.
+    confidence >= MIN_LINE_CONFIDENCE_WEAK
+        && persian >= MIN_WEAK_PERSIAN_LETTERS
+        && text.chars().count() >= MIN_WEAK_TEXT_CHARS
+        && line.width >= 200
 }
 
 fn clean_text(text: &str) -> String {
     text.chars()
-        .filter(|c| !is_control_or_bidi(*c) && !is_arabic_diacritic(*c))
+        .filter(|c| !is_control_or_bidi(*c) && !is_arabic_diacritic(*c) && *c != '\u{0640}')
         .collect::<String>()
         .trim()
         .to_string()
@@ -742,13 +994,7 @@ struct TempWorkspace {
 
 impl TempWorkspace {
     fn new() -> Result<Self, DetectError> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("subsync-hardsub-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&path)
+        let path = crate::temp_workspace::create_dir("subsync-hardsub-")
             .map_err(|e| DetectError::Failed(format!("ساخت فضای موقت ناموفق بود: {e}")))?;
         Ok(Self { path })
     }
@@ -763,6 +1009,7 @@ impl Drop for TempWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn sample(cluster: usize, frame: usize, text: &str, conf: f64, top: u32) -> SampleEvidence {
         SampleEvidence {
@@ -829,6 +1076,8 @@ mod tests {
                 width: 600,
                 conf_sum: conf,
                 conf_count: 1,
+                max_confidence: conf,
+                text: text.into(),
             };
             assert!(
                 !line_looks_like_subtitle(text, &line),
@@ -845,8 +1094,43 @@ mod tests {
             width: 600,
             conf_sum: 82.0,
             conf_count: 1,
+            max_confidence: 82.0,
+            text: "سلام. حالت جطوره؟".into(),
         };
         assert!(line_looks_like_subtitle("سلام. حالت جطوره؟", &line));
+    }
+
+    #[test]
+    fn accepts_substantial_low_confidence_persian_line() {
+        // فونت‌های چسبیده/نستعلیق: چند واژهٔ conf=0 میانگین را پایین می‌آورد،
+        // اما max confidence و طول/تعداد واژه شاهد متنی کافی است.
+        let text = "لطفاً کدردرل بندد و چراغ را خاموش کن";
+        let line = LineBox {
+            top: 80,
+            height: 48,
+            width: 620,
+            conf_sum: 14.0,
+            conf_count: 4,
+            max_confidence: 30.0,
+            text: text.into(),
+        };
+        assert!(line_looks_like_subtitle(text, &line));
+    }
+
+    #[test]
+    fn rejects_low_confidence_short_or_weak_text() {
+        for text in ["سلام", "کر", "abc سلام"] {
+            let line = LineBox {
+                top: 80,
+                height: 40,
+                width: 180,
+                conf_sum: 10.0,
+                conf_count: 1,
+                max_confidence: 12.0,
+                text: text.into(),
+            };
+            assert!(!line_looks_like_subtitle(text, &line), "{text}");
+        }
     }
 
     #[test]
@@ -916,7 +1200,8 @@ mod tests {
         ];
         let evidence = evaluate(&samples, &clusters);
         assert!(evidence.confirmed, "{}", evidence.reason);
-        assert!(evidence.confirmed_clusters >= 2);
+        assert!(evidence.confirmed_clusters >= 1);
+        assert!(evidence.clusters_with_text >= 2);
         assert!(evidence.distinct_texts >= 2);
     }
 
@@ -950,6 +1235,9 @@ mod tests {
         assert_eq!(lines[0].top, 50);
         assert_eq!(lines[0].width, 600);
         assert!((lines[0].average_confidence() - 85.0).abs() < f64::EPSILON);
+        assert_eq!(lines[0].max_confidence, 90.0);
+        assert_eq!(lines[0].text, "سلام دنیا");
+        assert!(best_candidate(tsv).is_some());
     }
 
     #[cfg(windows)]
@@ -972,6 +1260,28 @@ mod tests {
             .map(|value| value != "0")
             .unwrap_or(true);
         assert_eq!(evidence.confirmed, expect_confirmed, "{evidence:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "real-world video: SUBSYNC_HARDSUB_VIDEO, SUBSYNC_FFMPEG, SUBSYNC_FFPROBE لازم است"]
+    fn real_quick_group_confirm_on_video() {
+        let video = std::env::var("SUBSYNC_HARDSUB_VIDEO").expect("video path");
+        let ffmpeg = PathBuf::from(std::env::var("SUBSYNC_FFMPEG").expect("ffmpeg path"));
+        let ffprobe = PathBuf::from(std::env::var("SUBSYNC_FFPROBE").expect("ffprobe path"));
+        let tesseract = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("tools")
+            .join("tesseract")
+            .join("tesseract.exe");
+        let detector = Detector::new(ffmpeg, ffprobe, tesseract).expect("detector");
+        let confirmed = detector
+            .quick_group_confirm(Path::new(&video), &AtomicBool::new(false))
+            .expect("quick confirm");
+        let expect_confirmed = std::env::var("SUBSYNC_HARDSUB_EXPECT")
+            .map(|value| value != "0")
+            .unwrap_or(true);
+        assert_eq!(confirmed, expect_confirmed);
     }
 
     #[cfg(windows)]
@@ -1054,6 +1364,50 @@ mod tests {
         assert!(candidate.text.contains("فارسی"), "{}", candidate.text);
         assert!(candidate.confidence >= MIN_LINE_CONFIDENCE);
         let _ = std::fs::remove_file(out.with_extension("txt"));
+        let _ = std::fs::remove_file(out.with_extension("tsv"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn real_tesseract_reads_nastaliq_fixture_with_weak_confidence() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let engine = OcrEngine::new(
+            manifest
+                .join("resources")
+                .join("tools")
+                .join("tesseract")
+                .join("tesseract.exe"),
+        )
+        .expect("bundled tesseract");
+        let image = manifest
+            .join("tests")
+            .join("fixtures")
+            .join("hardsub")
+            .join("persian_nastaliq.png");
+        let out = std::env::temp_dir().join(format!(
+            "subsync-ocr-nastaliq-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cancel = AtomicBool::new(false);
+        let candidate = engine
+            .read_image(&image, &out, &cancel)
+            .expect("OCR must run")
+            .expect("Nastaliq fixture must pass the weak-text gate");
+        assert!(
+            candidate
+                .text
+                .chars()
+                .filter(|c| is_persian_letter(*c))
+                .count()
+                >= MIN_WEAK_PERSIAN_LETTERS,
+            "{}",
+            candidate.text
+        );
+        assert!(candidate.confidence >= MIN_LINE_CONFIDENCE_WEAK);
         let _ = std::fs::remove_file(out.with_extension("tsv"));
     }
 

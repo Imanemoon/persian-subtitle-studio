@@ -75,9 +75,9 @@ describe("ResultsList", () => {
     renderList(items);
 
     expect(screen.getAllByText("Show")).toHaveLength(1);
-    expect(screen.getByText("فصل ۱ · ۳ قسمت")).toBeInTheDocument();
+    expect(screen.getByText("فصل 1 · 3 قسمت")).toBeInTheDocument();
     const episodes = screen.getAllByText(/^قسمت /).map((el) => el.textContent);
-    expect(episodes).toEqual(["قسمت ۱", "قسمت ۲", "قسمت ۳"]);
+    expect(episodes).toEqual(["قسمت 1", "قسمت 2", "قسمت 3"]);
     expect(screen.getAllByRole("button", { name: "پخش" })).toHaveLength(2);
   });
 

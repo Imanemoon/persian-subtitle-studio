@@ -1,14 +1,10 @@
-import { Clapperboard } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Clapperboard, X } from "lucide-react";
 import { useCinemaCorner } from "../../hooks/useCinemaCorner";
 import { CINEMA_CATEGORIES } from "../../content/cinema/categories";
 import type { CinemaFact } from "../../content/cinema/types";
+import { toWesternDigits } from "../../lib/format";
 import { PosterArt } from "./PosterArt";
-
-const PERSIAN_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
-
-function toPersianDigits(value: string): string {
-  return value.replace(/\d/g, (digit) => PERSIAN_DIGITS[Number(digit)]);
-}
 
 export interface CinemaCornerCardProps {
   fact: CinemaFact;
@@ -22,7 +18,10 @@ export interface CinemaCornerCardProps {
  * راست بنشیند؛ متن با min-w-0 فضای باقی‌مانده را می‌گیرد و در پنجرهٔ باریک
  * هم می‌شکند، نه اینکه سرریز کند.
  */
-export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
+export function CinemaCornerCard({
+  fact,
+  onClose,
+}: CinemaCornerCardProps & { onClose?: () => void }) {
   const category = CINEMA_CATEGORIES[fact.category];
 
   return (
@@ -30,56 +29,72 @@ export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
       dir="rtl"
       data-testid="cinema-corner"
       aria-label="گوشهٔ سینما — فکت سینمایی"
-      className="relative w-full"
+      className="relative w-full overflow-hidden rounded-[28px] border border-white/10 bg-surface-1/95 shadow-[0_24px_80px_rgba(0,0,0,0.55)] ring-1 ring-black/40 backdrop-blur-xl"
     >
+      {/* سطح رنگی متمایز از محتوای اصلی — کارت شناور، نه فوتر. */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_140%_at_100%_0%,rgba(16,185,129,0.14),transparent_45%),linear-gradient(135deg,rgba(255,255,255,0.04),transparent_45%)]"
+      />
+      {onClose && (
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="بستن گوشهٔ سینما"
+          title="بستن کارت گوشهٔ سینما"
+          className="absolute end-3 top-3 z-10 flex size-7 items-center justify-center rounded-full border border-white/10 bg-black/25 text-ink-3 transition-colors hover:bg-black/40 hover:text-ink-1"
+        >
+          <X className="size-3.5" />
+        </button>
+      )}
       <div
         key={fact.id}
-        className="animate-cinema-fade flex min-w-0 items-stretch gap-3 p-3"
+        className="animate-cinema-fade relative flex min-w-0 items-stretch gap-3.5 p-4 pe-10 sm:gap-5 sm:p-5 sm:pe-12"
       >
         <PosterArt fact={fact} />
 
         <div data-testid="cinema-content" className="flex min-w-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-            <span className="inline-flex items-center gap-1 rounded border border-line/70 bg-surface-2/45 px-1.5 py-0.5 text-[9px] font-medium text-ink-2">
-              <Clapperboard className="size-2.5 text-ink-3" />
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-medium text-ink-2">
+              <Clapperboard className="size-3 text-accent-strong" />
               گوشهٔ سینما
             </span>
             <span
-              className={`rounded border px-1.5 py-0.5 text-[9px] font-medium ${category.chipClass}`}
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${category.chipClass}`}
             >
               {category.label}
             </span>
           </div>
 
-          <div className="mt-1.5 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <div className="mt-2 flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
             <h3
-              className="line-clamp-2 min-w-0 break-words text-[13px] font-bold leading-5 text-ink-1"
-              title={fact.title}
+              className="line-clamp-2 min-w-0 break-words text-base font-bold leading-6 text-ink-1 sm:text-lg"
+              title={toWesternDigits(fact.title)}
             >
-              {fact.title}
+              {toWesternDigits(fact.title)}
             </h3>
             <span
               dir="ltr"
-              className="min-w-0 max-w-full truncate text-[9px] text-ink-3"
-              title={`${fact.originalTitle} (${fact.year})`}
+              className="min-w-0 max-w-full truncate text-[10px] text-ink-3"
+              title={toWesternDigits(`${fact.originalTitle} (${fact.year})`)}
             >
-              {fact.originalTitle} · {toPersianDigits(String(fact.year))}
+              {toWesternDigits(fact.originalTitle)} · {fact.year}
             </span>
           </div>
 
           <p
             data-testid="cinema-fact-text"
-            className="mt-1 break-words text-[11.5px] leading-5 text-ink-2 sm:text-[12.5px] sm:leading-6"
+            className="mt-1.5 line-clamp-4 break-words text-[12.5px] leading-6 text-ink-2 sm:text-[13.5px] sm:leading-7"
           >
-            {fact.fact}
+            {toWesternDigits(fact.fact)}
           </p>
 
-          <div className="mt-auto flex min-w-0 items-center justify-end border-t border-line/45 pt-1.5 text-[9.5px] text-ink-3">
+          <div className="mt-auto flex min-w-0 items-center justify-end border-t border-white/8 pt-2 text-[10px] text-ink-3">
             <span
-              className="min-w-0 max-w-full truncate text-end opacity-75"
-              title={`${fact.source.publication} — ${fact.source.title}`}
+              className="min-w-0 max-w-full truncate text-end opacity-80"
+              title={toWesternDigits(`${fact.source.publication} — ${fact.source.title}`)}
             >
-              منبع: {fact.source.publication}
+              منبع: {toWesternDigits(fact.source.publication)}
             </span>
           </div>
         </div>
@@ -89,26 +104,31 @@ export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
 }
 
 /**
- * بخش پایینی و مستقل گوشهٔ سینما — بیرون از ناحیهٔ اسکرول پردازش.
- *
- * این wrapper فقط برای چیدمان است: هیچ پس‌زمینه، border یا قاب اضافی ندارد؛
- * خود کارت هم بدون قاب/پس‌زمینهٔ بیرونی رندر می‌شود تا فقط پوستر و متن دیده
- * شود. تا پایان نمای تسک (شامل خلاصهٔ پایان) رندر می‌شود تا حذف ناگهانی
- * باعث پرش layout نشود.
+ * کارت شناور و مستقل گوشهٔ سینما — بالای محتوای اصلی و بیرون از جریان
+ * اسکرول فهرست نتایج. با دکمهٔ بستن، تا فکت بعدی کنار می‌رود و هرگز به
+ * کنترل‌های اصلی صفحه نمی‌چسبد.
  */
 export function CinemaCorner() {
   const { currentFact, active } = useCinemaCorner();
+  const [dismissedId, setDismissedId] = useState<string | null>(null);
 
-  if (!active || !currentFact) return null;
+  useEffect(() => {
+    setDismissedId(null);
+  }, [currentFact?.id]);
+
+  if (!active || !currentFact || dismissedId === currentFact.id) return null;
 
   return (
     <section
       data-testid="cinema-dock"
       aria-label="بخش گوشهٔ سینما"
-      className="shrink-0 px-4 py-3 sm:px-6"
+      className="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex justify-center px-4"
     >
-      <div className="mx-auto w-full max-w-4xl">
-        <CinemaCornerCard fact={currentFact} />
+      <div className="pointer-events-auto w-full max-w-5xl">
+        <CinemaCornerCard
+          fact={currentFact}
+          onClose={() => setDismissedId(currentFact.id)}
+        />
       </div>
     </section>
   );
