@@ -216,7 +216,7 @@ describe("Home intake", () => {
     );
     expect(mocks.setFocus).toHaveBeenCalledWith("pipeline");
     expect(
-      screen.getByText("۲ ویدیو به پردازش اضافه شد."),
+      screen.getByText("2 ویدیو به پردازش اضافه شد."),
     ).toBeInTheDocument();
   });
 
@@ -238,7 +238,7 @@ describe("Home intake", () => {
     expect(mocks.startPipeline).toHaveBeenCalledWith(["C:\\Media\\A.mkv"]);
     expect(mocks.classifyDroppedPaths).toHaveBeenCalledTimes(1);
     expect(
-      screen.getByText(/۱ ویدیو شروع شد؛ چند مورد نادیده گرفته شد/),
+      screen.getByText(/1 ویدیو شروع شد؛ چند مورد نادیده گرفته شد/),
     ).toBeInTheDocument();
   });
 
@@ -285,7 +285,7 @@ describe("Home intake", () => {
     await waitFor(() =>
       expect(mocks.startPipeline).toHaveBeenCalledWith(["C:\\Media\\A.mkv"]),
     );
-    expect(screen.getByText(/۱ فایل غیر ویدیویی نادیده گرفته شد/)).toBeInTheDocument();
+    expect(screen.getByText(/1 فایل غیر ویدیویی نادیده گرفته شد/)).toBeInTheDocument();
   });
 
   it("scans a selected folder and starts with the real videos found inside it", async () => {
@@ -307,7 +307,7 @@ describe("Home intake", () => {
     await waitFor(() =>
       expect(mocks.startPipeline).toHaveBeenCalledWith(["C:\\Series\\S01E01.mkv"]),
     );
-    expect(screen.getByText(/۱ ویدیو به پردازش اضافه شد/)).toBeInTheDocument();
+    expect(screen.getByText(/1 ویدیو به پردازش اضافه شد/)).toBeInTheDocument();
   });
 
   it("accepts a folder dropped through the native bridge and scans it", async () => {

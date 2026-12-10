@@ -31,17 +31,41 @@ fn main() {
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(0);
 
-    let text = match mode.as_str() {
-        "none" => "",
-        "static" => "خیابان ولیعصر",
-        "one-cluster" if cluster > 1 => "",
-        "one-cluster" | "persian" => match cluster {
-            0 | 1 => "سلام حالت چطوره",
-            2 | 3 => "من خیلی خسته هستم",
-            _ => "این آخرین صحنه است",
-        },
-        "low" => "سلام حالت چطوره",
-        _ => "سلام حالت چطوره",
+    let image_name = image
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    // تأیید سبک گروه: دو لحظهٔ متفاوت باید دو متن متفاوت بدهند.
+    let quick_text = if mode == "persian" {
+        if image_name.contains("quick0") {
+            Some("سلام حالت چطوره")
+        } else if image_name.contains("quick1") {
+            Some("من خیلی خسته هستم")
+        } else if image_name.contains("quick2") {
+            Some("این آخرین صحنه است")
+        } else if image_name.contains("quick3") {
+            Some("باید فردا زود بیدار شویم")
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let text = if let Some(text) = quick_text {
+        text
+    } else {
+        match mode.as_str() {
+            "none" => "",
+            "static" => "خیابان ولیعصر",
+            "one-cluster" if cluster > 1 => "",
+            "one-cluster" | "persian" => match cluster {
+                0 | 1 => "سلام حالت چطوره",
+                2 | 3 => "من خیلی خسته هستم",
+                _ => "این آخرین صحنه است",
+            },
+            "low" => "سلام حالت چطوره",
+            _ => "سلام حالت چطوره",
+        }
     };
     let conf = if mode == "low" { 10.0 } else { 90.0 };
 

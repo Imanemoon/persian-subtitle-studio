@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { useAppData } from "../hooks/useAppData";
 import { useUpdater } from "../hooks/useUpdater";
-import { formatTimestamp } from "../lib/format";
+import { formatNumber, formatTimestamp } from "../lib/format";
 import type { WatchStatus } from "../types/watch";
 import { Badge, Button, Card, SectionTitle, Toggle } from "../components/ui";
 import { api, type SetupProgressPayload, type SetupToolStatus } from "../lib/api";
@@ -607,7 +607,7 @@ export function SettingsPage({
         <SectionTitle icon={Type} title="تایپوگرافی هاردساب" />
         <div className="space-y-3">
           <p className="text-xs leading-6 text-ink-3">
-            ظاهر زیرنویس حک‌شده را سفارشی کن — فونت، اندازه، رنگ و جای متن. اتصال حروف فارسی
+            ظاهر هاردساب را سفارشی کن — فونت، اندازه، رنگ و جای متن. اتصال حروف فارسی
             و راست‌به‌چپ خودکار انجام می‌شود.
           </p>
           <Toggle
@@ -615,7 +615,7 @@ export function SettingsPage({
             onChange={(v) =>
               patch({ hardsubTypography: { ...draft.hardsubTypography, enabled: v } })
             }
-            label="فونت و رنگ سفارشی برای زیرنویس حک‌شده"
+            label="فونت و رنگ سفارشی برای هاردساب"
             hint="خاموش = ظاهر پیش‌فرض پخش‌کننده‌ها (پیش‌فرض)"
           />
           {draft.hardsubTypography.enabled && (
@@ -926,7 +926,7 @@ function PrerequisitesSection() {
       />
       <div className="space-y-3">
         <p className="text-xs leading-6 text-ink-3">
-          ابزارهای پردازش (FFmpeg، همگام‌ساز، ۷-Zip و…) به‌صورت خودکار شناسایی و مدیریت
+          ابزارهای پردازش (FFmpeg، همگام‌ساز، 7-Zip و…) به‌صورت خودکار شناسایی و مدیریت
           می‌شوند — نیازی به تنظیم مسیر نیست. اگر چیزی جا افتاده باشد، همین‌جا با یک کلیک
           نصب یا تعمیر می‌شود.
         </p>
@@ -965,7 +965,7 @@ function PrerequisitesSection() {
                 <span className="text-sm font-semibold text-amber-300">
                   {problems.length === 1
                     ? "یک پیش‌نیاز نیاز به توجه دارد"
-                    : `${problems.length} پیش‌نیاز نیاز به توجه دارند`}
+                    : `${formatNumber(problems.length)} پیش‌نیاز نیاز به توجه دارند`}
                 </span>
               </>
             )}
@@ -1047,7 +1047,7 @@ function PrerequisitesSection() {
         {tools !== null && tools.length > 0 && (
           <details className="text-xs">
             <summary className="cursor-pointer text-ink-3 hover:text-ink-2">
-              جزئیات ابزارها ({tools.length})
+              جزئیات ابزارها ({formatNumber(tools.length)})
             </summary>
             <div className="mt-2 space-y-1.5">
               {tools.map((tool) => {
@@ -1147,12 +1147,12 @@ const WATCH_FILE_STATE_LABELS: Record<string, string> = {
 };
 
 const WATCH_INTERVAL_OPTIONS = [
-  { value: 15, label: "۱۵ ثانیه" },
-  { value: 30, label: "۳۰ ثانیه" },
-  { value: 60, label: "۱ دقیقه" },
-  { value: 300, label: "۵ دقیقه" },
-  { value: 900, label: "۱۵ دقیقه" },
-  { value: 1800, label: "۳۰ دقیقه" },
+  { value: 15, label: "15 ثانیه" },
+  { value: 30, label: "30 ثانیه" },
+  { value: 60, label: "1 دقیقه" },
+  { value: 300, label: "5 دقیقه" },
+  { value: 900, label: "15 دقیقه" },
+  { value: 1800, label: "30 دقیقه" },
 ];
 
 /**
@@ -1168,7 +1168,7 @@ function WatchSection() {
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const configLoadedRef = useRef(false);
 
-  // پایش وضعیت — هر ۵ ثانیه؛ شکست هرگز صفحه را نمی‌شکند
+  // پایش وضعیت — هر 5 ثانیه؛ شکست هرگز صفحه را نمی‌شکند
   useEffect(() => {
     let disposed = false;
     const load = async () => {

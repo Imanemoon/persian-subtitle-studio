@@ -61,7 +61,7 @@ describe("parseEpisodeIdentity", () => {
       season: 1,
       episode: 2,
     });
-    expect(episodeLabel(identity!)).toBe("قسمت ۲");
+    expect(episodeLabel(identity!)).toBe("قسمت 2");
   });
 
   it("parses 1x02 and leading episode names", () => {
@@ -130,8 +130,8 @@ describe("completionOverview", () => {
 
   it("does not count HardSub as a successful synchronization", () => {
     const overview = completionOverview("completed", counts({ hardsubbed: 2 }));
-    expect(overview.title).toBe("زیرنویس فارسی چسبیده به تصویر پیدا شد");
-    expect(overview.description).toContain("۲ ویدیو");
+    expect(overview.title).toBe("هاردساب در ویدیوها پیدا شد");
+    expect(overview.description).toContain("2 ویدیو");
     expect(overview.tone).toBe("warn");
   });
 

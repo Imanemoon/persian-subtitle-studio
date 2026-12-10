@@ -31,7 +31,7 @@ pub const FFMPEG_URL: &str =
     "https://github.com/GyanD/codexffmpeg/releases/download/8.0/ffmpeg-8.0-essentials_build.zip";
 pub const FFMPEG_SHA256: &str = "647E467CAF82B9FA200A562769B5FF4D736AAF725804ED2C64EA9752106FA569";
 
-/// پایتون ۳٫۱۱٫۹ (آخرین ۳٫۱۱ با installer ویندوز) — نصب per-user بدون admin.
+/// پایتون 3.11.9 (آخرین ۳٫۱۱ با installer ویندوز) — نصب per-user بدون admin.
 pub const PYTHON_URL: &str = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe";
 pub const PYTHON_SHA256: &str = "5EE42C4EEE1E6B4464BB23722F90B45303F79442DF63083F05322F1785F5FDDE";
 
@@ -53,13 +53,13 @@ pub const SETUP_TOOLS: [SetupToolSpec; 3] = [
         id: "ffmpeg",
         label: "FFmpeg / FFprobe (استخراج زیرنویس و سینک)",
         required_for_entry: true,
-        size_hint: "دانلود ~۹۰MB",
+        size_hint: "دانلود ~90MB",
     },
     SetupToolSpec {
         id: "ffsubsync",
         label: "FFsubsync + Python (همگام‌سازی)",
         required_for_entry: false,
-        size_hint: "دانلود ~۱۲۰MB — نصبش چند دقیقه طول می‌کشد",
+        size_hint: "دانلود ~120MB — نصبش چند دقیقه طول می‌کشد",
     },
     SetupToolSpec {
         id: "sevenZip",
@@ -802,7 +802,7 @@ fn install_bundled_python(
         "download",
         0,
         0,
-        "دانلود پایتون ۳٫۱۱٫۹ (بدون نیاز به admin)…",
+        "دانلود پایتون 3.11.9 (بدون نیاز به admin)…",
         on_progress,
     );
     if cancel.load(Ordering::SeqCst) {

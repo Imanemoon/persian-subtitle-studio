@@ -313,6 +313,8 @@ fn hint_runtime(path: &str, reports: Vec<crate::providers::ProviderReport>) -> I
     ItemRuntime {
         video_path: path.into(),
         video_file_name: "Show.S01E01.mkv".into(),
+        show_name: Some("Show".into()),
+        season: Some(1),
         stage: PipelineStage::ProviderSearch,
         stage_status: StageStatus::Done,
         outcome: Some(ItemOutcome::Skipped {

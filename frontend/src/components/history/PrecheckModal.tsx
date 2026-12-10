@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, Search } from "lucide-react";
 import { Button, Modal } from "../ui";
 import { fileBaseName } from "../../lib/videoFiles";
-import { faNum, formatTimestamp } from "../../lib/format";
+import { formatNumber, formatTimestamp } from "../../lib/format";
 import { HISTORY_STATUS_LABELS } from "../../types/history";
 import type { HistoryPrecheckMatch } from "../../types/history";
 
@@ -88,7 +88,7 @@ export function PrecheckModal({
           })}
         </div>
         <p className="text-[11px] leading-5 text-ink-3">
-          {faNum(matches.length)} مورد قبلاً پردازش شده است. اگر ادامه بدهید،
+          {formatNumber(matches.length)} مورد قبلاً پردازش شده است. اگر ادامه بدهید،
           پردازش همان‌طور که الان تنظیم کرده‌اید اجرا می‌شود.
         </p>
       </div>

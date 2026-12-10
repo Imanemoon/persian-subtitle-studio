@@ -175,6 +175,11 @@ pub struct ItemArtifacts {
     /// رکورد همهٔ تلاش‌های سینک — هر استراتژی با وضعیت و آفستش (شفافیت حلقهٔ سینک)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sync_attempts: Vec<crate::sync::SyncAttemptRecord>,
+    /// منشأ تشخیص هاردساب: `ocr` = تأیید مستقل همین ویدیو، `group` = تصمیم
+    /// معتبر سطح گروه بر اساس نمونه‌های مثبت همان گروه. برای شفافیت داخلی و
+    /// جلوگیری از ادعای OCR مستقل برای آیتم گروهی.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardsub_provenance: Option<String>,
     /// نتیجهٔ تطبیق زیرنویس ارائه‌شده توسط کاربر — تأیید یا ابهام.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported_subtitle: Option<ImportedSubtitleArtifact>,
@@ -477,6 +482,9 @@ pub enum PipelineEvent {
 pub(crate) struct ItemRuntime {
     pub video_path: String,
     pub video_file_name: String,
+    /// هویت سریال/فصل از Scanner — فقط برای تصمیم سطح گروه هاردساب.
+    pub show_name: Option<String>,
+    pub season: Option<u32>,
     pub stage: PipelineStage,
     pub stage_status: StageStatus,
     pub outcome: Option<ItemOutcome>,

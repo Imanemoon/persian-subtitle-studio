@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { formatNumber } from "../lib/format";
 import { Button } from "../components/ui";
 import type { SubtitleCue, SubtitleEncodingReport } from "../types";
 
@@ -231,7 +232,7 @@ export function EditorPage({
     try {
       const outcome = await api.saveSubtitleEdits(path, cues);
       setNotice(
-        `ذخیره شد: ${outcome.outputPath} (${outcome.cueCount} cue) — فایل اصلی دست‌نخورده ماند.`,
+        `ذخیره شد: ${outcome.outputPath} (${formatNumber(outcome.cueCount)} cue) — فایل اصلی دست‌نخورده ماند.`,
       );
       setWarnings(outcome.warnings);
       setDirty(false);
@@ -399,7 +400,7 @@ export function EditorPage({
                       onChange={(ms) => updateCue(index, { endMs: ms })}
                     />
                     <span className="text-[11px] text-ink-3">
-                      مدت: {Math.max(0, cue.endMs - cue.startMs)}ms
+                      مدت: {formatNumber(Math.max(0, cue.endMs - cue.startMs))}ms
                     </span>
                     <div className="ms-auto flex items-center gap-1">
                       <Button

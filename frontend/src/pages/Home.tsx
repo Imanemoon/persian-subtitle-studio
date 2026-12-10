@@ -24,7 +24,7 @@ import {
 import { api } from "../lib/api";
 import type { DroppedPathIssue } from "../lib/api";
 import { describeRejectedItems, dedupePaths } from "../lib/home";
-import { faNum } from "../lib/format";
+import { formatNumber } from "../lib/format";
 import type { PageId, ScanSummary } from "../types";
 import { PrecheckModal } from "../components/history/PrecheckModal";
 import type { HistoryPrecheckMatch } from "../types/history";
@@ -169,7 +169,7 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
       const { unique, duplicates } = dedupePaths(rawPaths);
       const allDetails = [...details];
       if (duplicates > 0) {
-        allDetails.push(`${faNum(duplicates)} مورد تکراری نادیده گرفته شد.`);
+        allDetails.push(`${formatNumber(duplicates)} مورد تکراری نادیده گرفته شد.`);
       }
       if (unique.length === 0) {
         setNotice({
@@ -192,12 +192,12 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
         allDetails.length > 0
           ? {
               tone: "warning",
-              text: `${faNum(unique.length)} ویدیو شروع شد؛ چند مورد نادیده گرفته شد.`,
+              text: `${formatNumber(unique.length)} ویدیو شروع شد؛ چند مورد نادیده گرفته شد.`,
               details: allDetails,
             }
           : {
               tone: "success",
-              text: `${faNum(unique.length)} ویدیو به پردازش اضافه شد.`,
+              text: `${formatNumber(unique.length)} ویدیو به پردازش اضافه شد.`,
             },
       );
     },
@@ -214,7 +214,7 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
       const { unique, duplicates } = dedupePaths(rawPaths);
       const allDetails = [...details];
       if (duplicates > 0) {
-        allDetails.push(`${faNum(duplicates)} مورد تکراری نادیده گرفته شد.`);
+        allDetails.push(`${formatNumber(duplicates)} مورد تکراری نادیده گرفته شد.`);
       }
       if (unique.length === 0) {
         setNotice({
@@ -318,16 +318,16 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
         const { unique, duplicates } = dedupePaths(collected);
         const details = describeRejectedItems(rejected);
         if (rejected.length > 3) {
-          details.push(`${faNum(rejected.length - 3)} موردِ دیگر پذیرفته نشد.`);
+          details.push(`${formatNumber(rejected.length - 3)} موردِ دیگر پذیرفته نشد.`);
         }
         for (const folder of emptyFolders.slice(0, 2)) {
           details.push(`در «${folderBaseName(folder)}» ویدیویی پیدا نشد.`);
         }
         if (emptyFolders.length > 2) {
-          details.push(`در ${faNum(emptyFolders.length - 2)} پوشهٔ دیگر هم ویدیویی نبود.`);
+          details.push(`در ${formatNumber(emptyFolders.length - 2)} پوشهٔ دیگر هم ویدیویی نبود.`);
         }
         if (duplicates > 0) {
-          details.push(`${faNum(duplicates)} مورد تکراری نادیده گرفته شد.`);
+          details.push(`${formatNumber(duplicates)} مورد تکراری نادیده گرفته شد.`);
         }
 
         if (unique.length === 0) {
@@ -471,7 +471,7 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
     await beginPipeline(
       supported,
       skipped > 0
-        ? [`${faNum(skipped)} فایل غیر ویدیویی نادیده گرفته شد.`]
+        ? [`${formatNumber(skipped)} فایل غیر ویدیویی نادیده گرفته شد.`]
         : [],
     );
   };
@@ -537,7 +537,7 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
         <div
           data-testid="pipeline-scroll"
-          className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6"
+          className="min-h-0 flex-1 overflow-y-auto px-4 pb-64 pt-5 sm:px-6"
         >
           <div className="animate-rise-in mx-auto w-full max-w-4xl space-y-4">
             <DropZone

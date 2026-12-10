@@ -58,7 +58,7 @@ describe("DropZone", () => {
     );
 
     expect(screen.getByText(/شناسایی ویدیوها در «Series»/)).toBeInTheDocument();
-    expect(screen.getByText(/۱۴ ویدیو/)).toBeInTheDocument();
+    expect(screen.getByText(/14 ویدیو/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "توقف" }));
     expect(onStop).toHaveBeenCalledTimes(1);
   });

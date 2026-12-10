@@ -2,6 +2,7 @@ import { useId } from "react";
 import { Film, Tv } from "lucide-react";
 import type { CinemaArtworkMotif } from "../../content/cinema/artwork";
 import type { CinemaFact } from "../../content/cinema/types";
+import { toWesternDigits } from "../../lib/format";
 
 interface KeyArtPalette {
   base: string;
@@ -526,7 +527,7 @@ export function CinemaKeyArt({
         <div className="relative">
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/90 via-black/55 to-transparent" />
           <h4 className="relative line-clamp-3 break-words text-[7px] font-extrabold leading-[1.2] drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
-            {fact.title}
+            {toWesternDigits(fact.title)}
           </h4>
           <span className="relative mt-0.5 block text-[5px] font-medium tracking-[0.12em] text-white/60">
             {fact.year}

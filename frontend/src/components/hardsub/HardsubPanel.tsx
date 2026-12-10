@@ -13,7 +13,7 @@ import { Button, Card } from "../ui";
 import { useHardsub } from "../../hooks/useHardsub";
 import { useTaskFocus } from "../../hooks/useTaskFocus";
 import type { PageId } from "../../types";
-import { faNum } from "../../lib/format";
+import { formatNumber } from "../../lib/format";
 import type { HardsubCounts, HardsubItemStatus } from "../../types/hardsub";
 
 type Tone = "neutral" | "success" | "warn" | "danger" | "info";
@@ -45,7 +45,7 @@ function statusView(status: HardsubItemStatus): { label: string; tone: Tone } {
       return {
         label:
           status.percent != null
-            ? `در حال انکود (${faNum(status.percent)}٪)`
+            ? `در حال انکود (${formatNumber(status.percent)}٪)`
             : "در حال انکود",
         tone: "info",
       };
@@ -200,12 +200,12 @@ export function HardsubPanel({
             )}
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm text-ink-3">
               <span>
-                {faNum(data.completed)} از {faNum(data.total)} فایل
+                {formatNumber(data.completed)} از {formatNumber(data.total)} فایل
                 {runActive ? " بسته شده" : ""}
               </span>
               <span>
                 {COUNT_LABELS.filter(([key]) => data.counts[key] > 0)
-                  .map(([key, label]) => `${label}: ${faNum(data.counts[key])}`)
+                  .map(([key, label]) => `${label}: ${formatNumber(data.counts[key])}`)
                   .join(" · ")}
               </span>
             </div>
@@ -243,7 +243,7 @@ export function HardsubPanel({
         <Card className="overflow-hidden">
           <div className="flex items-center justify-between border-b border-line px-5 py-3">
             <span className="text-sm font-semibold text-ink-1">فایل‌های هاردساب</span>
-            <span className="text-xs text-ink-3">{faNum(data.items.length)} فایل</span>
+            <span className="text-xs text-ink-3">{formatNumber(data.items.length)} فایل</span>
           </div>
           <div>
             {data.items.slice(0, 300).map((item) => (

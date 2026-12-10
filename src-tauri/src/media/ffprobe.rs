@@ -34,9 +34,21 @@ struct FfprobeStream {
     #[serde(default)]
     codec_type: Option<String>,
     #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+    #[serde(default)]
     disposition: Option<FfprobeDisposition>,
     #[serde(default)]
     tags: Option<FfprobeTags>,
+}
+
+/// اثر انگشت فنی ویدیو — برای هویت گروه در تصمیم سطح گروه هاردساب.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoFingerprint {
+    pub width: u32,
+    pub height: u32,
+    pub codec: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -128,6 +140,50 @@ pub fn probe_duration(
         PROBE_TIMEOUT,
     )?;
     Ok(parse_duration_output(&stdout))
+}
+
+/// اثر انگشت ویدیوی اصلی (اولین stream تصویری): عرض، ارتفاع و کدک.
+///
+/// فقط برای هویت گروه استفاده می‌شود؛ خطا/نبود stream = None تا تصمیم
+/// گروهی هرگز روی دادهٔ نامعلوم ساخته نشود.
+pub fn probe_video_fingerprint(
+    ffprobe: &Path,
+    video: &Path,
+    cancel: &AtomicBool,
+) -> Result<Option<VideoFingerprint>, ProbeError> {
+    let stdout = run_ffprobe_capture(
+        ffprobe,
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,codec_name",
+            "-of",
+            "json",
+        ],
+        video,
+        cancel,
+        PROBE_TIMEOUT,
+    )?;
+    Ok(parse_video_fingerprint(&stdout))
+}
+
+/// استخراج اثر انگشت از JSON خروجی ffprobe — مستقل از فرایند، قابل تست.
+pub fn parse_video_fingerprint(json: &str) -> Option<VideoFingerprint> {
+    let parsed: FfprobeOutput = serde_json::from_str(json).ok()?;
+    let stream = parsed.streams.into_iter().next()?;
+    let width = stream.width?;
+    let height = stream.height?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(VideoFingerprint {
+        width,
+        height,
+        codec: stream.codec_name.unwrap_or_else(|| "unknown".into()),
+    })
 }
 
 /// تبدیل خروجی `duration` خام ffprobe به ثانیه — مستقل از فرایند، قابل تست.
@@ -595,5 +651,21 @@ mod tests {
         assert_eq!(streams.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_video_fingerprint_from_ffprobe_json() {
+        let json = r#"{"streams":[{"width":1920,"height":1080,"codec_name":"h264"}]}"#;
+        assert_eq!(
+            parse_video_fingerprint(json),
+            Some(VideoFingerprint {
+                width: 1920,
+                height: 1080,
+                codec: "h264".into()
+            })
+        );
+        assert!(parse_video_fingerprint(r#"{"streams":[]}"#).is_none());
+        assert!(parse_video_fingerprint(r#"{"streams":[{"width":0,"height":1080}]}"#).is_none());
+        assert!(parse_video_fingerprint("not-json").is_none());
     }
 }

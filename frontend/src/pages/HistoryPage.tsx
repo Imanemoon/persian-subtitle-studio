@@ -11,7 +11,7 @@ import { api } from "../lib/api";
 import { Badge, Button, EmptyState } from "../components/ui";
 import { usePipeline } from "../hooks/usePipeline";
 import { useTaskFocus } from "../hooks/useTaskFocus";
-import { faNum, formatDuration, formatTimestamp } from "../lib/format";
+import { formatNumber, formatDuration, formatTimestamp } from "../lib/format";
 import { PIPELINE_STAGE_LABELS } from "../lib/pipeline";
 import {
   HISTORY_STATUS_LABELS,
@@ -128,7 +128,7 @@ export function HistoryPage({ onNavigate }: { onNavigate: (page: PageId) => void
           <h1 className="text-lg font-bold text-ink-1">تاریخچهٔ پردازش</h1>
         </div>
         <span className="text-xs text-ink-3">
-          {faNum(entries.length)} رکورد — ماندگار پس از بستن برنامه
+          {formatNumber(entries.length)} رکورد — ماندگار پس از بستن برنامه
         </span>
       </div>
 
@@ -148,7 +148,7 @@ export function HistoryPage({ onNavigate }: { onNavigate: (page: PageId) => void
               : "border-line bg-surface-2 text-ink-2 hover:text-ink-1"
           }`}
         >
-          همه ({faNum(entries.length)})
+          همه ({formatNumber(entries.length)})
         </button>
         {(Object.keys(HISTORY_STATUS_LABELS) as HistoryStatus[])
           .filter((status) => (statusCounts.get(status) ?? 0) > 0)
@@ -162,7 +162,7 @@ export function HistoryPage({ onNavigate }: { onNavigate: (page: PageId) => void
                   : "border-line bg-surface-2 text-ink-2 hover:text-ink-1"
               }`}
             >
-              {HISTORY_STATUS_LABELS[status]} ({faNum(statusCounts.get(status) ?? 0)})
+              {HISTORY_STATUS_LABELS[status]} ({formatNumber(statusCounts.get(status) ?? 0)})
             </button>
           ))}
         <div className="relative ms-auto">

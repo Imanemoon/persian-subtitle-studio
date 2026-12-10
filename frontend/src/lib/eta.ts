@@ -1,5 +1,5 @@
 import type { PipelineStage, PipelineStatus } from "../types/pipeline";
-import { faNum } from "./format";
+import { formatNumber } from "./format";
 
 /**
  * تخمین زمان باقی‌ماندهٔ «همین مرحله» — نه کل pipeline.
@@ -70,12 +70,12 @@ export function formatStageEta(seconds: number): string {
   if (total < 45) return "کمتر از یک دقیقه";
   if (total < 90) return "حدود یک دقیقه";
   const minutes = Math.round(total / 60);
-  if (minutes < 60) return `حدود ${faNum(minutes)} دقیقه`;
+  if (minutes < 60) return `حدود ${formatNumber(minutes)} دقیقه`;
   const hours = Math.floor(minutes / 60);
   const restMinutes = minutes % 60;
-  const hourLabel = hours === 1 ? "یک ساعت" : `${faNum(hours)} ساعت`;
+  const hourLabel = hours === 1 ? "یک ساعت" : `${formatNumber(hours)} ساعت`;
   if (restMinutes === 0) return `حدود ${hourLabel}`;
-  return `حدود ${hourLabel} و ${faNum(restMinutes)} دقیقه`;
+  return `حدود ${hourLabel} و ${formatNumber(restMinutes)} دقیقه`;
 }
 
 export function createStageEtaTracker(): StageEtaTracker {

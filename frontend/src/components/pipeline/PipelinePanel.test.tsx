@@ -271,7 +271,7 @@ describe("PipelinePanel processing list", () => {
     mocks.summary = makeSummary(items);
     render(<PipelinePanel onNavigate={vi.fn()} />);
 
-    expect(screen.getAllByText("۲ ویدیو")).toHaveLength(1);
+    expect(screen.getAllByText("2 ویدیو")).toHaveLength(1);
     expect(screen.getByText("نتایج پردازش")).toBeInTheDocument();
     expect(screen.queryByText(/ثانیه|دقیقه/)).not.toBeInTheDocument();
   });
@@ -376,8 +376,8 @@ describe("PipelinePanel processing list", () => {
 
     expect(screen.getByText("بررسی ویدیوها")).toBeInTheDocument();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "8");
-    expect(screen.getByText("۸٪")).toBeInTheDocument();
-    expect(screen.queryByText(/۰ از ۱/)).not.toBeInTheDocument();
+    expect(screen.getByText("8٪")).toBeInTheDocument();
+    expect(screen.queryByText(/0 از 1/)).not.toBeInTheDocument();
     expect(screen.queryByText("Secret.Name.mkv")).not.toBeInTheDocument();
     expect(screen.queryByText(/اسکن:/)).not.toBeInTheDocument();
     expect(screen.queryByText(/برای این مرحله/)).not.toBeInTheDocument();
@@ -402,12 +402,12 @@ describe("PipelinePanel processing list", () => {
     mocks.snapshot = snapshot;
     const { rerender } = render(<PipelinePanel onNavigate={vi.fn()} />);
 
-    expect(screen.getByText("۳۱٪")).toBeInTheDocument();
+    expect(screen.getByText("31٪")).toBeInTheDocument();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "31");
 
     mocks.snapshot = { ...snapshot, stageProgress: { completed: 1, total: 1 } };
     rerender(<PipelinePanel onNavigate={vi.fn()} />);
-    expect(screen.getByText("۳۸٪")).toBeInTheDocument();
+    expect(screen.getByText("38٪")).toBeInTheDocument();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "38");
   });
 
@@ -432,12 +432,12 @@ describe("PipelinePanel processing list", () => {
     const progress = screen.getByRole("progressbar");
     expect(progress).toHaveAttribute("aria-valuenow", "31");
     expect(progress).not.toHaveAttribute("data-stage-measurable");
-    expect(screen.getByText("۳۱٪")).toBeInTheDocument();
+    expect(screen.getByText("31٪")).toBeInTheDocument();
   });
 
   it("shows real stage progress and a reliable stage ETA beside it", () => {
     mocks.runActive = true;
-    mocks.etaSeconds = 75;
+    mocks.etaSeconds = 240;
     mocks.snapshot = {
       seq: 2,
       runId: "run-batch",
@@ -457,12 +457,12 @@ describe("PipelinePanel processing list", () => {
     const progress = screen.getByRole("progressbar");
     expect(progress).toHaveAttribute("aria-valuenow", "88");
     expect(progress).toHaveAttribute("data-stage-measurable", "true");
-    expect(screen.getByText("۸۸٪")).toBeInTheDocument();
+    expect(screen.getByText("88٪")).toBeInTheDocument();
     expect(
-      screen.getByText(/حدود یک دقیقه برای این مرحله/),
+      screen.getByText("حدود 4 دقیقه برای این مرحله"),
     ).toBeInTheDocument();
-    expect(screen.getByText("۲ ویدیو هم‌زمان")).toBeInTheDocument();
-    expect(screen.queryByText(/۱ از ۴/)).not.toBeInTheDocument();
+    expect(screen.getByText("2 ویدیو هم‌زمان")).toBeInTheDocument();
+    expect(screen.queryByText(/1 از 4/)).not.toBeInTheDocument();
   });
 
   it("shows a clearly labeled previous-run estimate when stage ETA is unavailable", () => {
@@ -485,7 +485,7 @@ describe("PipelinePanel processing list", () => {
 
     expect(screen.getByText(/برای کل پردازش/)).toBeInTheDocument();
     expect(screen.getByText("بر اساس اجرای قبلی")).toBeInTheDocument();
-    expect(screen.getByText(/حدود ۳ دقیقه/)).toBeInTheDocument();
+    expect(screen.getByText(/حدود 3 دقیقه/)).toBeInTheDocument();
   });
 
   it("keeps the stop action to the right of back in the RTL visual order", () => {
@@ -577,7 +577,7 @@ describe("PipelinePanel processing list", () => {
     mocks.summary = makeSummary(items);
     render(<PipelinePanel onNavigate={vi.fn()} />);
 
-    expect(screen.queryByText("۱ ویدیو")).not.toBeInTheDocument();
+    expect(screen.queryByText("1 ویدیو")).not.toBeInTheDocument();
     expect(screen.getByText("نتایج پردازش")).toBeInTheDocument();
   });
 });

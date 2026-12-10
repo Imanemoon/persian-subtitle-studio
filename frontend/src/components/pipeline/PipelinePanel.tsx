@@ -34,7 +34,7 @@ import { isHardsubEligible } from "../../lib/processing";
 import { completionOverview, type CompletionTone } from "../../lib/results";
 import { formatStageEta } from "../../lib/eta";
 import { runProgress } from "../../lib/progress";
-import { faNum } from "../../lib/format";
+import { formatNumber } from "../../lib/format";
 import { fileBaseName } from "../../lib/videoFiles";
 import type {
   PipelineItemSnapshot,
@@ -112,8 +112,8 @@ export function PipelinePanel({
     setExtractBusy(false);
     setExtractMessage(
       failed.length > 0
-        ? `استخراج شد: ${faNum(ok)} — ناموفق: ${failed.join("، ")}`
-        : `${faNum(ok)} زیرنویس استخراج و به <base>.fa.srt جایگزین شد.`,
+        ? `استخراج شد: ${formatNumber(ok)} — ناموفق: ${failed.join("، ")}`
+        : `${formatNumber(ok)} زیرنویس استخراج و به <base>.fa.srt جایگزین شد.`,
     );
   };
   const status: PipelineStatus | undefined = summary?.status ?? snapshot?.status;
@@ -169,7 +169,7 @@ export function PipelinePanel({
   const eligibleCount = eligiblePaths.length;
   const checkedCount = eligiblePaths.filter((p) => checked.has(p)).length;
   const listMeta = [
-    items.length > 1 ? `${faNum(items.length)} ویدیو` : null,
+    items.length > 1 ? `${formatNumber(items.length)} ویدیو` : null,
     !summary && runActive ? "در حال پردازش" : null,
   ]
     .filter(Boolean)
@@ -429,13 +429,13 @@ export function PipelinePanel({
               </div>
               {!cancelling && (
                 <span className="min-w-12 text-end text-sm font-bold text-ink-1">
-                  {faNum(overallPct)}٪
+                  {formatNumber(overallPct)}٪
                 </span>
               )}
             </div>
             {active > 1 && (
               <div className="text-[11px] text-ink-3">
-                {faNum(active)} ویدیو هم‌زمان
+                {formatNumber(active)} ویدیو هم‌زمان
               </div>
             )}
           </div>
@@ -530,7 +530,7 @@ export function PipelinePanel({
                         onClick={() => setHardsubSelectMode(true)}
                       >
                         <Film className="size-3.5" />
-                        انتخاب برای زیرنویس روی تصویر
+                        انتخاب برای هاردساب
                       </Button>
                     )}
                     {eligibleCount > 0 && (
@@ -542,7 +542,7 @@ export function PipelinePanel({
                         title="استخراج زیرنویس سینک‌شده برای همهٔ موارد آماده"
                       >
                         <Captions className="size-3.5" />
-                        استخراج زیرنویس‌ها ({faNum(eligibleCount)})
+                        استخراج زیرنویس‌ها ({formatNumber(eligibleCount)})
                       </Button>
                     )}
                   </div>
@@ -562,7 +562,7 @@ export function PipelinePanel({
                   انتخاب همه
                 </label>
                 <span className="text-[11px] text-ink-3">
-                  {faNum(checkedCount)} مورد انتخاب شده
+                  {formatNumber(checkedCount)} مورد انتخاب شده
                 </span>
                 <Button
                   className="h-8 px-2.5 text-[11px]"
@@ -573,7 +573,7 @@ export function PipelinePanel({
                   }
                 >
                   <Film className="size-3.5" />
-                  شروع زیرنویس روی تصویر
+                  شروع هاردساب
                 </Button>
                 <button
                   onClick={() => {
@@ -650,7 +650,7 @@ export function PipelinePanel({
       {/* ---- دیالوگ تأیید هاردساب — پلن تازه از بک‌اند ---- */}
       <Modal
         open={plan !== null}
-        title="تأیید زیرنویس روی تصویر"
+        title="تأیید هاردساب"
         onClose={() => {
           setPlan(null);
           setPlanError(null);
@@ -671,7 +671,7 @@ export function PipelinePanel({
                 loading={planLoading}
                 onClick={() => void confirmHardsub()}
               >
-                شروع ({faNum(plan.items.length)} مورد)
+                شروع ({formatNumber(plan.items.length)} مورد)
               </Button>
             </>
           ) : (
@@ -716,7 +716,7 @@ export function PipelinePanel({
                 ))}
                 {plan.items.length > 100 && (
                   <p className="text-[11px] text-ink-3">
-                    {faNum(plan.items.length - 100)} مورد دیگر…
+                    {formatNumber(plan.items.length - 100)} مورد دیگر…
                   </p>
                 )}
               </div>
@@ -724,7 +724,7 @@ export function PipelinePanel({
             {plan.skipped.length > 0 && (
               <div className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
                 <div className="text-xs font-semibold text-amber-300">
-                  رد شده ({faNum(plan.skipped.length)})
+                  رد شده ({formatNumber(plan.skipped.length)})
                 </div>
                 {plan.skipped.slice(0, 20).map((skip) => (
                   <div key={skip.path} className="text-[11px] leading-5">
@@ -736,7 +736,7 @@ export function PipelinePanel({
                 ))}
                 {plan.skipped.length > 20 && (
                   <p className="text-[11px] text-ink-3">
-                    {faNum(plan.skipped.length - 20)} مورد دیگر…
+                    {formatNumber(plan.skipped.length - 20)} مورد دیگر…
                   </p>
                 )}
               </div>
@@ -904,7 +904,7 @@ function AdvancedSummary({ summary }: { summary: PipelineSummary }) {
           {summary.warnings.length > 0 && (
             <div className="space-y-1">
               <div className="font-semibold text-ink-2">
-                هشدارها ({faNum(summary.warnings.length)})
+                هشدارها ({formatNumber(summary.warnings.length)})
               </div>
               {summary.warnings.map((warning, i) => (
                 <p key={i}>{warning}</p>
@@ -913,7 +913,7 @@ function AdvancedSummary({ summary }: { summary: PipelineSummary }) {
           )}
           {summary.stagedPaths.length > 0 && (
             <p>
-              {faNum(summary.stagedPaths.length)} پوشهٔ موقت دانلود حفظ شده است؛
+              {formatNumber(summary.stagedPaths.length)} پوشهٔ موقت دانلود حفظ شده است؛
               محتوای آن دست‌نخورده مانده و تا بازبینی شما پاک نمی‌شود.
             </p>
           )}

@@ -19,6 +19,7 @@ pub mod subsource;
 pub mod subtitle;
 pub mod subtitle_import;
 pub mod sync;
+pub mod temp_workspace;
 pub mod tools;
 pub mod update;
 pub mod watch;
@@ -62,6 +63,20 @@ pub fn run() {
             logging::init(Some(log_dir.join("subsync-studio.log")));
             logging::set_app_handle(app.handle().clone());
             logging::info("app", "SubSync Studio اجرا شد");
+
+            // پاک‌سازی امن workspaceهای کهنهٔ خودِ برنامه (فقط مسیرهای نشانه‌دار)
+            // — پوشه‌های موقت نسخه‌های قبلی کنار رسانه‌ها دست‌نخورده می‌مانند.
+            let temp_report =
+                temp_workspace::cleanup_stale(std::time::Duration::from_secs(12 * 3600));
+            for (path, error) in &temp_report.failed {
+                logging::warn(
+                    "temp",
+                    &format!(
+                        "پاک‌سازی پوشهٔ موقت کهنه ناموفق بود ({}): {error}",
+                        path.display()
+                    ),
+                );
+            }
 
             let mut app_settings = settings::load(&config_dir);
             // مسیر ابزارهایی که به پوشه‌های قدیمی اشاره می‌کنند به ریشهٔ جدید

@@ -2,18 +2,18 @@
 //!
 //! ## اصول
 //!
-//! - ویدیوها با `std::fs::hard_link` به staging می‌روند — **هرگز کپی نمی‌شوند**.
+//! - SubSource فقط **نام فایل** را برای جست‌وجو می‌خواند (probe با فایل خالی
+//!   این را تأیید کرد)؛ بنابراین در staging فقط یک فایل جای‌نگهدارِ صفر بایتی
+//!   هم‌نام ویدیو ساخته می‌شود — نه hard link و نه کپیِ محتوای ویدیو.
+//! - همهٔ ریشه‌های staging زیر فضای موقت واحد برنامه ساخته می‌شوند
+//!   (`temp_workspace`)، نه کنار رسانه‌ها یا ریشهٔ درایوها.
 //! - ساختار پوشه‌ها (نسبت به مشترک‌ترین والد گروه) حفظ می‌شود تا فاز بعدی
 //!   بتواند آرشیو هر ویدیو را پیدا کند.
 //! - مالکیت هر مسیر موقت صریح ردیابی می‌شود؛ پاک‌سازی فقط مسیرهای
 //!   ساخته‌شده توسط خود برنامه را حذف می‌کند و هرگز درختی نامعلوم را بازگشتی
 //!   حذف نمی‌کند.
-//! - ریشه staging با نام `_subsource_batch_<uid>` ساخته می‌شود — Scanner از
-//!   قبل پوشه‌های با پیشوند `_subsource_` را از اسکن مستثنا می‌کند.
-//! - hard link فقط روی همان volume ممکن است؛ ویدیوها بر اساس volume گروه
-//!   می‌شوند و هر گروه staging مخصوص خودش را روی همان volume می‌گیرد.
-//!   اگر ساخت hard link ناموفق باشد، هرگز به کپی به‌عنوان جایگزین
-//!   برنمی‌گردیم — عملیات با rollback کامل و پیام خطا متوقف می‌شود.
+//! - ریشه staging با نام `_subsource_batch_<uid>` و فایل نشانه ساخته می‌شود —
+//!   Scanner از قبل پوشه‌های با پیشوند `_subsource_` را از اسکن مستثنا می‌کند.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -22,6 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::logging;
 use crate::subsource::plan::{DownloadPlanItem, SkipReasonCode, SkippedDownload};
+use crate::temp_workspace;
 
 /// پیشوند ریشه staging — باید با `STAGING_PREFIX` در Scanner هم‌خوان بماند.
 pub const STAGING_DIR_PREFIX: &str = "_subsource_batch_";
@@ -87,8 +88,8 @@ fn common_ancestor(dirs: &[PathBuf]) -> Option<PathBuf> {
 
 /// گروه‌بندی ویدیوها بر اساس volume و محاسبه مسیر نسبی هر فایل در staging.
 ///
-/// `base_dir` (فقط تست): به‌جای ریشه volume، staging زیر این پوشه ساخته
-/// می‌شود — باید روی همان volume ویدیوها باشد.
+/// `base_dir` (فقط تست): به‌جای فضای موقت برنامه، staging زیر این پوشه ساخته
+/// می‌شود.
 ///
 /// مواردی که volumeشان تشخیص داده نمی‌شود یا مسیر stagingشان با مورد دیگری
 /// تصادم می‌کند، با دلیل در skipped برمی‌گردند.
@@ -101,7 +102,6 @@ pub fn group_by_volume(
     // پاس ۱: تشخیص volume و والد هر ویدیو (حفظ ترتیب ورودی)
     let mut by_volume: HashMap<String, Vec<(PathBuf, DownloadPlanItem)>> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
-    let mut volume_roots: HashMap<String, PathBuf> = HashMap::new();
 
     for item in items {
         let video = PathBuf::from(&item.video_path);
@@ -117,7 +117,6 @@ pub fn group_by_volume(
         let key = root.to_string_lossy().to_uppercase();
         if !by_volume.contains_key(&key) {
             order.push(key.clone());
-            volume_roots.insert(key.clone(), root);
         }
         let parent = video.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         by_volume
@@ -160,7 +159,7 @@ pub fn group_by_volume(
 
         let staging_parent = base_dir
             .map(|b| b.to_path_buf())
-            .unwrap_or_else(|| volume_roots[&key].clone());
+            .unwrap_or_else(temp_workspace::root);
         groups.push(VolumeGroup {
             volume_key: key,
             staging_root: staging_parent.join(format!("{}{}", STAGING_DIR_PREFIX, new_uid())),
@@ -171,15 +170,30 @@ pub fn group_by_volume(
     (groups, skipped)
 }
 
-/// ساخت hard link بدون بازنویسی — مقصد موجود هرگز بازنویسی نمی‌شود.
-pub fn hard_link_no_overwrite(source: &Path, target: &Path) -> Result<(), String> {
-    if target.exists() {
+/// ساخت فایل جای‌نگهدارِ صفر بایتی بدون بازنویسی — SubSource فقط نام فایل را
+/// جست‌وجو می‌کند و محتوای ویدیو را نمی‌خواند. وجود فایل اصلی همچنان بررسی
+/// می‌شود تا staging برای رسانهٔ ناپدیدشده ساخته نشود.
+pub fn placeholder_no_overwrite(source: &Path, target: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(source)
+        .map_err(|e| format!("فایل اصلی در دسترس نیست ({}): {e}", source.display()))?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(format!(
-            "مقصد از قبل موجود است — بازنویسی ممنوع: {}",
-            target.display()
+            "فایل اصلی یک فایل معمولی نیست: {}",
+            source.display()
         ));
     }
-    std::fs::hard_link(source, target).map_err(|e| e.to_string())
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+    {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+            "مقصد از قبل موجود است — بازنویسی ممنوع: {}",
+            target.display()
+        )),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// نتیجهٔ پاک‌سازی لینک‌ها و پوشه‌ها در جلسهٔ staging.
@@ -214,11 +228,13 @@ impl CleanupResult {
 #[derive(Debug)]
 pub struct StagingSession {
     root: PathBuf,
-    /// لینک‌های ساخته‌شده توسط این جلسه (به ترتیب ساخت).
+    /// فایل‌های جای‌نگهدارِ ساخته‌شده توسط این جلسه (به ترتیب ساخت).
     links: Vec<PathBuf>,
     /// پوشه‌های ساخته‌شده توسط این جلسه (به ترتیب ساخت — از بیرون به داخل؛
     /// خود ریشه هم اولین عنصر است).
     created_dirs: Vec<PathBuf>,
+    /// فایل نشانهٔ مالکیت؛ در rollback نهایی باید پیش از حذف ریشه برداشته شود.
+    marker: Option<PathBuf>,
 }
 
 impl StagingSession {
@@ -295,10 +311,23 @@ impl StagingSession {
         let mut remaining_dirs = Vec::new();
         let mut failed = Vec::new();
         for dir in self.created_dirs.drain(..).rev() {
-            if dir == self.root && !including_root {
-                // ریشه staging عمداً برای فاز بعدی حفظ می‌شود — شکست نیست
-                remaining_dirs.push(dir);
-                continue;
+            if dir == self.root {
+                if !including_root {
+                    // ریشه staging عمداً برای فاز بعدی حفظ می‌شود — شکست نیست
+                    remaining_dirs.push(dir);
+                    continue;
+                }
+                // نشانه پیش از حذف ریشه برداشته می‌شود تا remove_dir با
+                // «پوشه خالی نیست» شکست نخورد.
+                if let Some(marker) = self.marker.take() {
+                    match std::fs::remove_file(&marker) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => {
+                            failed.push((marker, e.to_string()));
+                        }
+                    }
+                }
             }
             match remove_dir_fn(&dir) {
                 Ok(()) => {}
@@ -455,6 +484,7 @@ where
         root: root.clone(),
         links: Vec::with_capacity(placements.len()),
         created_dirs: Vec::new(),
+        marker: None,
     };
 
     let mut remover = remover;
@@ -486,6 +516,17 @@ where
         }
     };
 
+    // والد ریشه (فضای موقت برنامه یا base تست) باید موجود باشد.
+    if let Some(parent) = root.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return Err(StagingBuildError {
+                message: format!("ساخت والد ریشه staging ناموفق: {} ({e})", parent.display()),
+                staging_root: root,
+                cleanup: CleanupResult::default(),
+                session: None,
+            });
+        }
+    }
     // ریشه staging — نباید از قبل موجود باشد (برخورد با مسیر نامعلوم ممنوع)
     match std::fs::create_dir(&root) {
         Ok(()) => session.created_dirs.push(root.clone()),
@@ -497,6 +538,12 @@ where
                 session: None,
             });
         }
+    }
+    // نشانهٔ مالکیت — پیش از هر فایل دیگری؛ بدون آن پاک‌سازی خودکار/بازگشتی
+    // این ریشه را به‌عنوان دارایی برنامه تأیید نمی‌کند.
+    match temp_workspace::write_marker(&root) {
+        Ok(()) => session.marker = Some(root.join(temp_workspace::MARKER_FILE)),
+        Err(e) => return Err(fail(session, e)),
     }
 
     let total = placements.len();
@@ -524,11 +571,11 @@ where
         }
 
         let target = cur.join(&placement.file_name);
-        if let Err(e) = hard_link_no_overwrite(&placement.source, &target) {
+        if let Err(e) = placeholder_no_overwrite(&placement.source, &target) {
             return Err(fail(
                 session,
                 format!(
-                    "ساخت hard link برای «{}» ناموفق: {e} — عملیات بدون تغییر ادامه نیافت",
+                    "ساخت فایل موقت برای «{}» ناموفق: {e} — عملیات بدون تغییر ادامه نیافت",
                     placement.file_name
                 ),
             ));
@@ -539,19 +586,19 @@ where
     }
 
     if session.links.is_empty() {
-        return Err(fail(session, "هیچ فایلی به staging لینک نشد".into()));
+        return Err(fail(session, "هیچ فایلی به staging اضافه نشد".into()));
     }
 
     Ok(session)
 }
 
-/// ساخت ریشه staging و همه لینک‌های یک گروه.
+/// ساخت ریشه staging و همهٔ فایل‌های جای‌نگهدار یک گروه.
 ///
-/// در هر خطا (ساخت پوشه یا هر hard link) کل ساختار تا همان لحظه rollback
-/// می‌شود و هیچ اثری از staging باقی نمی‌ماند. هرگز به کپی جایگزین
-/// برنمی‌گردیم.
+/// در هر خطا (ساخت پوشه یا هر فایل موقت) کل ساختار تا همان لحظه rollback
+/// می‌شود و هیچ اثری از staging باقی نمی‌ماند. هرگز به کپی محتوای ویدیو
+/// نیاز نیست.
 ///
-/// `on_progress` پس از هر لینک موفق با (تعداد موفق، کل، placement) صدا
+/// `on_progress` پس از هر فایل موفق با (تعداد موفق، کل، placement) صدا
 /// زده می‌شود.
 pub fn build(
     root: PathBuf,
@@ -562,6 +609,62 @@ pub fn build(
     build_with_remover(root, placements, cancel, on_progress, |p| {
         std::fs::remove_file(p)
     })
+}
+
+/// پاک‌سازی نهایی یک ریشهٔ staging پس از مصرف خروجی — فقط با نشانهٔ مالکیت.
+pub fn cleanup_staging_root(root: &Path) -> Result<(), String> {
+    temp_workspace::remove_owned_dir(root, STAGING_DIR_PREFIX)
+}
+
+/// پاک‌سازی چند ریشهٔ staging؛ خطاها فقط لاگ می‌شوند و در خروجی برمی‌گردند.
+pub fn cleanup_staging_roots(roots: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let mut failed = Vec::new();
+    for root in roots {
+        if let Err(e) = cleanup_staging_root(root) {
+            logging::warn("subsource", &e);
+            failed.push((root.clone(), e));
+        }
+    }
+    failed
+}
+
+/// نگهبان RAII برای ریشه‌های staging یک اجرای pipeline — در هر خروجی
+/// (موفق، ناموفق، لغو) آثار موقت را پاک می‌کند. مسیرها فقط پس از مصرف
+/// فاز آرشیو آزاد می‌شوند، چون Drop در پایان بدنهٔ pipeline اجرا می‌شود.
+#[derive(Default)]
+pub struct StagingCleanupGuard {
+    roots: Vec<PathBuf>,
+}
+
+impl StagingCleanupGuard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add(&mut self, root: impl Into<PathBuf>) {
+        let root = root.into();
+        if !self.roots.contains(&root) {
+            self.roots.push(root);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
+}
+
+impl Drop for StagingCleanupGuard {
+    fn drop(&mut self) {
+        for (root, error) in cleanup_staging_roots(&self.roots) {
+            logging::warn(
+                "subsource",
+                &format!(
+                    "پاک‌سازی نهایی staging ناموفق بود ({}): {error}",
+                    root.display()
+                ),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -658,7 +761,7 @@ mod tests {
         assert_eq!(c.placements.len(), 3);
         assert_eq!(d.placements.len(), 1);
 
-        // ساختار نسبی: والد مشترک C:\lib — ریشه‌های staging جدا و روی همان volume
+        // ساختار نسبی: والد مشترک C:\lib — همهٔ ریشه‌ها زیر فضای موقت برنامه‌اند
         let e01 = c
             .placements
             .iter()
@@ -671,12 +774,20 @@ mod tests {
             .find(|p| p.file_name == "E03.mkv")
             .unwrap();
         assert_eq!(e03.rel_dir, PathBuf::from(""));
-        assert!(c
-            .staging_root
-            .starts_with(volume_root_of(Path::new("C:\\lib\\x")).unwrap()));
-        assert!(d
-            .staging_root
-            .starts_with(volume_root_of(Path::new("D:\\other")).unwrap()));
+        let managed = temp_workspace::root();
+        assert!(c.staging_root.starts_with(&managed));
+        assert!(d.staging_root.starts_with(&managed));
+        assert_ne!(c.staging_root, d.staging_root);
+        assert_ne!(
+            c.staging_root.parent(),
+            volume_root_of(Path::new("C:\\lib\\x")).as_deref(),
+            "ریشه staging نباید مستقیماً در ریشه volume باشد"
+        );
+        assert_ne!(
+            d.staging_root.parent(),
+            volume_root_of(Path::new("D:\\other")).as_deref(),
+            "ریشه staging نباید مستقیماً در ریشه volume باشد"
+        );
         assert!(c
             .staging_root
             .file_name()
@@ -692,12 +803,12 @@ mod tests {
     }
 
     #[test]
-    fn hard_link_refuses_existing_target() {
-        let dir = unique_dir("link-overwrite");
+    fn placeholder_refuses_existing_target() {
+        let dir = unique_dir("placeholder-overwrite");
         let src = write_video(&dir, "src.mkv", b"SRC");
         let target = write_video(&dir, "target.mkv", b"EXISTING");
 
-        let err = hard_link_no_overwrite(&src, &target).unwrap_err();
+        let err = placeholder_no_overwrite(&src, &target).unwrap_err();
         assert!(err.contains("بازنویسی ممنوع"), "{err}");
         // محتوای مقصد دست‌نخورده
         assert_eq!(std::fs::read(&target).unwrap(), b"EXISTING");
@@ -707,20 +818,28 @@ mod tests {
     }
 
     #[test]
-    fn hard_link_shares_content_without_copying() {
-        let dir = unique_dir("link-real");
+    fn placeholder_is_empty_and_never_touches_source() {
+        let dir = unique_dir("placeholder-real");
         let src = write_video(&dir, "video.mkv", b"CONTENT-ABC");
-        let target = dir.join("linked.mkv");
-        hard_link_no_overwrite(&src, &target).unwrap();
+        let target = dir.join("placeholder.mkv");
+        placeholder_no_overwrite(&src, &target).unwrap();
 
-        // تغییر در target باید بلافاصله در src دیده شود (اشاره به همان داده بدون کپی)
+        assert_eq!(std::fs::metadata(&target).unwrap().len(), 0);
+        // منبع هرگز تغییر نمی‌کند — برخلاف hard link، جای‌نگهدار دادهٔ مشترک ندارد
+        assert_eq!(std::fs::read(&src).unwrap(), b"CONTENT-ABC");
         std::fs::write(&target, b"MUTATED-CONTENT").unwrap();
-        assert_eq!(std::fs::read(&src).unwrap(), b"MUTATED-CONTENT");
+        assert_eq!(std::fs::read(&src).unwrap(), b"CONTENT-ABC");
 
-        // حذف لینک به فایل اصلی آسیب نمی‌زند
-        std::fs::remove_file(&target).unwrap();
-        assert_eq!(std::fs::read(&src).unwrap(), b"MUTATED-CONTENT");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
+    #[test]
+    fn placeholder_requires_existing_regular_source() {
+        let dir = unique_dir("placeholder-source");
+        let target = dir.join("missing.mkv");
+        let err = placeholder_no_overwrite(&dir.join("missing.mkv"), &target).unwrap_err();
+        assert!(err.contains("در دسترس نیست"), "{err}");
+        assert!(!target.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -782,7 +901,7 @@ mod tests {
         ];
         let root = base.join(format!("{STAGING_DIR_PREFIX}test2"));
         let err = build(root.clone(), &placements, None, &mut |_, _, _| {}).unwrap_err();
-        assert!(err.message.contains("hard link"), "{err}");
+        assert!(err.message.contains("فایل اصلی"), "{err}");
         assert!(err.cleanup.is_success());
         assert!(err.session.is_none());
         assert!(!root.exists(), "rollback باید ریشه را حذف کند");
@@ -870,7 +989,7 @@ mod tests {
         })
         .unwrap_err();
 
-        assert!(err.message.contains("hard link"));
+        assert!(err.message.contains("فایل اصلی"));
         assert_eq!(err.staging_root, root);
         assert!(!err.cleanup.is_success());
         assert_eq!(err.cleanup.failed.len(), 1);
@@ -1218,7 +1337,7 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(err.message.contains("hard link"));
+        assert!(err.message.contains("فایل اصلی"));
         assert!(err.cleanup.failed.is_empty());
         assert_eq!(err.cleanup.failed_dirs.len(), 1);
         assert_eq!(err.cleanup.failed_dirs[0].0, root);

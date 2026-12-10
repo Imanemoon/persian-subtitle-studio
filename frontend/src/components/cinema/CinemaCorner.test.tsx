@@ -60,7 +60,7 @@ describe("CinemaCornerCard", () => {
     const content = screen.getByTestId("cinema-content");
 
     expect(within(content).getByText("عنوان آزمایشی فیلم")).toBeInTheDocument();
-    expect(within(content).getByText(/Test Movie · ۲۰۲۴/)).toBeInTheDocument();
+    expect(within(content).getByText(/Test Movie · 2024/)).toBeInTheDocument();
     expect(screen.getByText("جلوه‌های ویژه")).toBeInTheDocument();
     expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
       "این یک فکت کوتاه",
@@ -89,6 +89,26 @@ describe("CinemaCornerCard", () => {
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(poster).toHaveTextContent("عنوان آزمایشی فیلم");
     expect(poster).toHaveTextContent("2024");
+  });
+
+  it("renders factual text and metadata with Western digits only", () => {
+    render(
+      <CinemaCornerCard
+        fact={makeFact({
+          title: "فیلم ۲۰۰۱",
+          originalTitle: "Movie 2001",
+          year: 2001,
+          fact: "این فیلم در سال ۱۹۶۸ اکران شد و ۵ جایزه گرفت.",
+        })}
+      />,
+    );
+
+    const card = screen.getByTestId("cinema-corner");
+    expect(card.textContent).not.toMatch(/[۰-۹٠-٩]/);
+    expect(card.textContent).toContain("فیلم 2001");
+    expect(card.textContent).toContain("1968");
+    expect(card.textContent).toContain("5 جایزه");
+    expect(card.textContent).toContain("2001");
   });
 
   it("renders original local key art instead of a generic gradient placeholder", () => {
@@ -144,31 +164,47 @@ describe("CinemaCornerCard", () => {
     ).toHaveAttribute("src", "/posters/test.webp");
   });
 
-  it("renders the card content without an outer background or border frame", () => {
+  it("renders a distinct floating card with a rounded surface", () => {
     render(<CinemaCornerCard fact={makeFact()} />);
 
     const card = screen.getByTestId("cinema-corner");
-    expect(card.className).not.toMatch(/\bbg-/);
-    expect(card.className).not.toMatch(/\bborder(-|$)/);
+    expect(card.className).toMatch(/\bbg-surface-1\/95\b/);
+    expect(card.className).toMatch(/\bborder\b/);
+    expect(card.className).toMatch(/rounded-\[28px\]/);
+    expect(card.className).toMatch(/\bshadow-\[/);
     expect(screen.getByTestId("cinema-poster")).toBeInTheDocument();
     expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
       "این یک فکت کوتاه",
     );
   });
 
-  it("renders the bottom dock without an extra frame, border or background", () => {
+  it("floats above the results area without moving with its scroll", () => {
     cinemaState.currentFact = makeFact();
     cinemaState.active = true;
     render(<CinemaCorner />);
 
     const dock = screen.getByTestId("cinema-dock");
-    expect(dock.className).not.toMatch(/\bbg-/);
-    expect(dock.className).not.toMatch(/\bborder(-|$)/);
-    expect(dock).toHaveClass("shrink-0");
+    expect(dock.className).toMatch(/\bfixed\b/);
+    expect(dock.className).toMatch(/\bbottom-4\b/);
+    expect(dock.className).toMatch(/\bz-30\b/);
+    expect(dock.className).toMatch(/pointer-events-none/);
     expect(dock).toContainElement(screen.getByTestId("cinema-corner"));
     expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
       "این یک فکت کوتاه",
     );
+  });
+
+  it("can be dismissed and reappears with the next fact", () => {
+    cinemaState.currentFact = makeFact();
+    cinemaState.active = true;
+    const { rerender } = render(<CinemaCorner />);
+
+    fireEvent.click(screen.getByRole("button", { name: "بستن گوشهٔ سینما" }));
+    expect(screen.queryByTestId("cinema-dock")).not.toBeInTheDocument();
+
+    cinemaState.currentFact = makeFact({ id: "film-next-2025" });
+    rerender(<CinemaCorner />);
+    expect(screen.getByTestId("cinema-dock")).toBeInTheDocument();
   });
 
   it("returns no dock node while the task view is inactive", () => {
