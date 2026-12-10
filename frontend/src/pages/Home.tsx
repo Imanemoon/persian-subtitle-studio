@@ -537,7 +537,7 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
       <div className="flex h-full min-h-0 flex-col overflow-hidden">
         <div
           data-testid="pipeline-scroll"
-          className="min-h-0 flex-1 overflow-y-auto px-4 pb-64 pt-5 sm:px-6"
+          className="min-h-0 flex-1 overflow-y-auto px-4 pb-56 pt-5 sm:px-6"
         >
           <div className="animate-rise-in mx-auto w-full max-w-4xl space-y-4">
             <DropZone
