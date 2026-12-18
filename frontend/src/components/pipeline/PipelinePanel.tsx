@@ -62,10 +62,10 @@ export function PipelinePanel({
     runActive,
     busy,
     actionError,
-    startPipeline,
     resolveDecision,
     cancelPipeline,
     dismissSummary,
+    applyImportedSubtitle,
   } = usePipeline();
   const { startHardsub } = useHardsub();
   /** راهنمای پایان جست‌وجو — snapshot حین اجرا، summary پس از پایان. */
@@ -88,6 +88,12 @@ export function PipelinePanel({
   const [importTarget, setImportTarget] = useState<PipelineItemSnapshot | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [importAmbiguity, setImportAmbiguity] = useState<{
+    sources: string[];
+    candidates: string[];
+    reason?: string;
+  } | null>(null);
+  const [selectedImportSource, setSelectedImportSource] = useState<string | null>(null);
   // ---- استخراج زیرنویس سینک‌شده (تکی و گروهی) ----
   const [extractBusy, setExtractBusy] = useState(false);
   const [extractMessage, setExtractMessage] = useState<string | null>(null);
@@ -240,25 +246,70 @@ export function PipelinePanel({
   };
 
   /**
-   * زیرنویس جایگزین برای همهٔ مواردی که مسیر خودکارشان ناکام مانده است.
-   * انتخاب یک ZIP فصل، همهٔ قسمت‌های نیازمند را پوشش می‌دهد؛ تطبیق هر عضو
-   * با قسمت خودش در بک‌اند انجام می‌شود و هیچ عضوی به زور به قسمت اول نمی‌رود.
+   * زیرنویس جایگزین را مستقیماً به ویدیوی انتخاب‌شده متصل می‌کند — بدون
+   * راه‌اندازی دوبارهٔ pipeline، probe، تشخیص هاردساب یا سینک. بک‌اند منبع
+   * (فایل/پوشه/ZIP) را امن استخراج/اعتبارسنجی می‌کند و در نبود ابهام
+   * `<stem>.srt` نهایی را با no-overwrite کنار ویدیو می‌گذارد. در ابهام،
+   * کاربر باید کاندیدای موردنظر را صریحاً تأیید کند.
    */
-  const beginImport = async (sources: string[]) => {
+  const beginImport = async (
+    sources: string[],
+    selectedSource: string | null = null,
+  ) => {
     if (sources.length === 0 || !importTarget) return;
     setImportBusy(true);
     setImportError(null);
-    const targets = items
-      .filter((item) => item.recovery?.importSubtitle)
-      .map((item) => item.videoPath);
-    const scopedTargets = targets.length > 0 ? targets : [importTarget.videoPath];
-    const ok = await startPipeline(scopedTargets, sources);
-    setImportBusy(false);
-    if (ok) {
-      setImportTarget(null);
-    } else {
-      setImportError("شروع پردازش زیرنویس جایگزین ناموفق بود؛ دوباره تلاش کنید.");
+    try {
+      const result = await api.attachImportedSubtitles(
+        [importTarget.videoPath],
+        sources,
+        selectedSource,
+      );
+      const item =
+        result.items.find((entry) => entry.videoPath === importTarget.videoPath) ??
+        result.items[0];
+      if (!item) {
+        setImportError("پاسخی از بک‌اند دریافت نشد؛ دوباره تلاش کنید.");
+        return;
+      }
+      if (item.status === "attached" && item.placedPath) {
+        applyImportedSubtitle(importTarget.videoPath, {
+          outputPath: item.placedPath,
+          sourceLabel: item.sourceLabel,
+        });
+        setImportTarget(null);
+        setImportAmbiguity(null);
+        setSelectedImportSource(null);
+        setImportError(null);
+        return;
+      }
+      if (item.status === "ambiguous" && (item.candidates?.length ?? 0) > 0) {
+        setImportAmbiguity({
+          sources,
+          candidates: item.candidates ?? [],
+          reason: item.reason,
+        });
+        setSelectedImportSource(item.candidates?.[0] ?? null);
+        return;
+      }
+      setImportError(importFailureText(item.reason, result.warnings));
+    } catch (error) {
+      setImportError(
+        (typeof error === "string" ? error : error instanceof Error ? error.message : String(error)) ||
+          "افزودن زیرنویس ناموفق بود؛ دوباره تلاش کنید.",
+      );
+    } finally {
+      setImportBusy(false);
     }
+  };
+
+  const importFailureText = (
+    reason: string | undefined,
+    warnings: string[] | undefined,
+  ): string => {
+    const detail = warnings && warnings.length > 0 ? warnings.slice(0, 2).join(" — ") : "";
+    const base = reason ?? "افزودن زیرنویس ناموفق بود؛ دوباره تلاش کنید.";
+    return detail ? `${base} (${detail})` : base;
   };
 
   const pickImportFiles = async () => {
@@ -767,44 +818,100 @@ export function PipelinePanel({
           if (importBusy) return;
           setImportTarget(null);
           setImportError(null);
+          setImportAmbiguity(null);
+          setSelectedImportSource(null);
         }}
       >
         <div className="space-y-4 text-sm">
           <p className="leading-6 text-ink-2">
-            یک فایل زیرنویس، یک پوشه یا یک ZIP انتخاب کنید. برنامه خودش
-            زیرنویس‌های فارسی معتبر را پیدا می‌کند، هر فایل را به قسمت خودش
-            نسبت می‌دهد و سپس سینک و خروجی را ادامه می‌دهد.
+            یک فایل زیرنویس، یک پوشه یا یک ZIP انتخاب کنید. برنامه زیرنویس‌های
+            فارسی معتبر را پیدا می‌کند و مستقیم کنار همین ویدیو قرار می‌دهد؛
+            پردازش، تحلیل یا تشخیص هاردساب دوباره اجرا نمی‌شود.
           </p>
           {importTarget && (
             <div className="rounded-lg border border-line bg-surface-2/60 px-3 py-2">
-              <div className="text-[11px] text-ink-3">ویدیوی نیازمند زیرنویس</div>
+              <div className="text-[11px] text-ink-3">ویدیوی انتخاب‌شده</div>
               <div dir="ltr" className="truncate text-start font-mono text-xs text-ink-1">
                 {importTarget.videoFileName}
               </div>
             </div>
           )}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <Button
-              variant="primary"
-              disabled={importBusy}
-              loading={importBusy}
-              onClick={() => void pickImportFiles()}
-            >
-              <Captions className="size-4" />
-              انتخاب فایل یا ZIP
-            </Button>
-            <Button
-              disabled={importBusy}
-              onClick={() => void pickImportFolder()}
-            >
-              <FolderOpen className="size-4" />
-              انتخاب پوشه
-            </Button>
-          </div>
-          <p className="text-[11px] leading-5 text-ink-3">
-            فقط زیرنویس فارسی معتبر استفاده می‌شود؛ فایل‌های اصلی شما هرگز
-            بازنویسی نمی‌شوند.
-          </p>
+          {importAmbiguity ? (
+            <div className="space-y-3">
+              <p className="text-xs leading-6 text-amber-200/90">
+                {importAmbiguity.reason ??
+                  "چند زیرنویس فارسی هم‌قسمت پیدا شد؛ برای جلوگیری از انتخاب اشتباه، زیرنویس موردنظر را تأیید کنید."}
+              </p>
+              <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                {importAmbiguity.candidates.map((candidate) => (
+                  <label
+                    key={candidate}
+                    className="flex cursor-pointer items-start gap-2 rounded-lg border border-line bg-surface-2/50 px-3 py-2 transition-colors hover:border-accent/40"
+                  >
+                    <input
+                      type="radio"
+                      name="import-subtitle-candidate"
+                      className="mt-0.5 size-3.5 shrink-0 accent-emerald-500"
+                      checked={selectedImportSource === candidate}
+                      onChange={() => setSelectedImportSource(candidate)}
+                    />
+                    <span dir="ltr" className="min-w-0 break-all text-start font-mono text-[11px] leading-5 text-ink-2">
+                      {candidate}
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="primary"
+                  disabled={importBusy || !selectedImportSource}
+                  loading={importBusy}
+                  onClick={() =>
+                    selectedImportSource &&
+                    void beginImport(importAmbiguity.sources, selectedImportSource)
+                  }
+                >
+                  افزودن زیرنویس انتخاب‌شده
+                </Button>
+                <Button
+                  disabled={importBusy}
+                  onClick={() => {
+                    setImportAmbiguity(null);
+                    setSelectedImportSource(null);
+                    setImportError(null);
+                  }}
+                >
+                  انتخاب دوباره
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <Button
+                  variant="primary"
+                  disabled={importBusy}
+                  loading={importBusy}
+                  onClick={() => void pickImportFiles()}
+                >
+                  <Captions className="size-4" />
+                  انتخاب فایل یا ZIP
+                </Button>
+                <Button
+                  disabled={importBusy}
+                  onClick={() => void pickImportFolder()}
+                >
+                  <FolderOpen className="size-4" />
+                  انتخاب پوشه
+                </Button>
+              </div>
+              <p className="text-[11px] leading-5 text-ink-3">
+                فقط زیرنویس فارسی معتبر استفاده می‌شود؛ فایل‌های اصلی شما هرگز
+                بازنویسی نمی‌شوند و خروجی نهایی دقیقاً هم‌نام ویدیو
+                (<span dir="ltr" className="font-mono">&lt;نام&gt;.srt</span>) است.
+              </p>
+            </>
+          )}
           {importError && (
             <p className="flex items-start gap-1.5 text-xs leading-5 text-red-300">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />

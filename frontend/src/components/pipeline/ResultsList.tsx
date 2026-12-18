@@ -499,6 +499,15 @@ function ResultRow({
               مستقل همین ویدیو.
             </p>
           )}
+          {item.hardsubProvenance === "filename" && (
+            <p
+              data-testid="hardsub-filename-provenance"
+              className="text-[11px] leading-5 text-ink-3"
+            >
+              این نتیجه از نشانهٔ قابل‌اعتماد نام فایل (HardSub/Hardsubbed) تأیید شده
+              است، نه OCR مستقل همین ویدیو.
+            </p>
+          )}
           {reason && <p className="text-[11px] leading-5 text-ink-3">{reason}</p>}
           {item.importedSubtitle && (
             <p
@@ -534,6 +543,10 @@ function outcomeDetailText(item: PipelineItemSnapshot): string | null {
     }
     case "softSubbed":
       return "زیرنویس داخل ویدیو قرار گرفته است.";
+    case "subtitleImported": {
+      const name = fileBaseName(outcome.outputPath);
+      return name ? `زیرنویس افزوده‌شده: ${name}` : "زیرنویس افزوده شد.";
+    }
     case "hardsubbed":
       return "زیرنویس فارسی داخل تصویر حک شده و قابل غیرفعال‌کردن یا تغییر نیست.";
     case "outputConflict": {

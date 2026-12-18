@@ -430,6 +430,9 @@ pub(crate) fn run_pipeline_body(
     let settings = state.settings.lock().unwrap().clone();
     let sync_workers = settings.processing.sync_workers.max(1) as usize;
     let softsub_mode = settings.processing.subtitle_output_mode == SubtitleOutputMode::SoftSub;
+    // میان‌بر نام فایل/گروه فقط وقتی فعال است که کاربر «Force Hardsub» را
+    // روشن نکرده باشد؛ در حالت اجبار، مسیر عادی تشخیص کامل اجرا می‌شود.
+    let force_hardsub = settings.hardsub.force_hardsub;
     // سیاست پردازش یکتا: خودکار — تصمیم‌های امنِ بااطمینان بک‌اند خودش می‌گیرد
     // (با ثبت دلیل در autoDecision) و موارد نامطمئن به NeedsReview می‌رود؛
     // هرگز حدس نامطمئن نمی‌زند و هیچ مانع تصمیم وسط پردازش بالا نمی‌آید.
@@ -524,7 +527,7 @@ pub(crate) fn run_pipeline_body(
                 let synced = inspection
                     .valid
                     .iter()
-                    .any(|p| is_synced_name(&p.to_string_lossy()));
+                    .any(|p| crate::output_naming::is_synced_sidecar_path(&video, p));
                 rt.sidecar_valid = inspection.valid.clone();
                 rt.sidecar_conflicts = inspection.conflicts.clone();
                 rt.artifacts.sidecar_conflicts = inspection.conflicts.clone();
@@ -1487,6 +1490,31 @@ pub(crate) fn run_pipeline_body(
             control.set_message(format!("تشخیص هاردساب: {}", items[i].video_file_name));
             emit_state(control, sink);
             emit_item(control, sink, &items[i]);
+            let group_key = group_keys.get(&i).and_then(|key| key.clone());
+            let video = PathBuf::from(&items[i].video_path);
+            // نام فایل‌های قابل‌اعتماد مانند HardSub/Hardsubbed می‌توانند
+            // بدون OCR هاردساب را تشخیص دهند؛ مگر کاربر Force Hardsub را
+            // روشن کرده باشد که در آن صورت مسیر عادی تشخیص اجرا می‌شود.
+            if !force_hardsub
+                && crate::hardsub::detect::filename_indicates_hardsub(&items[i].video_file_name)
+            {
+                crate::logging::info(
+                    "pipeline",
+                    &format!(
+                        "هاردساب از روی نام فایل تأیید شد و OCR رد شد — {}",
+                        items[i].video_file_name
+                    ),
+                );
+                items[i].outcome = Some(ItemOutcome::Hardsubbed);
+                items[i].artifacts.hardsub_provenance = Some("filename".into());
+                items[i].stage_status = StageStatus::Done;
+                counts.hardsubbed += 1;
+                emit_item(control, sink, &items[i]);
+                done += 1;
+                control.set_stage_progress(done, total);
+                emit_state(control, sink);
+                continue;
+            }
             let Some(detector) = detector.as_ref() else {
                 items[i].stage_status = StageStatus::Done;
                 emit_item(control, sink, &items[i]);
@@ -1496,56 +1524,29 @@ pub(crate) fn run_pipeline_body(
                 continue;
             };
 
-            let group_key = group_keys.get(&i).and_then(|key| key.clone());
-            let video = PathBuf::from(&items[i].video_path);
             // تصمیم معتبر سطح گروه: دست‌کم دو تأیید مستقل در همین گروه و
-            // هیچ شاهد متناقضی. پیش از استفاده، یک تأیید سبک (دو لحظه/دو
-            // ناحیه) انجام می‌شود تا ویدیوی تمیزِ هم‌گروه به‌اشتباه هاردساب
-            // اعلام نشود؛ اگر شاهد سبک کافی نبود، OCR کامل ادامه می‌یابد.
-            if let Some(key) = group_key.as_ref() {
-                if group_tracker.can_use_group(key) {
-                    match detector.quick_group_confirm(&video, &cancel) {
-                        Ok(true) => {
-                            crate::logging::info(
-                                "pipeline",
-                                &format!(
-                                    "هاردساب از تصمیم گروه تأییدشده استفاده کرد — {}: {}",
-                                    items[i].video_file_name,
-                                    key.as_str()
-                                ),
-                            );
-                            items[i].outcome = Some(ItemOutcome::Hardsubbed);
-                            items[i].artifacts.hardsub_provenance = Some("group".into());
-                            items[i].stage_status = StageStatus::Done;
-                            counts.hardsubbed += 1;
-                            emit_item(control, sink, &items[i]);
-                            done += 1;
-                            control.set_stage_progress(done, total);
-                            emit_state(control, sink);
-                            continue;
-                        }
-                        Ok(false) => {
-                            crate::logging::info(
-                                "pipeline",
-                                &format!(
-                                    "شاهد سبک گروه برای {} کافی نبود؛ OCR کامل ادامه می‌یابد",
-                                    items[i].video_file_name
-                                ),
-                            );
-                        }
-                        Err(crate::hardsub::detect::DetectError::Cancelled) => {
-                            mark_all_cancelled(control);
-                            return Err(PipelineError::Cancelled);
-                        }
-                        Err(err) => {
-                            crate::logging::warn(
-                                "pipeline",
-                                &format!(
-                                    "تأیید سبک گروه برای {} ناموفق بود؛ OCR کامل ادامه می‌یابد: {err:?}",
-                                    items[i].video_file_name
-                                ),
-                            );
-                        }
+            // هیچ شاهد متناقضی. پس از عبور از این آستانه، قسمت‌های بعدی همان
+            // گروه بدون OCR مجدد و با provenance گروهی یکدست می‌شوند.
+            if !force_hardsub {
+                if let Some(key) = group_key.as_ref() {
+                    if group_tracker.can_use_group(key) {
+                        crate::logging::info(
+                            "pipeline",
+                            &format!(
+                                "هاردساب از تصمیم گروه تأییدشده استفاده کرد — {}: {}",
+                                items[i].video_file_name,
+                                key.as_str()
+                            ),
+                        );
+                        items[i].outcome = Some(ItemOutcome::Hardsubbed);
+                        items[i].artifacts.hardsub_provenance = Some("group".into());
+                        items[i].stage_status = StageStatus::Done;
+                        counts.hardsubbed += 1;
+                        emit_item(control, sink, &items[i]);
+                        done += 1;
+                        control.set_stage_progress(done, total);
+                        emit_state(control, sink);
+                        continue;
                     }
                 }
             }
@@ -2357,7 +2358,7 @@ pub(crate) fn run_pipeline_body(
                 let synced = inspection
                     .valid
                     .iter()
-                    .any(|p| is_synced_name(&p.to_string_lossy()));
+                    .any(|p| crate::output_naming::is_synced_sidecar_path(&video, p));
                 if synced && !softsub_mode {
                     rt.outcome = Some(ItemOutcome::AlreadySynced);
                     counts.already_synced += 1;
@@ -2366,7 +2367,9 @@ pub(crate) fn run_pipeline_body(
                     let normal: Vec<PathBuf> = inspection
                         .valid
                         .iter()
-                        .filter(|p| softsub_mode || !is_synced_name(&p.to_string_lossy()))
+                        .filter(|p| {
+                            softsub_mode || !crate::output_naming::is_synced_sidecar_path(&video, p)
+                        })
                         .cloned()
                         .collect();
                     match normal.len() {
@@ -2746,6 +2749,12 @@ pub(crate) fn run_pipeline_body(
                         rt.artifacts.offset_seconds = placed_outcome.offset_seconds;
                         rt.artifacts.sync_strategy = placed_outcome.strategy.clone();
                         rt.artifacts.sync_attempts = sync_attempt_records;
+                        // ورودی سینک ساختهٔ همین اجرا (استخراج Track / دانلود
+                        // Provider / آرشیو) دیگر لازم نیست؛ حذف آن مانع باقی
+                        // ماندن هم‌زمان `<stem>.fa.srt` و `<stem>.srt` می‌شود.
+                        if let Some(warning) = remove_generated_sync_input(rt) {
+                            control.push_warning(warning);
+                        }
                         counts.synced += 1;
                         refresh_entry_siblings(state, &rt.video_path, sink);
                     }
@@ -3023,11 +3032,6 @@ fn archive_output_dir_exists(source: &crate::subsource::plan::ArchiveSource) -> 
         .join(&source.relative_video_dir)
         .join("sub");
     dir.is_dir()
-}
-
-fn is_synced_name(file_name: &str) -> bool {
-    let lower = file_name.to_lowercase();
-    lower.contains(".fa.synced.") || lower.ends_with(".fa.synced.srt")
 }
 
 /// emit آیتم مستقیماً از rt قابل-mut — برای حلقه‌های iter_mut.

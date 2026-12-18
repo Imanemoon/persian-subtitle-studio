@@ -61,6 +61,28 @@ export interface DroppedPaths {
   rejected: DroppedPathIssue[];
 }
 
+export type SubtitleImportStatus =
+  | "attached"
+  | "ambiguous"
+  | "noMatch"
+  | "conflict"
+  | "failed";
+
+export interface SubtitleImportItem {
+  videoPath: string;
+  videoFileName: string;
+  status: SubtitleImportStatus;
+  placedPath?: string;
+  sourceLabel?: string;
+  candidates?: string[];
+  reason?: string;
+}
+
+export interface SubtitleImportResult {
+  items: SubtitleImportItem[];
+  warnings?: string[];
+}
+
 export const api = {
   getLibrary: () => invoke<VideoEntry[]>("get_library"),
   getLastScan: () => invoke<ScanSummary | null>("get_last_scan"),
@@ -220,6 +242,18 @@ export const api = {
       enabled: config.enabled,
       folder: config.folder ?? null,
       pollIntervalSecs: config.pollIntervalSecs,
+    }),
+
+  // ---- افزودن مستقیم زیرنویس کاربر (فایل/پوشه/ZIP) بدون اجرای pipeline ----
+  attachImportedSubtitles: (
+    videoPaths: string[],
+    sources: string[],
+    selectedSource: string | null = null,
+  ) =>
+    invoke<SubtitleImportResult>("attach_imported_subtitles", {
+      videoPaths,
+      sources,
+      selectedSource,
     }),
 
   // ---- هاردساب — عملیات اختیاری پس از سینک؛ خروجی فایل جدید کنار ویدیو ----

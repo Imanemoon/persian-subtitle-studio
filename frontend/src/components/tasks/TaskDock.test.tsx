@@ -151,8 +151,14 @@ describe("TaskDock notifications", () => {
 
     const stack = screen.getByTestId("toast-stack");
     expect(stack).toHaveClass("fixed", "bottom-4", "right-4");
+    expect(stack).toHaveClass("w-[min(26rem,calc(100vw-2rem))]");
     expect(screen.queryByText(/اعلان‌ها و تسک‌ها/)).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveClass("w-full");
+    expect(screen.getByText("پردازش کامل شد")).toHaveClass("text-[13px]");
+    expect(screen.getByText("همهٔ ویدیوها بدون خطا آماده یا سینک شدند.")).toHaveClass(
+      "text-xs",
+      "text-ink-2",
+    );
   });
 
   it("keeps warning notifications readable as a toast", () => {
@@ -213,6 +219,66 @@ describe("TaskDock notifications", () => {
     expect(screen.queryByText("پردازش کامل شد")).not.toBeInTheDocument();
     expect(mocks.dismissSummary).not.toHaveBeenCalled();
     expect(mocks.summary).not.toBeNull();
+  });
+
+  it("auto-dismisses warning toasts after a longer readable delay", () => {
+    mocks.summary = summary("completed", { needsReview: 1 });
+    renderDock("settings");
+
+    act(() => {
+      vi.advanceTimersByTime(9_000);
+    });
+    expect(
+      screen.getByText("پردازش با چند مورد نیازمند بررسی تمام شد"),
+    ).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(1_000 + 200);
+    });
+    expect(
+      screen.queryByText("پردازش با چند مورد نیازمند بررسی تمام شد"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("auto-dismisses failed toasts after the important delay", () => {
+    mocks.summary = summary("failed", { failed: 1 });
+    renderDock("settings");
+
+    act(() => {
+      vi.advanceTimersByTime(8_000);
+    });
+    expect(screen.getByText("پردازش ناموفق ماند")).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(7_000 + 200);
+    });
+    expect(screen.queryByText("پردازش ناموفق ماند")).not.toBeInTheDocument();
+  });
+
+  it("pauses only the hovered toast and resumes after pointer leave", () => {
+    mocks.summary = summary("completed", { synced: 1 });
+    renderDock("settings");
+
+    fireEvent.pointerEnter(screen.getByRole("status"));
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(screen.getByText("پردازش کامل شد")).toBeInTheDocument();
+
+    fireEvent.pointerLeave(screen.getByRole("status"));
+    act(() => {
+      vi.advanceTimersByTime(5_000 + 200);
+    });
+    expect(screen.queryByText("پردازش کامل شد")).not.toBeInTheDocument();
+  });
+
+  it("clears toast timers when unmounted", () => {
+    const clearSpy = vi.spyOn(window, "clearTimeout");
+    mocks.summary = summary("completed", { synced: 1 });
+    const { unmount } = renderDock("settings");
+    unmount();
+    expect(clearSpy).toHaveBeenCalled();
+    clearSpy.mockRestore();
   });
 
   it("keeps failed work as a persistent notification until dismissed", () => {

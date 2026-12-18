@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::archive::types::{MAX_ARCHIVE_MEMBERS, MAX_ARCHIVE_UNPACKED_BYTES, MAX_SUBTITLE_BYTES};
@@ -694,6 +695,181 @@ fn split_trailing_year(title: &str) -> (String, Option<u32>) {
     (title.to_string(), None)
 }
 
+/// وضعیت اتصال مستقیم زیرنویس واردشده به یک ویدیو.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubtitleImportStatus {
+    Attached,
+    Ambiguous,
+    NoMatch,
+    Conflict,
+    Failed,
+}
+
+/// نتیجهٔ اتصال مستقیم برای یک ویدیوی هدف.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleImportItem {
+    pub video_path: String,
+    pub video_file_name: String,
+    pub status: SubtitleImportStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// نتیجهٔ کامل اتصال مستقیم زیرنویس‌ها (بدون اجرای pipeline).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleImportResult {
+    pub items: Vec<SubtitleImportItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// استخراج امن منبع‌ها (فایل/پوشه/ZIP)، تطبیق نام‌محور و جانمایی مستقیم
+/// به‌عنوان `<stem>.srt` نهایی — بدون هیچ probe/OCR/سینک/مرحلهٔ pipeline.
+///
+/// - فایل‌های نامعتبر/غیرفارسی/ناامن در `collect_sources` رد می‌شوند.
+/// - در ابهام، هیچ فایلی جانمایی نمی‌شود و فهرست کاندیداها برمی‌گردد؛
+///   کاربر باید با `selected_source` انتخاب خود را تأیید کند.
+/// - مقصد موجود هرگز بازنویسی نمی‌شود (`Conflict`).
+pub fn attach_imported_subtitles(
+    videos: &[VideoEntry],
+    sources: &[String],
+    selected_source: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<SubtitleImportResult, String> {
+    let set = collect_sources(sources, cancel)?;
+    let mut items = Vec::with_capacity(videos.len());
+    let selected = selected_source
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    for video in videos {
+        let mut matched = match_subtitle(video, &set.items);
+
+        if let Some(chosen_label) = selected {
+            let candidate_allowed = match &matched {
+                ImportMatch::Matched { source_label, .. } => source_label == chosen_label,
+                ImportMatch::Ambiguous { candidates, .. } => {
+                    candidates.iter().any(|candidate| candidate == chosen_label)
+                }
+                ImportMatch::NoMatch => false,
+            };
+            if candidate_allowed {
+                if let Some(found) = set.items.iter().find(|item| {
+                    item.source_label == chosen_label || item.original_name == chosen_label
+                }) {
+                    matched = ImportMatch::Matched {
+                        path: found.path.clone(),
+                        source_label: found.source_label.clone(),
+                    };
+                }
+            } else if selected.is_some() && videos.len() == 1 {
+                // انتخاب صریح کاربر با هیچ کاندیدای معتبر این ویدیو تطبیق نداشت.
+                items.push(SubtitleImportItem {
+                    video_path: video.path.clone(),
+                    video_file_name: video.file_name.clone(),
+                    status: SubtitleImportStatus::Failed,
+                    placed_path: None,
+                    source_label: Some(chosen_label.to_string()),
+                    candidates: Vec::new(),
+                    reason: Some("زیرنویس انتخاب‌شده برای این ویدیو معتبر نیست".into()),
+                });
+                continue;
+            }
+        }
+        match matched {
+            ImportMatch::Matched { path, source_label } => {
+                let video_path = Path::new(&video.path);
+                let target = crate::output_naming::synced_sidecar_target(video_path);
+                match crate::archive::placement::place_subtitle(&path, &target) {
+                    Ok(_) => {
+                        crate::logging::info(
+                            "subtitle-import",
+                            &format!(
+                                "زیرنویس «{}» مستقیماً کنار ویدیو جانمایی شد: {}",
+                                source_label,
+                                target.display()
+                            ),
+                        );
+                        items.push(SubtitleImportItem {
+                            video_path: video.path.clone(),
+                            video_file_name: video.file_name.clone(),
+                            status: SubtitleImportStatus::Attached,
+                            placed_path: Some(target.to_string_lossy().into_owned()),
+                            source_label: Some(source_label),
+                            candidates: Vec::new(),
+                            reason: None,
+                        });
+                    }
+                    Err(crate::archive::placement::PlacementError::TargetExists(preserved)) => {
+                        items.push(SubtitleImportItem {
+                            video_path: video.path.clone(),
+                            video_file_name: video.file_name.clone(),
+                            status: SubtitleImportStatus::Conflict,
+                            placed_path: Some(preserved.to_string_lossy().into_owned()),
+                            source_label: Some(source_label),
+                            candidates: Vec::new(),
+                            reason: Some(format!(
+                                "فایل زیرنویس «{}» از قبل کنار ویدیو وجود دارد؛ بازنویسی نشد",
+                                preserved
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "خروجی".into())
+                            )),
+                        });
+                    }
+                    Err(err) => {
+                        items.push(SubtitleImportItem {
+                            video_path: video.path.clone(),
+                            video_file_name: video.file_name.clone(),
+                            status: SubtitleImportStatus::Failed,
+                            placed_path: None,
+                            source_label: Some(source_label),
+                            candidates: Vec::new(),
+                            reason: Some(format!("جانمایی زیرنویس ناموفق بود: {err}")),
+                        });
+                    }
+                }
+            }
+            ImportMatch::Ambiguous { candidates, reason } => {
+                items.push(SubtitleImportItem {
+                    video_path: video.path.clone(),
+                    video_file_name: video.file_name.clone(),
+                    status: SubtitleImportStatus::Ambiguous,
+                    placed_path: None,
+                    source_label: None,
+                    candidates,
+                    reason: Some(reason),
+                });
+            }
+            ImportMatch::NoMatch => {
+                items.push(SubtitleImportItem {
+                    video_path: video.path.clone(),
+                    video_file_name: video.file_name.clone(),
+                    status: SubtitleImportStatus::NoMatch,
+                    placed_path: None,
+                    source_label: None,
+                    candidates: Vec::new(),
+                    reason: Some("هیچ زیرنویس فارسی معتبری با این قسمت/فیلم تطبیق نداشت".into()),
+                });
+            }
+        }
+    }
+
+    Ok(SubtitleImportResult {
+        items,
+        warnings: set.warnings.clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -986,6 +1162,147 @@ mod tests {
             ));
         }
         drop(set);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn entry_in(
+        dir: &Path,
+        name: &str,
+        show: Option<&str>,
+        season: Option<u32>,
+        episode: Option<u32>,
+    ) -> VideoEntry {
+        let path = dir.join(name);
+        std::fs::write(&path, b"VIDEO-ORIGINAL").unwrap();
+        VideoEntry {
+            id: path.to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
+            file_name: name.into(),
+            size_bytes: 14,
+            modified_ms: None,
+            parent_dir: dir.to_string_lossy().into_owned(),
+            show_name: show.map(Into::into),
+            season,
+            episode,
+            sibling_subtitles: Vec::new(),
+            analysis: None,
+        }
+    }
+
+    #[test]
+    fn attaches_zip_episode_directly_with_exact_video_stem_and_no_sync_files() {
+        use std::io::Write;
+        let dir = temp_dir("attach-zip");
+        let zip_path = dir.join("subs.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("Show.S01E01.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+        let video = entry_in(
+            &dir,
+            "Show.S01E01.1080p.mkv",
+            Some("Show"),
+            Some(1),
+            Some(1),
+        );
+        let cancel = AtomicBool::new(false);
+        let result = attach_imported_subtitles(
+            std::slice::from_ref(&video),
+            &[zip_path.to_string_lossy().into_owned()],
+            None,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(result.items.len(), 1, "{result:?}");
+        assert_eq!(result.items[0].status, SubtitleImportStatus::Attached);
+        let placed = dir.join("Show.S01E01.1080p.srt");
+        assert_eq!(
+            result.items[0].placed_path.as_deref(),
+            Some(placed.to_string_lossy().as_ref())
+        );
+        assert_eq!(std::fs::read_to_string(&placed).unwrap(), FA_SRT);
+        assert_eq!(std::fs::read(&video.path).unwrap(), b"VIDEO-ORIGINAL");
+        assert!(!dir.join("Show.S01E01.1080p.fa.srt").exists());
+        assert!(!dir.join("Show.S01E01.1080p.fa.synced.srt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn attach_conflict_never_overwrites_existing_subtitle() {
+        use std::io::Write;
+        let dir = temp_dir("attach-conflict");
+        let zip_path = dir.join("subs.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("Show.S01E01.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+        let video = entry_in(&dir, "Show.S01E01.mkv", Some("Show"), Some(1), Some(1));
+        let existing = dir.join("Show.S01E01.srt");
+        std::fs::write(&existing, "USER-KEEP").unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = attach_imported_subtitles(
+            &[video],
+            &[zip_path.to_string_lossy().into_owned()],
+            None,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(result.items[0].status, SubtitleImportStatus::Conflict);
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "USER-KEEP");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ambiguous_attach_requires_explicit_confirmation_before_placing() {
+        use std::io::Write;
+        let dir = temp_dir("attach-ambiguous");
+        let zip_path = dir.join("subs.zip");
+        let second = "1\n00:00:01,000 --> 00:00:02,000\nزیرنویس دوم\n";
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer
+                .start_file("Show.S01E01.1080p.fa.srt", options)
+                .unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer
+                .start_file("Show.S01E01.720p.fa.srt", options)
+                .unwrap();
+            writer.write_all(second.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+        let video = entry_in(&dir, "Show.S01E01.mkv", Some("Show"), Some(1), Some(1));
+        let sources = vec![zip_path.to_string_lossy().into_owned()];
+        let cancel = AtomicBool::new(false);
+        let first =
+            attach_imported_subtitles(std::slice::from_ref(&video), &sources, None, &cancel)
+                .unwrap();
+        assert_eq!(first.items[0].status, SubtitleImportStatus::Ambiguous);
+        assert_eq!(first.items[0].candidates.len(), 2);
+        assert!(!dir.join("Show.S01E01.srt").exists());
+
+        let chosen = first.items[0]
+            .candidates
+            .iter()
+            .find(|label| label.contains("720p"))
+            .expect("720p candidate")
+            .clone();
+        let confirmed =
+            attach_imported_subtitles(&[video], &sources, Some(&chosen), &cancel).unwrap();
+        assert_eq!(confirmed.items[0].status, SubtitleImportStatus::Attached);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Show.S01E01.srt")).unwrap(),
+            second
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -170,6 +170,20 @@ describe("subtitle and location actions", () => {
     expect(faSidecarPath("C:\\Media\\Movie.mkv")).toBe("C:\\Media\\Movie.fa.srt");
   });
 
+  it("opens a directly imported subtitle using the exact video filename", () => {
+    const imported = item("C:\\Media\\Episode.mkv", {
+      outcome: {
+        kind: "subtitleImported",
+        outputPath: "C:\\Media\\Episode.srt",
+      },
+    });
+    expect(subtitleAccess(imported)).toEqual({
+      kind: "open",
+      path: "C:\\Media\\Episode.srt",
+    });
+    expect(resultLocationPath(imported)).toBe("C:\\Media\\Episode.srt");
+  });
+
   it("returns no subtitle action for failed results", () => {
     expect(
       subtitleAccess(item("C:\\Media\\Failed.mkv", {

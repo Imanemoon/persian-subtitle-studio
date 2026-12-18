@@ -62,11 +62,16 @@ fn validate_video_file(video: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// sidecar کاندیدای فارسی معتبر — synced اول، بعد fa.srt.
+/// sidecar کاندیدای فارسی معتبر — خروجی نهایی `<stem>.srt` اول، سپس
+/// legacy `.fa.synced.srt` و در نهایت `.fa.srt`.
 fn find_valid_sidecar(video: &Path) -> Option<PathBuf> {
     let stem = video.file_stem()?.to_string_lossy().into_owned();
     let dir = video.parent().filter(|dir| !dir.as_os_str().is_empty())?;
-    for name in [format!("{stem}.fa.synced.srt"), format!("{stem}.fa.srt")] {
+    for name in [
+        format!("{stem}.srt"),
+        format!("{stem}.fa.synced.srt"),
+        format!("{stem}.fa.srt"),
+    ] {
         let candidate = dir.join(name);
         let Ok(metadata) = fs::symlink_metadata(&candidate) else {
             continue;

@@ -35,7 +35,6 @@ pub fn group_key(
     if show.is_empty() {
         return None;
     }
-    let signature = release_signature(file_name)?;
     let show_slug: String = show
         .to_lowercase()
         .chars()
@@ -44,19 +43,31 @@ pub fn group_key(
     if show_slug.is_empty() {
         return None;
     }
+    // وقتی امضای کامل (شامل گروه انتشار) موجود است، همان مرز رلیز را حفظ
+    // می‌کند. برای سریال‌هایی مثل `[AWHT] Show - 02 [720p].mkv` که برچسب
+    // گروه/منبع ندارند، هویت مطمئن «سریال + فصل + اثر انگشت فنی» کافی است؛
+    // کیفیت/منبع/کدکِ موجود هم در امضای جزئی حفظ می‌شوند تا رلیزهای متفاوت
+    // تصادفی با هم قاطی نشوند.
+    let release_component = match release_signature(file_name) {
+        Some(signature) => signature,
+        None => format!("partial:{}", partial_release_signature(file_name)),
+    };
     Some(GroupKey(format!(
-        "{show_slug}|s{season:02}|{signature}|{}x{}|{}",
+        "{show_slug}|s{season:02}|{release_component}|{}x{}|{}",
         fingerprint.width,
         fingerprint.height,
         fingerprint.codec.to_lowercase()
     )))
 }
 
-/// امضای فنی نام فایل — فقط دسته‌های قطعی و مستقل.
-///
-/// برای جلوگیری از گروه‌بندی خوش‌بینانه، حداقل **سه** دسته لازم است؛
-/// دسته‌های احتمالی: quality, source, codec, release-group.
-pub fn release_signature(file_name: &str) -> Option<String> {
+struct ReleaseParts {
+    quality: Option<String>,
+    source: Option<String>,
+    codec: Option<String>,
+    release_group: Option<String>,
+}
+
+fn release_parts(file_name: &str) -> ReleaseParts {
     let stem = file_name
         .rsplit_once('.')
         .map(|(stem, _)| stem)
@@ -99,43 +110,69 @@ pub fn release_signature(file_name: &str) -> Option<String> {
             }
         }
     }
+    ReleaseParts {
+        quality,
+        source,
+        codec,
+        release_group,
+    }
+}
 
+fn joined_release_parts(parts: &ReleaseParts, include_group: bool) -> String {
+    let mut output = Vec::new();
+    if let Some(q) = &parts.quality {
+        output.push(format!("q={q}"));
+    }
+    if let Some(s) = &parts.source {
+        output.push(format!("src={s}"));
+    }
+    if let Some(c) = &parts.codec {
+        output.push(format!("codec={c}"));
+    }
+    if include_group {
+        if let Some(g) = &parts.release_group {
+            output.push(format!("grp={g}"));
+        }
+    }
+    output.join(";")
+}
+
+fn partial_release_signature(file_name: &str) -> String {
+    let parts = release_parts(file_name);
+    let signature = joined_release_parts(&parts, false);
+    if signature.is_empty() {
+        "plain".into()
+    } else {
+        signature
+    }
+}
+
+/// امضای فنی نام فایل — فقط دسته‌های قطعی و مستقل.
+///
+/// برای جلوگیری از گروه‌بندی خوش‌بینانه، حداقل **سه** دسته لازم است؛
+/// دسته‌های احتمالی: quality, source, codec, release-group.
+pub fn release_signature(file_name: &str) -> Option<String> {
+    let parts = release_parts(file_name);
+    // بدون برچسب گروه انتشار، امضای کامل ساخته نمی‌شود؛ group_key از امضای
+    // جزئی (کیفیت/منبع/کدک + اثر انگشت) استفاده می‌کند.
+    parts.release_group.as_ref()?;
     let mut categories = BTreeSet::new();
-    if quality.is_some() {
+    if parts.quality.is_some() {
         categories.insert("quality");
     }
-    if source.is_some() {
+    if parts.source.is_some() {
         categories.insert("source");
     }
-    if codec.is_some() {
+    if parts.codec.is_some() {
         categories.insert("codec");
     }
-    if release_group.is_some() {
-        categories.insert("group");
-    }
-    // بدون برچسب گروه انتشار، تصمیم گروهی مجاز نیست؛ حتی اگر کیفیت/منبع/کدک
-    // یکسان باشند، ممکن است دو رلیز مستقل با هاردساب متفاوت باشند.
-    release_group.as_ref()?;
+    categories.insert("group");
     // حداقل سه دستهٔ مستقل؛ دو دسته (مثلاً 1080p.WEB-DL) بیش از حد شبیه
     // نام‌های تصادفی است و اجازهٔ انتشار گروهی نمی‌دهد.
     if categories.len() < 3 {
         return None;
     }
-
-    let mut parts = Vec::new();
-    if let Some(q) = quality {
-        parts.push(format!("q={q}"));
-    }
-    if let Some(s) = source {
-        parts.push(format!("src={s}"));
-    }
-    if let Some(c) = codec {
-        parts.push(format!("codec={c}"));
-    }
-    if let Some(g) = release_group {
-        parts.push(format!("grp={g}"));
-    }
-    Some(parts.join(";"))
+    Some(joined_release_parts(&parts, true))
 }
 
 fn is_quality(token: &str) -> bool {
@@ -344,11 +381,7 @@ mod tests {
     #[test]
     fn refuses_weak_or_ambiguous_identity() {
         let ff = fp(1920, 1080, "h264");
-        // فقط کیفیت — نه منبع/کدک/گروه
-        assert!(group_key(Some("Show"), Some(1), "Show.S01E01.1080p.mkv", &ff).is_none());
-        // دو دسته — هنوز کمتر از سه
-        assert!(group_key(Some("Show"), Some(1), "Show.S01E01.720p.WEB-DL.mkv", &ff).is_none());
-        // بدون نام سریال یا فصل
+        // بدون نام سریال یا فصل → هویت گروه قابل‌اعتماد نیست
         assert!(group_key(
             None,
             Some(1),
@@ -364,13 +397,61 @@ mod tests {
         )
         .is_none());
         // برچسب پس از خط تیره فنی است، نه گروه
-        assert!(group_key(
+        assert!(release_signature("Show.S01E01.1080p.WEB-DL.x264-h264.mkv").is_none());
+        // حتی بدون گروه انتشار، کیفیت/منبع/سریال متفاوت نباید در یک گروه بیفتند.
+        let a = group_key(Some("Show"), Some(1), "Show.S01E01.1080p.WEB-DL.mkv", &ff).unwrap();
+        let same = group_key(Some("Show"), Some(1), "Show.S01E02.1080p.WEB-DL.mkv", &ff).unwrap();
+        assert_eq!(a, same);
+        let different_source =
+            group_key(Some("Show"), Some(1), "Show.S01E01.1080p.BluRay.mkv", &ff).unwrap();
+        let different_quality = group_key(
             Some("Show"),
             Some(1),
-            "Show.S01E01.1080p.WEB-DL.x264-h264.mkv",
-            &ff
+            "Show.S01E01.720p.WEB-DL.mkv",
+            &fp(1280, 720, "h264"),
         )
-        .is_none());
+        .unwrap();
+        let different_show =
+            group_key(Some("Other"), Some(1), "Other.S01E01.1080p.WEB-DL.mkv", &ff).unwrap();
+        assert_ne!(a, different_source);
+        assert_ne!(a, different_quality);
+        assert_ne!(a, different_show);
+    }
+
+    #[test]
+    fn groups_confidently_identified_show_without_release_tags() {
+        let ff = fp(1280, 720, "h264");
+        let a = group_key(
+            Some("Summer Time Render"),
+            Some(1),
+            "[AWHT] Summer Time Render - 02 [720p].mkv",
+            &ff,
+        )
+        .expect("show + season + fingerprint should group");
+        let b = group_key(
+            Some("Summer Time Render"),
+            Some(1),
+            "[AWHT] Summer Time Render - 03 [720p].mkv",
+            &ff,
+        )
+        .expect("same show/season/fingerprint should group");
+        assert_eq!(a, b);
+        let other_show = group_key(
+            Some("Kanata no Astra"),
+            Some(1),
+            "E02@nimeCityDram.Kanata no Astra.mkv",
+            &ff,
+        )
+        .unwrap();
+        assert_ne!(a, other_show);
+        let other_fp = group_key(
+            Some("Summer Time Render"),
+            Some(1),
+            "[AWHT] Summer Time Render - 04 [720p].mkv",
+            &fp(1920, 1080, "h264"),
+        )
+        .unwrap();
+        assert_ne!(a, other_fp);
     }
 
     #[test]

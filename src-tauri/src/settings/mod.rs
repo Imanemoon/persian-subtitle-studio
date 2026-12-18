@@ -79,6 +79,9 @@ pub struct HardsubSettings {
     pub quality: HardsubQuality,
     /// تعداد انکود هم‌زمان (clamp 1..=4)
     pub workers: u32,
+    /// اجبار تشخیص کامل هاردساب: میان‌برهای نام فایل و تصمیم گروهی نادیده
+    /// گرفته می‌شوند و مسیر عادی تشخیص/پردازش اجرا می‌شود.
+    pub force_hardsub: bool,
 }
 
 impl Default for HardsubSettings {
@@ -87,6 +90,7 @@ impl Default for HardsubSettings {
             encoder: HardsubEncoder::Auto,
             quality: HardsubQuality::Fast,
             workers: 2,
+            force_hardsub: false,
         }
     }
 }

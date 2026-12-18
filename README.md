@@ -24,7 +24,7 @@ SubSync Studio یک برنامهٔ دسکتاپ ویندوزی است که کل 
 
 > **English:** A Windows desktop app that automates the whole Persian-subtitle workflow:
 > extract embedded tracks, download from SubSource, match & extract subtitle archives,
-> sync timing with FFsubsync, and place the final `<name>.fa.synced.srt` next to your videos.
+> sync timing with FFsubsync, and place the final `<name>.srt` next to your videos.
 
 | راه‌اندازی اولین اجرا (پیش‌نیازها خودکار نصب می‌شوند) | نتیجهٔ اجرا |
 | :---: | :---: |
@@ -294,11 +294,9 @@ subtitles for your entire video library:
   deleted, existing users are migrated with a snapshot of their own effective values,
   and each run captures a profile snapshot at start (mid-run setting changes never
   affect a running job — also recorded in the batch report)
-- **Output naming templates** — intentionally limited placeholders (`{name}`, `{show}`,
-  `{season}`, `{episode}`, `{parent}`) that only build the base name of the synced
-  sidecar output; the `.fa.synced.srt` suffix is always preserved so Persian detection
-  keeps working on re-runs. Missing metadata deterministically falls back to the video
-  name, templates are validated on save, the renderer strips path separators and
+- **Output naming** - the final synced sidecar is always exactly the video filename
+  with `.srt` and is never overwritten; legacy `.fa.synced.srt` sidecars are still
+  recognized so Persian detection keeps working on re-runs
   Windows-reserved names, output always stays inside the video's own folder, and
   collisions go through the existing no-overwrite policy
 - **Subtitle editor** — SRT editing with cue text/timestamp edits, add/delete, search
@@ -324,7 +322,7 @@ subtitles for your entire video library:
   containment, quality tier), and the best confident result is downloaded and validated
   through the existing pipeline. Provider failures are reported per-source without
   affecting other providers. Below the confidence threshold → NeedsReview
-- **Place `<name>.fa.synced.srt` next to each video** — strict no-overwrite policy
+- **Place `<name>.srt` next to each video** - strict no-overwrite policy
 - **First-run setup wizard** auto-installs all prerequisites (ffmpeg, Python, ffsubsync —
   version-pinned, SHA256-verified, per-user, no admin required)
 - **Honest progress everywhere** — every number and status comes from the backend; fake

@@ -14,6 +14,7 @@ fn main() {
     }
     let image = PathBuf::from(&args[1]);
     let output_base = PathBuf::from(&args[2]);
+    record_invocation(&image);
     let mode = fs::read_to_string(exe_dir().join(".fake_tesseract_mode"))
         .unwrap_or_else(|_| "persian".into())
         .trim()
@@ -94,4 +95,29 @@ fn exe_dir() -> PathBuf {
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// ثبت هر فراخوانی واقعی Tesseract تا تست‌ها بتوانند «رد شدن OCR» را ثابت کنند.
+fn record_invocation(image: &Path) {
+    let dir = exe_dir().join("ocr_calls");
+    let _ = fs::create_dir_all(&dir);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let image_name = image
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("image")
+        .replace(
+            |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_',
+            "_",
+        );
+    let _ = fs::write(
+        dir.join(format!(
+            "ocr-{}-{nanos}-{image_name}.marker",
+            std::process::id()
+        )),
+        b"1",
+    );
 }

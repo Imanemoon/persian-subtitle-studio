@@ -188,6 +188,7 @@ export interface HardsubSettings {
   encoder: HardsubEncoder;
   quality: HardsubQuality;
   workers: number;
+  forceHardsub: boolean;
 }
 
 /** تایپوگرافی هاردساب — قرینه HardsubTypography بک‌اند.

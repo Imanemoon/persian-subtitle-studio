@@ -1,9 +1,9 @@
 //! نام‌گذاری خروجی‌ها — قرارداد ثابت و بدون پیکربندی.
 //!
 //! بازخورد محصول: کاربر قالب نام انتخاب نمی‌کند. خروجی sidecar سینک‌شده
-//! همیشه **هم‌نام خود ویدیو** است با پسوند قراردادی `.fa.synced.srt`:
-//! - پسوند قراردادی هرگز عوض نمی‌شود تا تشخیص فارسی/سینک‌شده در اجراهای
-//!   بعدی (`inspect_persian_sidecars` و plan هاردساب) کار کند.
+//! همیشه **هم‌نام دقیق خود ویدیو** است: `Episode.mkv` → `Episode.srt`.
+//! - پسوند `.srt` ساده خروجی نهایی است؛ نام‌های قدیمی `.fa.synced.srt` و
+//!   `.fa.srt` هنوز برای سازگاری با کتابخانه‌های قبلی شناسایی می‌شوند.
 //! - خروجی فقط رشتهٔ نام است — همیشه زیر پوشهٔ خود ویدیو join می‌شود، پس
 //!   path traversal ساختاری ناممکن است.
 //! - تعارض با فایل موجود از مسیر no-overwrite موجود (`place_subtitle` با
@@ -11,10 +11,13 @@
 
 use std::path::Path;
 
-/// پسوند قراردادی sidecar سینک‌شدهٔ فارسی.
-pub const SYNCED_SIDECAR_SUFFIX: &str = ".fa.synced.srt";
+/// پسوند نهایی sidecar سینک‌شده: دقیقاً هم‌نام ویدیو با `.srt`.
+pub const SYNCED_SIDECAR_SUFFIX: &str = ".srt";
 
-/// مسیر نهایی sidecar سینک‌شده — همیشه هم‌نام ویدیو، داخل پوشهٔ خود ویدیو.
+/// پسوند قدیمی sidecar سینک‌شده — فقط برای شناسایی فایل‌های موجود.
+pub const LEGACY_SYNCED_SIDECAR_SUFFIX: &str = ".fa.synced.srt";
+
+/// مسیر نهایی sidecar سینک‌شده — هم‌نام دقیق ویدیو، داخل پوشهٔ خود ویدیو.
 /// stem از نام فایل موجود روی فایل‌سیستم می‌آید؛ اگر عجیب‌تر از انتظار بود
 /// (بدون stem قابل‌خواندن) fallback قطعی به «subtitle» می‌رود، هرگز مسیر
 /// پوچ یا شکسته ساخته نمی‌شود.
@@ -28,23 +31,41 @@ pub fn synced_sidecar_target(video: &Path) -> std::path::PathBuf {
     parent.join(format!("{stem}{SYNCED_SIDECAR_SUFFIX}"))
 }
 
+/// آیا این مسیر خروجی سینک‌شدهٔ همین ویدیو است (قرارداد جدید یا نام‌های قدیمی)؟
+/// مقایسه روی نام فایل است؛ caller باید اطمینان داشته باشد مسیر در پوشهٔ
+/// همان ویدیو و از فهرست sidecarهای معتبر است.
+pub fn is_synced_sidecar_path(video: &Path, candidate: &Path) -> bool {
+    let Some(candidate_name) = candidate.file_name().map(|name| name.to_string_lossy()) else {
+        return false;
+    };
+    let candidate_lower = candidate_name.to_lowercase();
+    if let Some(target_name) = synced_sidecar_target(video).file_name() {
+        if candidate_lower == target_name.to_string_lossy().to_lowercase() {
+            return true;
+        }
+    }
+    // سازگاری با خروجی نسخه‌های قبلی: `<stem>.fa.synced.srt`
+    candidate_lower.contains(".fa.synced.") || candidate_lower.ends_with(".fa.synced.srt")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn target_is_video_name_with_contract_suffix_in_same_dir() {
+    fn target_is_video_name_with_srt_suffix_in_same_dir() {
         let video = std::path::PathBuf::from("D:/Media/Season 01/Show.S01E05.1080p.mkv");
         let target = synced_sidecar_target(&video);
         assert_eq!(
             target,
-            std::path::PathBuf::from("D:/Media/Season 01/Show.S01E05.1080p.fa.synced.srt")
+            std::path::PathBuf::from("D:/Media/Season 01/Show.S01E05.1080p.srt")
         );
         assert!(
             target.parent() == video.parent(),
             "خروجی داخل همان پوشه است"
         );
         assert!(target.to_string_lossy().ends_with(SYNCED_SIDECAR_SUFFIX));
+        assert!(is_synced_sidecar_path(&video, &target));
     }
 
     #[test]
@@ -53,7 +74,7 @@ mod tests {
         let target = synced_sidecar_target(&video);
         assert_eq!(
             target.file_name().unwrap().to_string_lossy(),
-            "قسمت اول.fa.synced.srt"
+            "قسمت اول.srt"
         );
     }
 
@@ -63,7 +84,24 @@ mod tests {
         let target = synced_sidecar_target(Path::new(""));
         assert_eq!(
             target.file_name().unwrap().to_string_lossy(),
-            "subtitle.fa.synced.srt"
+            "subtitle.srt"
         );
+    }
+
+    #[test]
+    fn legacy_synced_names_are_still_recognized_but_plain_fa_is_not_synced() {
+        let video = std::path::PathBuf::from("D:/Media/Episode.mkv");
+        assert!(is_synced_sidecar_path(
+            &video,
+            Path::new("D:/Media/Episode.fa.synced.srt")
+        ));
+        assert!(!is_synced_sidecar_path(
+            &video,
+            Path::new("D:/Media/Episode.fa.srt")
+        ));
+        assert!(!is_synced_sidecar_path(
+            &video,
+            Path::new("D:/Media/Other.srt")
+        ));
     }
 }

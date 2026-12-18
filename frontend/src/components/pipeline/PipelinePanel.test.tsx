@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SubtitleImportResult } from "../../lib/api";
 import type {
   PipelineCounts,
   PipelineItemSnapshot,
@@ -17,6 +18,10 @@ const mocks = vi.hoisted(() => ({
   priorRunEta: null as { seconds: number; source: "previousRun" } | null,
   actionError: null as string | null,
   startPipeline: vi.fn(async () => true),
+  applyImportedSubtitle: vi.fn(),
+  attachImportedSubtitles: vi.fn(async (): Promise<SubtitleImportResult> => ({ items: [] })),
+  pickSubtitleSources: vi.fn(async () => ["C:\\subs.zip"] as string[] | null),
+  pickSubtitleFolder: vi.fn(async () => null as string | null),
   resolveDecision: vi.fn(async () => {}),
   cancelPipeline: vi.fn(async () => {}),
   dismissSummary: vi.fn(),
@@ -35,6 +40,7 @@ vi.mock("../../hooks/usePipeline", () => ({
     busy: false,
     actionError: mocks.actionError,
     startPipeline: mocks.startPipeline,
+    applyImportedSubtitle: mocks.applyImportedSubtitle,
     resolveDecision: mocks.resolveDecision,
     cancelPipeline: mocks.cancelPipeline,
     dismissSummary: mocks.dismissSummary,
@@ -72,6 +78,9 @@ vi.mock("../../lib/api", () => ({
     })),
     planHardsub: vi.fn(async () => ({ encoder: "cpu", items: [], skipped: [] })),
     resetSubtitle: vi.fn(async () => {}),
+    attachImportedSubtitles: mocks.attachImportedSubtitles,
+    pickSubtitleSources: mocks.pickSubtitleSources,
+    pickSubtitleFolder: mocks.pickSubtitleFolder,
   },
 }));
 
@@ -158,6 +167,9 @@ describe("PipelinePanel processing list", () => {
     mocks.etaSeconds = null;
     mocks.priorRunEta = null;
     mocks.actionError = null;
+    mocks.pickSubtitleSources.mockResolvedValue(["C:\\subs.zip"]);
+    mocks.pickSubtitleFolder.mockResolvedValue(null);
+    mocks.attachImportedSubtitles.mockResolvedValue({ items: [] });
     vi.clearAllMocks();
   });
 
@@ -585,5 +597,114 @@ describe("PipelinePanel processing list", () => {
 
     expect(screen.queryByText("1 ویدیو")).not.toBeInTheDocument();
     expect(screen.getByText("نتایج پردازش")).toBeInTheDocument();
+  });
+
+  it("attaches an imported ZIP subtitle directly without restarting the pipeline", async () => {
+    const videoPath = "C:\\Media\\NeedsSub.S01E01.mkv";
+    const items = [
+      baseItem({
+        videoPath,
+        videoFileName: "NeedsSub.S01E01.mkv",
+        outcome: { kind: "skipped", reason: "زیرنویس پیدا نشد" },
+        recovery: {
+          internetSearch: false,
+          importSubtitle: true,
+          message: "زیرنویس فارسی اضافه کنید.",
+        },
+      }),
+    ];
+    mocks.attachImportedSubtitles.mockResolvedValue({
+      items: [
+        {
+          videoPath,
+          videoFileName: "NeedsSub.S01E01.mkv",
+          status: "attached",
+          placedPath: "C:\\Media\\NeedsSub.S01E01.srt",
+          sourceLabel: "subs.zip:NeedsSub.S01E01.fa.srt",
+        },
+      ],
+    });
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "افزودن زیرنویس" }));
+    fireEvent.click(screen.getByRole("button", { name: "انتخاب فایل یا ZIP" }));
+
+    await waitFor(() =>
+      expect(mocks.attachImportedSubtitles).toHaveBeenCalledWith(
+        [videoPath],
+        ["C:\\subs.zip"],
+        null,
+      ),
+    );
+    expect(mocks.startPipeline).not.toHaveBeenCalled();
+    expect(mocks.applyImportedSubtitle).toHaveBeenCalledWith(videoPath, {
+      outputPath: "C:\\Media\\NeedsSub.S01E01.srt",
+      sourceLabel: "subs.zip:NeedsSub.S01E01.fa.srt",
+    });
+  });
+
+  it("requires explicit selection when imported ZIP subtitles are ambiguous", async () => {
+    const videoPath = "C:\\Media\\NeedsSub.S01E01.mkv";
+    const items = [
+      baseItem({
+        videoPath,
+        videoFileName: "NeedsSub.S01E01.mkv",
+        outcome: { kind: "skipped", reason: "زیرنویس پیدا نشد" },
+        recovery: {
+          internetSearch: false,
+          importSubtitle: true,
+          message: "زیرنویس فارسی اضافه کنید.",
+        },
+      }),
+    ];
+    mocks.attachImportedSubtitles
+      .mockResolvedValueOnce({
+        items: [
+          {
+            videoPath,
+            videoFileName: "NeedsSub.S01E01.mkv",
+            status: "ambiguous",
+            candidates: ["subs.zip:1080p.fa.srt", "subs.zip:720p.fa.srt"],
+            reason: "دو زیرنویس هم‌قسمت پیدا شد.",
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            videoPath,
+            videoFileName: "NeedsSub.S01E01.mkv",
+            status: "attached",
+            placedPath: "C:\\Media\\NeedsSub.S01E01.srt",
+            sourceLabel: "subs.zip:720p.fa.srt",
+          },
+        ],
+      });
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "افزودن زیرنویس" }));
+    fireEvent.click(screen.getByRole("button", { name: "انتخاب فایل یا ZIP" }));
+    expect(await screen.findByText("دو زیرنویس هم‌قسمت پیدا شد.")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("subs.zip:720p.fa.srt"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "افزودن زیرنویس انتخاب‌شده" }),
+    );
+
+    await waitFor(() =>
+      expect(mocks.attachImportedSubtitles).toHaveBeenLastCalledWith(
+        [videoPath],
+        ["C:\\subs.zip"],
+        "subs.zip:720p.fa.srt",
+      ),
+    );
+    expect(mocks.applyImportedSubtitle).toHaveBeenCalledWith(videoPath, {
+      outputPath: "C:\\Media\\NeedsSub.S01E01.srt",
+      sourceLabel: "subs.zip:720p.fa.srt",
+    });
+    expect(mocks.startPipeline).not.toHaveBeenCalled();
   });
 });

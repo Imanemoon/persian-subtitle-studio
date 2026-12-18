@@ -1399,6 +1399,7 @@ fn delete_stale_sidecars(video: &Path) -> usize {
     };
     let mut removed = 0;
     for name in [
+        format!("{}.srt", stem.to_string_lossy()),
         format!("{}.fa.srt", stem.to_string_lossy()),
         format!("{}.fa.synced.srt", stem.to_string_lossy()),
     ] {
@@ -1760,13 +1761,16 @@ mod tests {
         std::fs::write(&fa, b"OLD").unwrap();
         let synced = base.join("Show.S01E01.fa.synced.srt");
         std::fs::write(&synced, b"OLD-SYNCED").unwrap();
+        let final_srt = base.join("Show.S01E01.srt");
+        std::fs::write(&final_srt, b"OLD-FINAL").unwrap();
         let other = base.join("Show.S01E01.english.srt");
         std::fs::write(&other, b"KEEP-ME").unwrap();
 
         let removed = delete_stale_sidecars(&video);
-        assert_eq!(removed, 2, "هر دو sidecar برنامه باید حذف شوند");
+        assert_eq!(removed, 3, "هر سه خروجی تولیدی برنامه باید پاک شوند");
         assert!(!fa.exists());
         assert!(!synced.exists());
+        assert!(!final_srt.exists());
         assert!(other.exists(), "زیرنویس غیر برنامه نباید حذف شود");
 
         // دوباره → صفر (غایب‌ها نادیده)

@@ -288,8 +288,14 @@ fn live_pipeline_extracts_syncs_and_places_tagged_track() {
     match &item.outcome {
         Some(ItemOutcome::Synced { output_path }) => {
             assert!(
-                output_path.contains("fa.synced.srt"),
-                "خروجی جانمایی‌شده باید نسخهٔ synced باشد: {output_path}"
+                output_path.ends_with("Live.Show.S01E01.srt"),
+                "خروجی جانمایی‌شده باید دقیقاً هم‌نام ویدیو باشد: {output_path}"
+            );
+            assert!(
+                !std::path::Path::new(output_path)
+                    .with_file_name("Live.Show.S01E01.fa.srt")
+                    .exists(),
+                "ورودی موقت .fa.srt نباید پس از سینک باقی بماند"
             );
             assert!(
                 std::path::Path::new(output_path).exists(),

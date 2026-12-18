@@ -1136,12 +1136,17 @@ fn real_e_sidecar_mode_places_synced_sidecar_and_leaves_video_untouched() {
         ItemOutcome::Synced { output_path } => {
             assert_eq!(
                 Path::new(output_path),
-                video.parent().unwrap().join("Show.S01E06.fa.synced.srt")
+                video.parent().unwrap().join("Show.S01E06.srt")
             );
         }
         other => panic!("انتظار Synced در حالت sidecar، دریافت: {other:?}"),
     }
-    let synced = video.parent().unwrap().join("Show.S01E06.fa.synced.srt");
+    let synced = video.parent().unwrap().join("Show.S01E06.srt");
+    assert!(synced.exists(), "خروجی نهایی sidecar باید موجود باشد");
+    assert!(
+        !video.parent().unwrap().join("Show.S01E06.fa.srt").exists(),
+        "ورودی موقت .fa.srt نباید کنار خروجی نهایی باقی بماند"
+    );
     assert!(synced.exists(), "sidecar سینک‌شده باید ساخته شده باشد");
     assert_eq!(
         h.video_hash(&video),
