@@ -317,10 +317,16 @@ describe("stage ETA estimation", () => {
     expect(complete.estimateSeconds).toBeNull();
   });
 
-  it("formats estimates without false precision", () => {
-    expect(formatStageEta(20)).toBe("کمتر از یک دقیقه");
-    expect(formatStageEta(60)).toBe("حدود یک دقیقه");
-    expect(formatStageEta(130)).toBe("حدود 2 دقیقه");
-    expect(formatStageEta(3_900)).toBe("حدود یک ساعت و 5 دقیقه");
+  it("formats numeric estimates with Western digits and no sentence", () => {
+    expect(formatStageEta(5)).toBe("5 ثانیه");
+    expect(formatStageEta(20)).toBe("20 ثانیه");
+    expect(formatStageEta(44)).toBe("44 ثانیه");
+    expect(formatStageEta(45)).toBe("1 دقیقه");
+    expect(formatStageEta(60)).toBe("1 دقیقه");
+    expect(formatStageEta(130)).toBe("2 دقیقه");
+    expect(formatStageEta(3_599)).toBe("1 ساعت");
+    expect(formatStageEta(3_900)).toBe("1 ساعت و 5 دقیقه");
+    expect(formatStageEta(7_200)).toBe("2 ساعت");
+    expect(formatStageEta(0)).toBe("1 ثانیه");
   });
 });

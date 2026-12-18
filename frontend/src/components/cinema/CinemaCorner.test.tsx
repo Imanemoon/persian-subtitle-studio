@@ -174,11 +174,11 @@ describe("CinemaCornerCard", () => {
     expect(card.className).toMatch(/\bshadow-\[/);
 
     const poster = screen.getByTestId("cinema-poster");
-    expect(poster.className).toMatch(/\bw-20\b/);
-    expect(poster.className).toMatch(/\bsm:w-24\b/);
+    expect(poster.className).toMatch(/\bw-14\b/);
+    expect(poster.className).toMatch(/\bsm:w-16\b/);
 
     const fact = screen.getByTestId("cinema-fact-text");
-    expect(fact.className).toMatch(/\bline-clamp-3\b/);
+    expect(fact.className).toMatch(/\bline-clamp-2\b/);
     expect(fact.className).toMatch(/\btext-\[12px\]/);
     expect(fact.className).toMatch(/\bsm:text-\[12\.5px\]/);
     expect(fact).toHaveTextContent("این یک فکت کوتاه");
@@ -200,10 +200,11 @@ describe("CinemaCornerCard", () => {
 
     const dock = screen.getByTestId("cinema-dock");
     expect(dock.className).toMatch(/\bfixed\b/);
-    expect(dock.className).toMatch(/\bbottom-4\b/);
+    expect(dock.className).toMatch(/\bbottom-3\b/);
     expect(dock.className).toMatch(/\bz-30\b/);
     expect(dock.className).toMatch(/pointer-events-none/);
-    expect(dock.querySelector(".max-w-4xl")).not.toBeNull();
+    expect(dock.querySelector(".max-w-2xl")).not.toBeNull();
+    expect(dock.querySelector(".max-w-4xl")).toBeNull();
     expect(dock).toContainElement(screen.getByTestId("cinema-corner"));
     expect(screen.getByTestId("cinema-fact-text")).toHaveTextContent(
       "این یک فکت کوتاه",

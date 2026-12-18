@@ -458,9 +458,14 @@ describe("PipelinePanel processing list", () => {
     expect(progress).toHaveAttribute("aria-valuenow", "88");
     expect(progress).toHaveAttribute("data-stage-measurable", "true");
     expect(screen.getByText("88٪")).toBeInTheDocument();
-    expect(
-      screen.getByText("حدود 4 دقیقه برای این مرحله"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("4 دقیقه")).toBeInTheDocument();
+    expect(screen.getByText("زمان تقریبی")).toBeInTheDocument();
+    expect(screen.queryByText(/برای این مرحله/)).not.toBeInTheDocument();
+    const percent = screen.getByTestId("progress-percent");
+    expect(percent).toHaveClass("text-[15px]");
+    expect(percent).toHaveClass("text-start");
+    expect(percent.parentElement).toHaveClass("gap-1.5");
+    expect(percent.parentElement).toContainElement(progress);
     expect(screen.getByText("2 ویدیو هم‌زمان")).toBeInTheDocument();
     expect(screen.queryByText(/1 از 4/)).not.toBeInTheDocument();
   });
@@ -483,9 +488,10 @@ describe("PipelinePanel processing list", () => {
     };
     render(<PipelinePanel onNavigate={vi.fn()} />);
 
-    expect(screen.getByText(/برای کل پردازش/)).toBeInTheDocument();
+    expect(screen.getByText("زمان تقریبی")).toBeInTheDocument();
     expect(screen.getByText("بر اساس اجرای قبلی")).toBeInTheDocument();
-    expect(screen.getByText(/حدود 3 دقیقه/)).toBeInTheDocument();
+    expect(screen.getByText("3 دقیقه")).toBeInTheDocument();
+    expect(screen.queryByText(/برای کل پردازش/)).not.toBeInTheDocument();
   });
 
   it("keeps the stop action to the right of back in the RTL visual order", () => {

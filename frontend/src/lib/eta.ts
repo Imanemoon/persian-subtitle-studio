@@ -64,18 +64,20 @@ const RATE_SMOOTHING = 0.45;
 /** تخمین نمایشی هم بین نمونه‌ها نرم می‌شود. */
 const ESTIMATE_SMOOTHING = 0.4;
 
-/** متن کوتاه و بدون دقت کاذب برای ETA مرحله. */
+/**
+ * مقدار کوتاه ETA: فقط عدد + واحد زمان، بدون جملهٔ توضیحی. برچسب «زمان
+ * تقریبی» در UI کنار همین مقدار نمایش داده می‌شود. همهٔ ارقام غربی‌اند.
+ */
 export function formatStageEta(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  if (total < 45) return "کمتر از یک دقیقه";
-  if (total < 90) return "حدود یک دقیقه";
+  const total = Math.max(1, Math.round(seconds));
+  if (total < 45) return `${formatNumber(total)} ثانیه`;
   const minutes = Math.round(total / 60);
-  if (minutes < 60) return `حدود ${formatNumber(minutes)} دقیقه`;
+  if (minutes < 60) return `${formatNumber(minutes)} دقیقه`;
   const hours = Math.floor(minutes / 60);
   const restMinutes = minutes % 60;
-  const hourLabel = hours === 1 ? "یک ساعت" : `${formatNumber(hours)} ساعت`;
-  if (restMinutes === 0) return `حدود ${hourLabel}`;
-  return `حدود ${hourLabel} و ${formatNumber(restMinutes)} دقیقه`;
+  const hourLabel = `${formatNumber(hours)} ساعت`;
+  if (restMinutes === 0) return hourLabel;
+  return `${hourLabel} و ${formatNumber(restMinutes)} دقیقه`;
 }
 
 export function createStageEtaTracker(): StageEtaTracker {
