@@ -296,6 +296,14 @@ fn persian_sidecar_name(file_name: &str, sub_stem: &str, video_stem: &str) -> bo
         || lower.contains(".fa.synced.")
 }
 
+/// خروجی نهایی جدید دقیقاً هم‌نام ویدیو است (`Episode.mkv` → `Episode.srt`).
+/// فقط برای `.srt` ساده اعمال می‌شود تا فایل‌های انگلیسی/عمومی قدیمی که نامشان
+/// دقیقاً stem ویدیو است به‌اشتباه «تعارض فارسی» نشوند؛ اعتبار محتوا در ادامه
+/// بررسی می‌شود.
+fn exact_video_stem_srt(sub_stem: &str, video_stem: &str) -> bool {
+    sub_stem.eq_ignore_ascii_case(video_stem)
+}
+
 /// بازبینی تازهٔ فایل‌سیستم برای sidecarهای فارسی کنار یک ویدیو.
 ///
 /// - پوشهٔ والد همین الان با `read_dir` خوانده می‌شود — هیچ دادهٔ کش‌شدهٔ اسکن.
@@ -328,7 +336,10 @@ pub fn inspect_persian_sidecars(video: &Path) -> Result<SidecarInspection, Sidec
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if !persian_sidecar_name(&file_name, &sub_stem, &video_stem) {
+        let fa_named = persian_sidecar_name(&file_name, &sub_stem, &video_stem);
+        let exact_stem =
+            is_subtitle_file(&file_name) && exact_video_stem_srt(&sub_stem, &video_stem);
+        if !fa_named && !exact_stem {
             continue;
         }
         let path = entry.path();
@@ -359,20 +370,28 @@ pub fn inspect_persian_sidecars(video: &Path) -> Result<SidecarInspection, Sidec
         }
         let validation = validate_file(&path);
         if !validation.valid {
-            inspection.conflicts.push(SidecarConflict {
-                path: path.clone(),
-                reason: format!(
-                    "ساختار زیرنویس نامعتبر است: {}",
-                    validation.error.unwrap_or_else(|| "دلیل نامشخص".into())
-                ),
-            });
+            // `<stem>.srt` غیرمعتبر/غیرفارسی می‌تواند زیرنویس عمومی کاربر
+            // باشد؛ مثل قبل نادیده گرفته می‌شود (و در جانمایی نهایی با
+            // no-overwrite محافظت می‌شود)، اما فایل‌های با نام صریح فارسی
+            // همچنان تعارض گزارش می‌شوند.
+            if fa_named {
+                inspection.conflicts.push(SidecarConflict {
+                    path: path.clone(),
+                    reason: format!(
+                        "ساختار زیرنویس نامعتبر است: {}",
+                        validation.error.unwrap_or_else(|| "دلیل نامشخص".into())
+                    ),
+                });
+            }
             continue;
         }
         if !validation.has_persian {
-            inspection.conflicts.push(SidecarConflict {
-                path: path.clone(),
-                reason: "محتوای فارسی ندارد".into(),
-            });
+            if fa_named {
+                inspection.conflicts.push(SidecarConflict {
+                    path: path.clone(),
+                    reason: "محتوای فارسی ندارد".into(),
+                });
+            }
             continue;
         }
         inspection.valid.push(path);
@@ -706,16 +725,34 @@ mod tests {
         .unwrap();
         // انگلیسیِ منطبق: نه کاندیداست نه تعارض
         std::fs::write(dir.join("Show.S01E01.english.srt"), b"hello").unwrap();
-        // بی‌نشانه: کاندیدای فارسی نیست (نام نشانه ندارد)
+        // خروجی نهایی جدید دقیقاً هم‌نام ویدیو (`Show.S01E01.srt`) با محتوای
+        // فارسی معتبر، sidecar معتبر محسوب می‌شود.
         std::fs::write(dir.join("Show.S01E01.srt"), FA_SRT).unwrap();
 
         let inspection = inspect_persian_sidecars(&video).unwrap();
-        assert_eq!(inspection.valid.len(), 2, "{:?}", inspection);
+        assert_eq!(inspection.valid.len(), 3, "{:?}", inspection);
         assert!(inspection.conflicts.is_empty(), "{:?}", inspection);
         // هیچ انتخابی انجام نشده — همهٔ validها برگشته‌اند
         assert!(inspection.valid.contains(&dir.join("Show.S01E01.fa.srt")));
         assert!(inspection.valid.contains(&dir.join("Show.S01E01.fa.ass")));
+        assert!(inspection.valid.contains(&dir.join("Show.S01E01.srt")));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn english_exact_srt_is_ignored_not_conflict() {
+        let dir = unique_dir("inspector-exact-english");
+        let video = dir.join("Episode.mkv");
+        std::fs::write(&video, b"video").unwrap();
+        std::fs::write(
+            dir.join("Episode.srt"),
+            "1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n",
+        )
+        .unwrap();
+        let inspection = inspect_persian_sidecars(&video).unwrap();
+        assert!(inspection.valid.is_empty(), "{inspection:?}");
+        assert!(inspection.conflicts.is_empty(), "{inspection:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

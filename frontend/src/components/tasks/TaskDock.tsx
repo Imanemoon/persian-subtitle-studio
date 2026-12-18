@@ -25,15 +25,28 @@ interface DockItem {
   detail: string;
   tone: DockTone;
   running: boolean;
-  /** فقط پایان‌های موفق/اطلاع‌رسانی خودکار بسته می‌شوند. */
+  /** همهٔ اعلان‌های غیردرحال‌اجرا خودکار بسته می‌شوند؛ مهم‌ها مهلت بیشتری دارند. */
   autoDismiss: boolean;
   onClick: () => void;
 }
 
-const AUTO_DISMISS_MS = 5_000;
+const SUCCESS_DISMISS_MS = 5_000;
+const WARNING_DISMISS_MS = 10_000;
+const DANGER_DISMISS_MS = 15_000;
 const EXIT_ANIMATION_MS = 180;
 /** سقف Toastهای هم‌زمان — نه یک نوار تمام‌عرض و نه چند لایه روی هم. */
 const MAX_VISIBLE_TOASTS = 3;
+
+function dismissDelayMs(tone: DockTone): number {
+  switch (tone) {
+    case "warning":
+      return WARNING_DISMISS_MS;
+    case "danger":
+      return DANGER_DISMISS_MS;
+    default:
+      return SUCCESS_DISMISS_MS;
+  }
+}
 
 /**
  * مرکز اعلان‌ها و تسک‌ها — پشتهٔ Toast کوچک و شناور در پایین‌راست صفحه:
@@ -61,8 +74,13 @@ export function TaskDock({
   const [exiting, setExiting] = useState<Set<string>>(new Set());
   const autoTimers = useRef<Map<string, number>>(new Map());
   const exitTimers = useRef<Map<string, number>>(new Map());
-  /** وقتی کاربر روی اعلان‌هاست، خواندن متن قطع نشود. */
-  const hoveredRef = useRef(false);
+  /**
+   * فقط زمانی که کاربر واقعاً روی یک Toast مشخص است خواندنش متوقف می‌شود.
+   * با حذف/جابه‌جایی آیتم‌ها این حالت پاک می‌شود تا تایمر هرگز برای همیشه
+   * معلق نماند (باگ اعلان‌های چسبیده به صفحه).
+   */
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const hoveredKeyRef = useRef<string | null>(null);
 
   const viewingPipelineView = page === "home" && focus === "pipeline";
   const viewingHardsubView = page === "home" && focus === "hardsub";
@@ -142,7 +160,7 @@ export function TaskDock({
                 : "همهٔ ویدیوها بدون خطا آماده یا سینک شدند.",
         tone,
         running: false,
-        autoDismiss: tone === "success",
+        autoDismiss: true,
         onClick: openPipeline,
       });
     }
@@ -184,7 +202,7 @@ export function TaskDock({
             : "برای دیدن موارد نیازمند بررسی کلیک کنید",
         tone,
         running: false,
-        autoDismiss: tone === "success",
+        autoDismiss: true,
         onClick: openHardsub,
       });
     }
@@ -204,7 +222,7 @@ export function TaskDock({
         detail: resetTask.message || "در جریان…",
         tone: resetTask.failed ? "danger" : "running",
         running: resetTask.active,
-        autoDismiss: false,
+        autoDismiss: !resetTask.active,
         onClick: openPipeline,
       });
     } else if (!resetTask.active && resetTask.message) {
@@ -260,7 +278,7 @@ export function TaskDock({
         detail: softsubTask.message,
         tone: failed ? "danger" : "success",
         running: false,
-        autoDismiss: !failed,
+        autoDismiss: true,
         onClick: openPipeline,
       });
     }
@@ -325,37 +343,50 @@ export function TaskDock({
       return next;
     });
 
+    // اگر Toast زیر نشانگر حذف شد، حالت hover نباید روی اعلان بعدی بماند.
+    if (hoveredKeyRef.current && !currentKeys.has(hoveredKeyRef.current)) {
+      hoveredKeyRef.current = null;
+      setHoveredKey(null);
+    }
+
+    const visibleKeys = new Set(
+      items
+        .filter((item) => !dismissed.has(item.key))
+        .slice(0, MAX_VISIBLE_TOASTS)
+        .map((item) => item.key),
+    );
     for (const [key, timer] of autoTimers.current) {
-      if (!currentKeys.has(key) || dismissed.has(key)) {
+      if (
+        !currentKeys.has(key) ||
+        dismissed.has(key) ||
+        !visibleKeys.has(key) ||
+        hoveredKeyRef.current === key
+      ) {
         window.clearTimeout(timer);
         autoTimers.current.delete(key);
       }
     }
-    const schedule = (key: string) => {
-      const timer = window.setTimeout(() => {
-        if (hoveredRef.current) {
-          // تا وقتی کاربر روی اعلان است، زمان‌بندی دوباره ادامه پیدا می‌کند.
-          schedule(key);
-          return;
-        }
-        autoTimers.current.delete(key);
-        beginDismiss(key);
-      }, AUTO_DISMISS_MS);
-      autoTimers.current.set(key, timer);
-    };
 
     for (const item of items) {
       if (
+        !visibleKeys.has(item.key) ||
         !item.autoDismiss ||
         item.running ||
         dismissed.has(item.key) ||
+        hoveredKeyRef.current === item.key ||
         autoTimers.current.has(item.key)
       ) {
         continue;
       }
-      schedule(item.key);
+      const delay = dismissDelayMs(item.tone);
+      const timer = window.setTimeout(() => {
+        autoTimers.current.delete(item.key);
+        if (hoveredKeyRef.current === item.key) return;
+        beginDismiss(item.key);
+      }, delay);
+      autoTimers.current.set(item.key, timer);
     }
-  }, [signature, dismissed, beginDismiss, items]);
+  }, [signature, dismissed, beginDismiss, items, hoveredKey]);
 
   useEffect(() => {
     return () => {
@@ -374,16 +405,10 @@ export function TaskDock({
   return (
     <div
       data-testid="toast-stack"
-      className="pointer-events-none fixed bottom-4 right-4 z-40 flex max-h-[60vh] w-[min(22rem,calc(100vw-2rem))] flex-col gap-2 overflow-y-auto"
+      className="pointer-events-none fixed bottom-4 right-4 z-40 flex max-h-[60vh] w-[min(26rem,calc(100vw-2rem))] flex-col gap-2.5 overflow-y-auto"
       role="region"
       aria-label="اعلان‌ها"
       aria-live="polite"
-      onPointerEnter={() => {
-        hoveredRef.current = true;
-      }}
-      onPointerLeave={() => {
-        hoveredRef.current = false;
-      }}
     >
       {visible.map((item) => {
         const leaving = exiting.has(item.key);
@@ -391,29 +416,39 @@ export function TaskDock({
           <div
             key={item.key}
             role={item.tone === "danger" ? "alert" : "status"}
-            className={`pointer-events-auto relative flex w-full items-start rounded-lg border border-line/80 bg-surface-1/95 shadow-lg shadow-black/30 backdrop-blur transition-colors ${
+            onPointerEnter={() => {
+              hoveredKeyRef.current = item.key;
+              setHoveredKey(item.key);
+            }}
+            onPointerLeave={() => {
+              if (hoveredKeyRef.current === item.key) {
+                hoveredKeyRef.current = null;
+                setHoveredKey(null);
+              }
+            }}
+            className={`pointer-events-auto relative flex w-full items-start rounded-xl border border-line/80 bg-surface-1/95 shadow-lg shadow-black/30 backdrop-blur transition-colors ${
               leaving ? "animate-toast-out" : "animate-toast-in"
             }`}
           >
             <button
               type="button"
               onClick={item.onClick}
-              className={`flex min-w-0 flex-1 items-start gap-2.5 rounded-lg px-2.5 py-2 text-start transition-colors hover:bg-surface-2 ${
-                item.running ? "pe-2.5" : "pe-8"
+              className={`flex min-w-0 flex-1 items-start gap-3 rounded-xl px-3.5 py-3 text-start transition-colors hover:bg-surface-2 ${
+                item.running ? "pe-3.5" : "pe-10"
               }`}
               title={`${item.title} — ${item.detail}`}
             >
-              {item.icon}
+              <span className="mt-0.5 shrink-0">{item.icon}</span>
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-1.5">
-                  <span className="truncate text-xs font-semibold text-ink-1">
+                  <span className="line-clamp-2 text-[13px] font-semibold leading-5 text-ink-1">
                     {item.title}
                   </span>
                   {item.running && (
-                    <Loader2 className="size-3 shrink-0 animate-spin text-ink-3" />
+                    <Loader2 className="size-3.5 shrink-0 animate-spin text-ink-3" />
                   )}
                 </span>
-                <span className="mt-0.5 block truncate text-[11px] text-ink-3">
+                <span className="mt-0.5 block line-clamp-2 text-xs leading-5 text-ink-2">
                   {item.detail}
                 </span>
               </span>
@@ -424,7 +459,7 @@ export function TaskDock({
                 onClick={() => beginDismiss(item.key)}
                 aria-label={`بستن اعلان ${item.title}`}
                 title="بستن اعلان"
-                className="absolute end-1 top-1.5 flex size-6 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink-1"
+                className="absolute end-1.5 top-2 flex size-7 items-center justify-center rounded-md text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink-1"
               >
                 <X className="size-3.5" />
               </button>

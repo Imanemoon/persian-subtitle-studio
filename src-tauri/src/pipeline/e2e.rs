@@ -279,6 +279,18 @@ impl Harness {
             .unwrap_or(0)
     }
 
+    /// تعداد فراخوانی‌های واقعی Tesseract جعلی — برای اثبات رد شدن OCR.
+    fn ocr_calls(&self) -> usize {
+        fs::read_dir(self.tools.join("ocr_calls"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with("ocr-"))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
     /// آرگومان‌های ثبت‌شدهٔ آخرین فراخوانی mux جعلی — برای ادعای شکل invocation
     /// (حفظ استریم‌ها / حذف فقط Track جایگزین‌شده).
     fn mux_args(&self) -> Option<String> {
@@ -658,7 +670,7 @@ fn run_pipeline_core(
 
 fn placed_path(video: &Path) -> PathBuf {
     video.parent().unwrap().join(format!(
-        "{}.fa.synced.srt",
+        "{}.srt",
         video.file_stem().unwrap().to_string_lossy()
     ))
 }
@@ -1146,10 +1158,11 @@ fn embedded_valid_persian_track_is_extracted_synced_and_placed() {
     assert_eq!(fs::read(placed_path(&video)).unwrap(), SRT_FA_A.as_bytes());
     // ویدیوی اصلی دست‌نخورده
     assert_eq!(h.video_bytes(&video), before, "ویدیوی اصلی نباید تغییر کند");
-    // sidecar استخراج‌شده حفظ شده
-    assert_eq!(
-        fs::read(extracted_path(&video)).unwrap(),
-        SRT_FA_A.as_bytes()
+    // ورودی موقت استخراج‌شده (`<stem>.fa.srt`) پس از جانمایی موفق پاک شده
+    // و فقط خروجی نهایی `<stem>.srt` باقی می‌ماند.
+    assert!(
+        !extracted_path(&video).exists(),
+        "ورودی موقت .fa.srt نباید کنار خروجی نهایی باقی بماند"
     );
     assert_eq!(run.summary.counts.synced, 1);
     assert!(run.summary.counts.extracted >= 1);
@@ -1179,10 +1192,10 @@ fn untagged_track_with_persian_content_is_auto_selected() {
     assert_eq!(run.summary.status, PipelineStatus::Completed);
     assert!(run.decisions.is_empty(), "انتخاب قطعی بدون مانع تصمیم");
     assert!(matches!(run.outcome(&video), ItemOutcome::Synced { .. }));
-    // فایل ارتقایافته به .fa.srt — مبنای سینک با محتوای استخراج‌شده
-    assert_eq!(
-        fs::read(extracted_path(&video)).unwrap(),
-        SRT_DIALOGUE.as_bytes()
+    // ورودی موقت `.fa.srt` پس از سینک موفق حذف و فقط `<stem>.srt` جانمایی می‌شود.
+    assert!(
+        !extracted_path(&video).exists(),
+        "ورودی موقت .fa.srt نباید باقی بماند"
     );
     assert_eq!(
         fs::read(placed_path(&video)).unwrap(),
@@ -1224,6 +1237,35 @@ fn single_valid_sidecar_syncs_without_any_decision() {
         run.summary.counts.needs_api_key, 0,
         "با sidecar معتبر دانلودی نباید رخ دهد"
     );
+}
+
+/// خروجی نهایی جدید `<stem>.srt` با محتوای فارسی معتبر در اجرای بعدی باید
+/// به‌عنوان «از قبل آماده» شناخته شود و بازنویسی/سینک دوباره رخ ندهد.
+#[test]
+fn existing_exact_srt_sidecar_is_already_synced_and_preserved() {
+    let h = Harness::sidecar_mode("exact-srt-already");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    let video = h.video("Show.S01E31.mkv");
+    h.probe_json(&video, JSON_NONE);
+    let existing = video.parent().unwrap().join("Show.S01E31.srt");
+    fs::write(&existing, SRT_FA_A).unwrap();
+    let before_video = h.video_bytes(&video);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(run.outcome(&video), ItemOutcome::AlreadySynced));
+    assert_eq!(run.summary.counts.already_synced, 1);
+    assert_eq!(run.summary.counts.synced, 0);
+    assert_eq!(fs::read_to_string(&existing).unwrap(), SRT_FA_A);
+    assert_eq!(h.video_bytes(&video), before_video);
 }
 
 /// سناریو ۴: دو sidecar معتبر → تصمیم صریح؛ انتخاب کاربر سینک می‌شود.
@@ -1396,6 +1438,106 @@ fn hardsub_name_hint_alone_does_not_skip_video() {
     );
 }
 
+/// نام فایل قابل‌اعتماد HardSub/Hardsubbed باید بدون هیچ فراخوانی OCR
+/// هاردساب را تأیید کند — حتی وقتی detector در دسترس است.
+#[test]
+fn hardsub_filename_indicator_skips_ocr() {
+    let h = Harness::new("hardsub-name-hint");
+    h.set_ffs("success");
+    h.set_subsource_tool("fail-only");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("persian");
+    let video = h.video("Fight.Club.1999.1080p.HardSub.ZarFilm.mp4");
+    h.probe_json(&video, JSON_NONE);
+    h.probe_duration(&video, 40.0);
+    let before = h.video_bytes(&video);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert_eq!(run.summary.counts.hardsubbed, 1);
+    assert!(matches!(run.outcome(&video), ItemOutcome::Hardsubbed));
+    assert_eq!(
+        run.artifacts(&video).hardsub_provenance.as_deref(),
+        Some("filename")
+    );
+    assert_eq!(run.summary.counts.downloaded, 0);
+    assert_eq!(
+        h.ocr_calls(),
+        0,
+        "نام HardSub باید بدون هیچ فراخوانی Tesseract کافی باشد"
+    );
+    assert_eq!(h.video_bytes(&video), before);
+}
+
+/// Force Hardsub میان‌بر نام فایل را دور می‌زند و مسیر عادی تشخیص/پردازش
+/// (شامل OCR واقعی) را اجرا می‌کند.
+#[test]
+fn force_hardsub_bypasses_filename_shortcut_and_runs_detection() {
+    let h = Harness::new("force-hardsub-off");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("none");
+    h.state.settings.lock().unwrap().hardsub.force_hardsub = true;
+    let video = h.video("Show.S01E30.HardSub.mkv");
+    h.probe_json(&video, JSON_NONE);
+    h.probe_duration(&video, 40.0);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.counts.hardsubbed, 0, "detector منفی بود");
+    assert!(!matches!(run.outcome(&video), ItemOutcome::Hardsubbed));
+    assert!(
+        h.ocr_calls() > 0,
+        "Force Hardsub باید تشخیص کامل OCR را اجرا کند"
+    );
+
+    let positive = Harness::new("force-hardsub-on");
+    positive.set_ffs("success");
+    positive.set_subsource_tool("write-manifest-archives");
+    positive.set_seven_zip_tool();
+    positive.set_hardsub_detection("persian");
+    positive
+        .state
+        .settings
+        .lock()
+        .unwrap()
+        .hardsub
+        .force_hardsub = true;
+    let video = positive.video("Show.S01E31.HardSub.mkv");
+    positive.probe_json(&video, JSON_NONE);
+    positive.probe_duration(&video, 40.0);
+
+    let run = run_pipeline(
+        Arc::clone(&positive.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Present("k-test"),
+        Some(positive.dir.clone()),
+    );
+
+    assert_eq!(run.summary.counts.hardsubbed, 1);
+    assert_eq!(
+        run.artifacts(&video).hardsub_provenance.as_deref(),
+        Some("ocr"),
+        "با Force Hardsub نتیجه باید از OCR واقعی بیاید نه نام فایل"
+    );
+    assert!(positive.ocr_calls() > 0);
+}
+
 /// سناریو ۷b: خطای مخزن کلید ≠ «کلید تنظیم نشده» — جدا و صادقانه.
 #[test]
 fn hardsub_confirmed_skips_download_and_preserves_source() {
@@ -1480,6 +1622,39 @@ fn hardsub_confirmed_group_skips_repeated_ocr_for_later_episodes() {
         }
         assert_eq!(&h.video_bytes(video), &before[index]);
     }
+
+    // مقایسه با اجرای فقط دو قسمت اول: قسمت‌های سوم و چهارم نباید هیچ
+    // فراخوانی OCR اضافه‌ای ایجاد کرده باشند.
+    let baseline = Harness::new("hardsub-group-opt-baseline");
+    baseline.set_ffs("success");
+    baseline.set_subsource_tool("write-manifest-archives");
+    baseline.set_seven_zip_tool();
+    baseline.set_hardsub_detection("persian");
+    let mut two_videos = Vec::new();
+    for name in &names[..2] {
+        let video = baseline.video(name);
+        baseline.probe_json(&video, JSON_NONE);
+        baseline.probe_duration(&video, 40.0);
+        two_videos.push(video);
+    }
+    let baseline_run = run_pipeline(
+        Arc::clone(&baseline.state),
+        two_videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Present("k-test"),
+        Some(baseline.dir.clone()),
+    );
+    assert_eq!(baseline_run.summary.counts.hardsubbed, 2);
+    let baseline_calls = baseline.ocr_calls();
+    assert!(baseline_calls > 0);
+    assert_eq!(
+        h.ocr_calls(),
+        baseline_calls,
+        "قسمت‌های گروه‌شده نباید فراخوانی OCR اضافه‌ای داشته باشند"
+    );
 }
 
 /// گروه دیگر (برچسب انتشار متفاوت) هرگز از تصمیم گروه اول استفاده نمی‌کند.
@@ -1523,17 +1698,23 @@ fn hardsub_group_decision_does_not_cross_release_groups() {
     );
 }
 
-/// نام‌های بدون هویت گروهیِ کافی (بدون برچسب گروه/امضای فنی) هرگز گروه‌بندی
-/// نمی‌شوند؛ حتی اگر دو ویدیو پشت سر هم مثبت باشند.
+/// سریال با هویت مطمئن (نام سریال + فصل + اثر انگشت فنی) حتی بدون برچسب
+/// گروه انتشار، پس از دو تأیید مستقل بقیهٔ قسمت‌های همان گروه را بدون OCR
+/// گروهی می‌کند؛ ویدیوهای سریال دیگر هرگز از این تصمیم ارث نمی‌برند.
 #[test]
-fn hardsub_ambiguous_names_never_use_group_decision() {
-    let h = Harness::new("hardsub-group-ambiguous");
+fn hardsub_confident_show_group_propagates_without_release_tags() {
+    let h = Harness::new("hardsub-group-plain-show");
     h.set_ffs("success");
     h.set_subsource_tool("write-manifest-archives");
     h.set_seven_zip_tool();
     h.set_hardsub_detection("persian");
 
-    let names = ["Show.S01E10.mkv", "Show.S01E11.mkv", "Show.S01E12.mkv"];
+    let names = [
+        "Show.S01E10.mkv",
+        "Show.S01E11.mkv",
+        "Show.S01E12.mkv",
+        "Other.S01E01.mkv",
+    ];
     let mut videos = Vec::new();
     for name in names {
         let video = h.video(name);
@@ -1553,13 +1734,27 @@ fn hardsub_ambiguous_names_never_use_group_decision() {
         Some(h.dir.clone()),
     );
 
-    assert_eq!(run.summary.counts.hardsubbed, 3);
-    for video in &videos {
-        assert_eq!(
-            run.artifacts(video).hardsub_provenance.as_deref(),
-            Some("ocr"),
-            "هویت مبهم باید به OCR مستقل برگردد"
-        );
+    assert_eq!(run.summary.counts.hardsubbed, 4);
+    for (index, video) in videos.iter().enumerate() {
+        if index < 2 {
+            assert_eq!(
+                run.artifacts(video).hardsub_provenance.as_deref(),
+                Some("ocr"),
+                "دو قسمت اول باید با OCR مستقل تأیید شوند"
+            );
+        } else if index == 2 {
+            assert_eq!(
+                run.artifacts(video).hardsub_provenance.as_deref(),
+                Some("group"),
+                "قسمت سوم همان سریال باید از تصمیم گروه استفاده کند"
+            );
+        } else {
+            assert_eq!(
+                run.artifacts(video).hardsub_provenance.as_deref(),
+                Some("ocr"),
+                "سریال دیگر هرگز نباید تصمیم گروه این سریال را به ارث ببرد"
+            );
+        }
     }
 }
 
@@ -1932,13 +2127,10 @@ fn output_collision_preserves_both_files_and_recovers_workspace() {
         .expect("مسیر workspace باید گزارش شود");
     let ws_root = PathBuf::from(&ws);
     assert!(ws_root.is_dir(), "workspace حفظ‌شده باید موجود باشد: {ws}");
-    let candidate = ws_root.join("out").join(
-        placed_path(&video)
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned(),
-    );
+    let candidate = ws_root.join("out").join(format!(
+        "{}.fa.synced.srt",
+        video.file_stem().unwrap().to_string_lossy()
+    ));
     assert_eq!(
         fs::read(&candidate).unwrap(),
         SRT_FA_A.as_bytes(),
@@ -2756,18 +2948,28 @@ fn sidecar_output_always_uses_video_name() {
     match run.outcome(&video) {
         ItemOutcome::Synced { output_path } => {
             let name = output_path.rsplit(['\\', '/']).next().unwrap_or_default();
-            assert_eq!(
-                name, "Show.S01E05.1080p.fa.synced.srt",
-                "output={output_path}"
-            );
+            assert_eq!(name, "Show.S01E05.1080p.srt", "output={output_path}");
         }
         other => panic!("انتظار Synced، دریافت: {other:?}"),
     }
-    let target = video
-        .parent()
-        .unwrap()
-        .join("Show.S01E05.1080p.fa.synced.srt");
-    assert!(target.is_file(), "فایل هم‌نام ویدیو باید جانمایی شده باشد");
+    let target = video.parent().unwrap().join("Show.S01E05.1080p.srt");
+    assert!(target.is_file(), "خروجی نهایی باید هم‌نام ویدیو باشد");
+    assert!(
+        video
+            .parent()
+            .unwrap()
+            .join("Show.S01E05.1080p.fa.srt")
+            .is_file(),
+        "sidecar ورودی کاربر باید حفظ شود"
+    );
+    assert!(
+        !video
+            .parent()
+            .unwrap()
+            .join("Show.S01E05.1080p.fa.synced.srt")
+            .exists(),
+        "نام قدیمی .fa.synced.srt نباید ساخته شود"
+    );
     assert_eq!(run.summary.counts.synced, 1);
 }
 
@@ -2782,7 +2984,7 @@ fn fixed_name_output_collision_preserves_existing_file() {
     h.probe_json(&video, JSON_NONE);
     h.sidecar(&video, ".fa.srt", SRT_FA_A);
 
-    let conflict_target = video.parent().unwrap().join("Show.S01E05.fa.synced.srt");
+    let conflict_target = video.parent().unwrap().join("Show.S01E05.srt");
     let st = Arc::clone(&h.state);
     let inject_target = conflict_target.clone();
     let watcher = std::thread::spawn(move || {
@@ -2808,7 +3010,7 @@ fn fixed_name_output_collision_preserves_existing_file() {
     match run.outcome(&video) {
         ItemOutcome::OutputConflict { preserved_path } => {
             assert!(
-                preserved_path.ends_with("Show.S01E05.fa.synced.srt"),
+                preserved_path.ends_with("Show.S01E05.srt"),
                 "preserved={preserved_path}"
             );
         }
@@ -2827,10 +3029,7 @@ fn fixed_name_output_collision_preserves_existing_file() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(
-        siblings
-            .iter()
-            .filter(|n| n.contains(".fa.synced.srt"))
-            .count(),
+        siblings.iter().filter(|n| *n == "Show.S01E05.srt").count(),
         1,
         "فقط فایل حفظ‌شده باید وجود داشته باشد: {siblings:?}"
     );
@@ -3062,8 +3261,8 @@ fn provider_fallback_succeeds_when_subsource_fails() {
         ItemOutcome::Synced { output_path } => {
             let name = output_path.rsplit(['\\', '/']).next().unwrap_or_default();
             assert!(
-                name.ends_with(".fa.synced.srt"),
-                "خروجی سینک‌شده باید .fa.synced.srt باشد: {output_path}"
+                name.ends_with(".srt") && name == "Show.S01E05.1080p.srt",
+                "خروجی سینک‌شده باید دقیقاً هم‌نام ویدیو باشد: {output_path}"
             );
         }
         other => panic!("انتظار Synced، دریافت: {other:?}"),
@@ -3095,11 +3294,16 @@ fn provider_fallback_succeeds_when_subsource_fails() {
         "ویدیوی موفق نباید اقدام جایگزین بگیرد"
     );
     // زیرنویس جانمایی‌شده باید واقعاً کنار ویدیو باشد و برای sync استفاده شده
-    let synced = video
-        .parent()
-        .unwrap()
-        .join("Show.S01E05.1080p.fa.synced.srt");
+    let synced = video.parent().unwrap().join("Show.S01E05.1080p.srt");
     assert!(synced.is_file(), "خروجی سینک‌شده باید موجود باشد");
+    assert!(
+        !video
+            .parent()
+            .unwrap()
+            .join("Show.S01E05.1080p.fa.srt")
+            .exists(),
+        "ورودی موقت دانلود Provider باید پس از جانمایی نهایی حذف شود"
+    );
 }
 
 /// فیلم بدون زیرنویس داخلی + نتیجهٔ Provider بدون فصل/قسمت → انتخاب خودکار
@@ -3487,12 +3691,14 @@ fn cross_file_series_discovery_uses_same_episode_copy() {
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
     assert!(matches!(run.outcome(&target), ItemOutcome::Synced { .. }));
-    // کشف، فایل مرجع را کنار هدف جانمایی می‌کند؛ منبع هم زیرنویس خودش را دارد
+    // خروجی نهایی هم‌نام هر دو ویدیو ساخته شده و ورودی موقت `.fa.srt` پاک شده است.
     assert!(
-        extracted_path(&target).is_file(),
-        "مرجع کشف‌شده باید جانمایی شود"
+        placed_path(&target).is_file(),
+        "خروجی نهایی هدف باید جانمایی شود"
     );
-    assert!(extracted_path(&source).is_file());
+    assert!(placed_path(&source).is_file());
+    assert!(!extracted_path(&target).exists());
+    assert!(!extracted_path(&source).exists());
     // فایل‌های ویدیویی هرگز دست‌کاری نمی‌شوند
     assert_eq!(h.video_bytes(&target), target_before);
     assert_eq!(h.video_bytes(&source), source_before);
@@ -3542,8 +3748,9 @@ fn cross_file_series_rejects_neighboring_episode() {
         "قسمت همسایه نباید مرجع شود"
     );
     assert!(run.artifacts(&target).sync_input_path.is_none());
-    // منبع، زیرنویس خودش را دارد ولی به هدف نسبت داده نمی‌شود
-    assert!(extracted_path(&neighbor).is_file());
+    // منبع، خروجی خودش را دارد ولی به هدف نسبت داده نمی‌شود
+    assert!(placed_path(&neighbor).is_file());
+    assert!(!extracted_path(&neighbor).exists());
 }
 
 /// سریال: هویت یکسان ولی طول ناسازگار (برش/نسخهٔ متفاوت) رد می‌شود.
@@ -3601,7 +3808,8 @@ fn cross_file_movie_discovery_uses_same_title_release() {
 
     assert_eq!(run.summary.status, PipelineStatus::Completed);
     assert!(matches!(run.outcome(&target), ItemOutcome::Synced { .. }));
-    assert!(extracted_path(&target).is_file());
+    assert!(placed_path(&target).is_file());
+    assert!(!extracted_path(&target).exists());
     let decision = run
         .artifacts(&target)
         .auto_decision
@@ -3828,8 +4036,10 @@ fn cross_file_discovery_extracts_candidate_once_for_multiple_targets() {
     assert_eq!(run.summary.status, PipelineStatus::Completed);
     assert!(matches!(run.outcome(&target_a), ItemOutcome::Synced { .. }));
     assert!(matches!(run.outcome(&target_b), ItemOutcome::Synced { .. }));
-    assert!(extracted_path(&target_a).is_file());
-    assert!(extracted_path(&target_b).is_file());
+    assert!(placed_path(&target_a).is_file());
+    assert!(placed_path(&target_b).is_file());
+    assert!(!extracted_path(&target_a).exists());
+    assert!(!extracted_path(&target_b).exists());
     assert_eq!(
         h.ffmpeg_calls(),
         1,

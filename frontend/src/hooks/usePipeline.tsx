@@ -38,6 +38,11 @@ interface PipelineState {
   dismissSummary: () => void;
   /** خطای کنش را پاک می‌کند */
   clearActionError: () => void;
+  /** ثبت نتیجهٔ افزودن مستقیم زیرنویس بدون اجرای pipeline روی آیتم‌های نمایش */
+  applyImportedSubtitle: (
+    videoPath: string,
+    placement: { outputPath: string; sourceLabel?: string },
+  ) => void;
 }
 
 const PipelineContext = createContext<PipelineState | null>(null);
@@ -257,6 +262,32 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     finishedRunRef.current = null;
   }, []);
 
+  const applyImportedSubtitle = useCallback(
+    (
+      videoPath: string,
+      placement: { outputPath: string; sourceLabel?: string },
+    ) => {
+      const patch = (item: PipelineItemSnapshot): PipelineItemSnapshot => {
+        if (item.videoPath !== videoPath) return item;
+        return {
+          ...item,
+          outcome: { kind: "subtitleImported", outputPath: placement.outputPath },
+          placedPath: placement.outputPath,
+          importedSubtitle: {
+            status: "matched",
+            source: placement.sourceLabel ?? placement.outputPath,
+          },
+          recovery: undefined,
+        };
+      };
+      setItems((prev) => prev.map(patch));
+      setSummary((prev) =>
+        prev ? { ...prev, items: prev.items.map(patch) } : prev,
+      );
+    },
+    [],
+  );
+
   const value: PipelineState = {
     snapshot,
     items,
@@ -271,6 +302,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     cancelPipeline,
     dismissSummary,
     clearActionError: () => setActionError(null),
+    applyImportedSubtitle,
   };
 
   return <PipelineContext.Provider value={value}>{children}</PipelineContext.Provider>;

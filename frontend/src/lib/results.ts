@@ -285,6 +285,12 @@ export function existingSubtitlePath(item: PipelineItemSnapshot): string | null 
   if (item.outcome?.kind === "synced" && isSubtitlePath(item.outcome.outputPath)) {
     return item.outcome.outputPath;
   }
+  if (
+    item.outcome?.kind === "subtitleImported" &&
+    isSubtitlePath(item.outcome.outputPath)
+  ) {
+    return item.outcome.outputPath;
+  }
   if (item.outcome?.kind === "alreadySynced") {
     if (isSubtitlePath(item.placedPath)) return item.placedPath;
     const sidecar = item.validSidecarPaths?.find(isSubtitlePath);
@@ -329,6 +335,8 @@ export function resultLocationPath(item: PipelineItemSnapshot): string | null {
       return item.outcome.outputPath;
     case "softSubbed":
       return item.outcome.videoPath;
+    case "subtitleImported":
+      return item.outcome.outputPath;
     case "alreadySynced":
       return (
         existingSubtitlePath(item) ??

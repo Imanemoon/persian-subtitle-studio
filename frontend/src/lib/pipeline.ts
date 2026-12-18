@@ -122,6 +122,8 @@ export function outcomeBadge(outcome: ItemOutcome): {
       return { tone: "success", label: "سینک شد" };
     case "softSubbed":
       return { tone: "success", label: "زیرنویس داخل ویدیو" };
+    case "subtitleImported":
+      return { tone: "success", label: "زیرنویس افزوده شد" };
     case "hardsubbed":
       return { tone: "warn", label: "دارای هاردساب" };
     case "alreadySynced":
@@ -220,6 +222,10 @@ export function outcomeDetail(outcome: ItemOutcome): string | null {
     case "softSubbed": {
       const name = fileBaseName(outcome.videoPath);
       return name ? `زیرنویس فارسی داخل ${name} قرار گرفت` : "زیرنویس فارسی داخل ویدیو قرار گرفت";
+    }
+    case "subtitleImported": {
+      const name = fileBaseName(outcome.outputPath);
+      return name ? `زیرنویس افزوده‌شده: ${name}` : "زیرنویس افزوده شد";
     }
     case "hardsubbed":
       return "این زیرنویس‌ها داخل پیکسل‌های تصویر حک شده‌اند و قابل غیرفعال‌کردن، ویرایش یا جایگزینی نیستند. فایل اصلی بدون تغییر باقی مانده است.";

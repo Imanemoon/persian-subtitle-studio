@@ -1103,7 +1103,50 @@ fn sample_geometry_similar(a: &SampleEvidence, b: &SampleEvidence) -> bool {
     top_diff <= 34 && (0.5..=2.0).contains(&height_ratio)
 }
 
-/// بهترین جفت پایدار در یک خوشه — هر دو کاندیدا هم‌ناحیه و با هندسهٔ نزدیک.
+/// نشانهٔ قابل‌اعتماد نام فایل برای هاردساب: `HardSub` / `Hardsubbed`
+/// (با جداکننده‌های رایج). برچسب‌هایی مثل `Farsi.Sub` یا `SoftSub` به‌تنهایی
+/// نشانهٔ هاردساب نیستند و هرگز نباید OCR را رد کنند.
+pub fn filename_indicates_hardsub(file_name: &str) -> bool {
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or(file_name);
+    let normalized: String = stem
+        .to_lowercase()
+        .chars()
+        .map(|ch| if ch.is_alphanumeric() { ch } else { ' ' })
+        .collect();
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    for (index, token) in tokens.iter().enumerate() {
+        if matches!(*token, "hardsub" | "hardsubbed" | "hardsubs") {
+            // «بدون هاردساب» / «not hardsub» نشانهٔ مثبت نیست.
+            if index > 0 && matches!(tokens[index - 1], "no" | "not" | "non") {
+                continue;
+            }
+            return true;
+        }
+        if *token == "hard"
+            && tokens
+                .get(index + 1)
+                .is_some_and(|next| matches!(*next, "sub" | "subbed" | "subs"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// سازگاری متنی دو کاندیدای یک خوشه — تنها هندسهٔ نزدیک کافی نیست.
+fn pair_texts_compatible(a: &str, b: &str) -> bool {
+    let left = normalize_text(a);
+    let right = normalize_text(b);
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
+    text_similarity(&left, &right) >= MIN_TEXT_SIMILARITY
+}
+
+/// بهترین جفت پایدار در یک خوشه — هر دو کاندیدا هم‌ناحیه، با هندسهٔ نزدیک و متن سازگار.
 fn best_pair(candidates: &[Option<OcrCandidate>]) -> Option<(OcrCandidate, OcrCandidate)> {
     let mut best: Option<(OcrCandidate, OcrCandidate)> = None;
     let mut best_score = f64::MIN;
@@ -1113,6 +1156,12 @@ fn best_pair(candidates: &[Option<OcrCandidate>]) -> Option<(OcrCandidate, OcrCa
                 continue;
             };
             if a.band != b.band || !geometry_similar(a, b) {
+                continue;
+            }
+            // دو فریم یک خوشه فقط وقتی «جفت پایدار» هستند که هندسهٔ نزدیک
+            // **و** متن هم‌خوان داشته باشند. دو متن متفاوت در ناحیهٔ میانی
+            // می‌توانند نوشتهٔ صحنه یا نویز OCR باشند، نه یک زیرنویس ثابت.
+            if !pair_texts_compatible(&a.text, &b.text) {
                 continue;
             }
             let score = candidate_score(a) + candidate_score(b);
@@ -1147,9 +1196,12 @@ fn evaluate(
         if sample.text.is_some()
             && samples[index + 1..].iter().any(|other| {
                 other.cluster == sample.cluster
-                    && other.text.is_some()
                     && sample_geometry_similar(sample, other)
                     && sample.band.is_some()
+                    && matches!(
+                        (sample.text.as_deref(), other.text.as_deref()),
+                        (Some(a), Some(b)) if pair_texts_compatible(a, b)
+                    )
             })
         {
             confirmed_cluster_ids.insert(sample.cluster);
@@ -1179,6 +1231,9 @@ fn evaluate(
         .collect();
     let mut selected_texts: Vec<String> = Vec::new();
     for pair in cluster_best.iter().flatten() {
+        if !pair_texts_compatible(&pair.0.text, &pair.1.text) {
+            continue;
+        }
         selected_texts.push(normalize_text(&pair.0.text));
         selected_texts.push(normalize_text(&pair.1.text));
     }
@@ -2294,6 +2349,126 @@ mod tests {
             text: text.into(),
         };
         assert!(!line_looks_like_subtitle(text, &line));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scene_sample(
+        cluster: usize,
+        frame: usize,
+        text: &str,
+        confidence: f64,
+        top: u32,
+        height: u32,
+        width: u32,
+        band: Band,
+    ) -> SampleEvidence {
+        SampleEvidence {
+            cluster,
+            frame,
+            text: Some(text.into()),
+            confidence,
+            top,
+            height,
+            width,
+            band: Some(band),
+            error: None,
+        }
+    }
+
+    /// رگرسیون واقعی Kanata no Astra S01E07: دو فریم نویز صحنه در ناحیهٔ میانی
+    /// هندسهٔ نزدیک داشتند اما متن‌شان کاملاً متفاوت بود؛ جفت‌گیری صرفاً هندسی
+    /// آن‌ها را «جفت پایدار» می‌شمرد و همراه سه خوشهٔ نویز، مثبت کاذب می‌ساخت.
+    #[test]
+    fn filename_hardsub_hint_requires_reliable_tokens() {
+        for name in [
+            "Fight.Club.1999.1080p.HardSub.ZarFilm.mp4",
+            "The.Prestige.2006.Hardsubbed.mkv",
+            "Show.S01E01.Hard.Sub.1080p.mkv",
+            "[Group] Show - 01 [Hardsub].mkv",
+            "Movie_HARDSUB_720p.mp4",
+        ] {
+            assert!(filename_indicates_hardsub(name), "{name}");
+        }
+        for name in [
+            "Show.S01E01.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+            "Show.S01E02.SoftSub.mkv",
+            "Hardware.Subs.Show.mkv",
+            "Not.HardSub.Fake.mkv",
+            "Episode.mkv",
+        ] {
+            assert!(!filename_indicates_hardsub(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_kanata_e07_scene_noise_false_positive() {
+        let middle_a = OcrCandidate {
+            text: "تا = سروس 1 مه".into(),
+            confidence: 36.0,
+            top: 98,
+            height: 33,
+            width: 786,
+            band: Band::Middle,
+        };
+        let middle_b = OcrCandidate {
+            text: "0 ۳ تقو سس an ۱".into(),
+            confidence: 73.6203672,
+            top: 120,
+            height: 24,
+            width: 1125,
+            band: Band::Middle,
+        };
+        assert!(geometry_similar(&middle_a, &middle_b));
+        assert!(
+            best_pair(&[Some(middle_a.clone()), Some(middle_b.clone())]).is_none(),
+            "جفت‌گیری نباید فقط با هندسهٔ نزدیک انجام شود"
+        );
+        let stable_a = candidate("این یک زیرنویس است", 80.0, 10);
+        let stable_b = candidate("این یک زیرنویس است", 81.0, 11);
+        assert!(best_pair(&[Some(stable_a), Some(stable_b)]).is_some());
+
+        let samples = vec![
+            scene_sample(6, 2, "a هل ۳ بلج ۲", 59.8291504, 48, 87, 560, Band::Middle),
+            scene_sample(
+                11,
+                0,
+                "تا = سروس 1 مه",
+                35.998444,
+                98,
+                33,
+                786,
+                Band::Middle,
+            ),
+            scene_sample(
+                11,
+                1,
+                "0 ۳ تقو سس an ۱",
+                73.6203672,
+                120,
+                24,
+                1125,
+                Band::Middle,
+            ),
+            scene_sample(
+                15,
+                1,
+                "7 ۱( جر ( برع",
+                68.7876952,
+                341,
+                18,
+                163,
+                Band::Bottom,
+            ),
+        ];
+        // حتی اگر یک جفت ناسازگار از لایهٔ قدیمی به evaluate برسد، نباید
+        // به‌عنوان متن پایدار شمرده شود.
+        let stale_pair = vec![Some((middle_a, middle_b))];
+        let evidence = evaluate(&samples, &stale_pair);
+        assert!(!evidence.confirmed, "{evidence:?}");
+        assert_eq!(evidence.confirmed_clusters, 0);
+        assert_eq!(evidence.distinct_texts, 0);
+        assert_eq!(evidence.frames_with_persian, 4);
+        assert_eq!(evidence.clusters_with_text, 3);
     }
 
     #[cfg(windows)]

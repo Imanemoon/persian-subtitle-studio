@@ -55,6 +55,7 @@ export function isPlayableItem(item: PipelineItemSnapshot): boolean {
     item.finalized &&
     (item.outcome?.kind === "synced" ||
       item.outcome?.kind === "softSubbed" ||
+      item.outcome?.kind === "subtitleImported" ||
       item.outcome?.kind === "alreadySynced" ||
       item.outcome?.kind === "hardsubbed")
   );

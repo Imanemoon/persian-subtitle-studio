@@ -42,6 +42,8 @@ export type ItemOutcome =
   | { kind: "outputConflict"; preservedPath: string }
   | { kind: "synced"; outputPath: string }
   | { kind: "softSubbed"; videoPath: string }
+  /** زیرنویس فارسی واردشده توسط کاربر مستقیماً کنار ویدیو جانمایی شد. */
+  | { kind: "subtitleImported"; outputPath: string }
   /** زیرنویس فارسی داخل تصویر حک شده (قرارداد نام‌گذاری گروه‌های رلیز) */
   | { kind: "hardsubbed" }
   | { kind: "unchangedLowQuality"; reason?: string }
@@ -127,8 +129,8 @@ export interface ItemArtifacts {
   providerSearch?: ProviderSearchArtifact;
   /** رکورد تلاش‌های سینک — هر استراتژی با وضعیت و آفستش */
   syncAttempts?: SyncAttemptRecord[];
-  /** منشأ تشخیص هاردساب: ocr = تأیید مستقل همین ویدیو، group = تصمیم معتبر گروه */
-  hardsubProvenance?: "ocr" | "group" | string;
+  /** منشأ تشخیص هاردساب: ocr = تأیید مستقل همین ویدیو، group = تصمیم معتبر گروه، filename = نام فایل */
+  hardsubProvenance?: "ocr" | "group" | "filename" | string;
   /** نتیجهٔ تطبیق زیرنویس ارائه‌شده توسط کاربر */
   importedSubtitle?: {
     status: "matched" | "ambiguous";

@@ -600,6 +600,16 @@ export function SettingsPage({
             در حالت خودکار، بهترین انکودر GPU با یک آزمایش کوتاه تشخیص داده می‌شود؛ اگر
             هاردساب روی کارت گرافیک شما مشکل داشت، انکودر را روی CPU بگذارید.
           </p>
+          <div className="rounded-lg border border-line bg-surface-2/40 px-3 py-2.5">
+            <Toggle
+              checked={draft.hardsub.forceHardsub}
+              onChange={(v) =>
+                patch({ hardsub: { ...draft.hardsub, forceHardsub: v } })
+              }
+              label="اجبار تشخیص هاردساب (Force Hardsub)"
+              hint="میان‌برهای تشخیص از روی نام فایل (HardSub/Hardsubbed) و تصمیم گروهی را رد می‌کند و همیشه تشخیص کامل OCR را اجرا می‌کند؛ برای بررسی دوبارهٔ فایل‌های مشکوک مناسب است."
+            />
+          </div>
         </div>
       </Card>
 
