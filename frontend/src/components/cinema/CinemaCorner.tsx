@@ -34,33 +34,33 @@ export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
       />
       <div
         key={fact.id}
-        className="animate-cinema-fade relative flex min-w-0 items-stretch gap-3 p-3 sm:gap-4 sm:p-4"
+        className="animate-cinema-fade relative flex min-w-0 items-center gap-2.5 p-2.5 sm:gap-3 sm:p-3"
       >
         <PosterArt fact={fact} />
 
-        <div data-testid="cinema-content" className="flex min-w-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-            <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-1.5 py-0.5 text-[9px] font-medium text-ink-2">
+        <div data-testid="cinema-content" className="flex min-w-0 flex-1 flex-col self-stretch">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5">
+            <span className="inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-white/5 px-1.5 py-0.5 text-[8.5px] font-medium text-ink-2">
               <Clapperboard className="size-2.5 text-accent-strong" />
               گوشهٔ سینما
             </span>
             <span
-              className={`rounded-full border px-1.5 py-0.5 text-[9px] font-medium ${category.chipClass}`}
+              className={`rounded-full border px-1.5 py-0.5 text-[8.5px] font-medium ${category.chipClass}`}
             >
               {category.label}
             </span>
           </div>
 
-          <div className="mt-1.5 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <div className="mt-1 flex min-w-0 items-baseline gap-x-1.5">
             <h3
-              className="line-clamp-2 min-w-0 break-words text-[14px] font-bold leading-5 text-ink-1 sm:text-[15px]"
+              className="line-clamp-1 min-w-0 break-words text-[13px] font-bold leading-5 text-ink-1 sm:text-[14px]"
               title={toWesternDigits(fact.title)}
             >
               {toWesternDigits(fact.title)}
             </h3>
             <span
               dir="ltr"
-              className="min-w-0 max-w-full truncate text-[9px] text-ink-3"
+              className="min-w-0 max-w-full truncate text-[8.5px] text-ink-3"
               title={toWesternDigits(`${fact.originalTitle} (${fact.year})`)}
             >
               {toWesternDigits(fact.originalTitle)} · {fact.year}
@@ -69,17 +69,20 @@ export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
 
           <p
             data-testid="cinema-fact-text"
-            className="mt-1 line-clamp-3 break-words text-[12px] leading-5 text-ink-2 sm:text-[12.5px] sm:leading-6"
+            className="mt-0.5 line-clamp-2 break-words text-[12px] leading-5 text-ink-2 sm:text-[12.5px]"
           >
             {toWesternDigits(fact.fact)}
           </p>
 
-          <div className="mt-auto flex min-w-0 items-center justify-end border-t border-white/8 pt-1.5 text-[9px] text-ink-3">
+          <div className="mt-auto flex min-w-0 items-center justify-between border-t border-white/8 pt-1 text-[8.5px] text-ink-3">
             <span
-              className="min-w-0 max-w-full truncate text-end opacity-80"
+              className="min-w-0 truncate text-start opacity-80"
               title={toWesternDigits(`${fact.source.publication} — ${fact.source.title}`)}
             >
               منبع: {toWesternDigits(fact.source.publication)}
+            </span>
+            <span aria-hidden className="shrink-0 text-ink-3/70">
+              {fact.kind === "movie" ? "فیلم" : "سریال"}
             </span>
           </div>
         </div>
@@ -91,7 +94,8 @@ export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
 /**
  * کارت شناور و فشردهٔ گوشهٔ سینما — بالای محتوای اصلی و بیرون از جریان
  * اسکرول فهرست نتایج. چرخهٔ فکت‌ها مستقل از این کارت و در hook سراسری
- * مدیریت می‌شود.
+ * مدیریت می‌شود. عرض کارت عمداً از max-w-4xl به max-w-2xl کاهش یافته تا
+ * در پنجره‌های 1280×800 و 1024×680 هم مرکز، متعادل و غیرمسلط بماند.
  */
 export function CinemaCorner() {
   const { currentFact, active } = useCinemaCorner();
@@ -102,9 +106,9 @@ export function CinemaCorner() {
     <section
       data-testid="cinema-dock"
       aria-label="بخش گوشهٔ سینما"
-      className="pointer-events-none fixed inset-x-0 bottom-4 z-30 flex justify-center px-4"
+      className="pointer-events-none fixed inset-x-0 bottom-3 z-30 flex justify-center px-3 sm:bottom-4 sm:px-4"
     >
-      <div className="pointer-events-auto w-full max-w-4xl">
+      <div className="pointer-events-auto w-full max-w-2xl">
         <CinemaCornerCard fact={currentFact} />
       </div>
     </section>

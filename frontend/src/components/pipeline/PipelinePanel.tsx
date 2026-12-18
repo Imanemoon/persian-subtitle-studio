@@ -390,26 +390,32 @@ export function PipelinePanel({
               </span>
               {etaSeconds !== null ? (
                 <span
-                  className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink-1"
+                  className="inline-flex flex-wrap items-baseline gap-x-1.5 text-ink-1"
                   title="زمان تقریبی باقی‌ماندهٔ همین مرحله"
                 >
-                  <Timer className="size-3.5 shrink-0 text-ink-3" aria-hidden />
-                  {formatStageEta(etaSeconds)} برای این مرحله
+                  <Timer className="size-3.5 shrink-0 self-center text-ink-3" aria-hidden />
+                  <span className="text-[15px] font-bold tabular-nums">
+                    {formatStageEta(etaSeconds)}
+                  </span>
+                  <span className="text-[10px] font-normal text-ink-3">زمان تقریبی</span>
                 </span>
               ) : priorRunEta !== null ? (
                 <span
-                  className="inline-flex flex-wrap items-center gap-x-1.5 text-sm font-semibold text-ink-1"
+                  className="inline-flex flex-wrap items-baseline gap-x-1.5 text-ink-1"
                   title="تخمین کل بر اساس مدت اجرای قبلی همین فایل"
                 >
-                  <Timer className="size-3.5 shrink-0 text-ink-3" aria-hidden />
-                  {formatStageEta(priorRunEta.seconds)} برای کل پردازش
+                  <Timer className="size-3.5 shrink-0 self-center text-ink-3" aria-hidden />
+                  <span className="text-[15px] font-bold tabular-nums">
+                    {formatStageEta(priorRunEta.seconds)}
+                  </span>
+                  <span className="text-[10px] font-normal text-ink-3">زمان تقریبی</span>
                   <span className="text-[10px] font-normal text-ink-3">
                     بر اساس اجرای قبلی
                   </span>
                 </span>
               ) : null}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1.5">
               <div
                 role="progressbar"
                 aria-label="پیشرفت مراحل پردازش"
@@ -428,7 +434,10 @@ export function PipelinePanel({
                 />
               </div>
               {!cancelling && (
-                <span className="min-w-12 text-end text-sm font-bold text-ink-1">
+                <span
+                  data-testid="progress-percent"
+                  className="shrink-0 text-start text-[15px] font-bold tabular-nums text-ink-1"
+                >
                   {formatNumber(overallPct)}٪
                 </span>
               )}

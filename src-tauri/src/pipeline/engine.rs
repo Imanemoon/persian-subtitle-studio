@@ -1555,8 +1555,13 @@ pub(crate) fn run_pipeline_body(
                     crate::logging::info(
                         "pipeline",
                         &format!(
-                            "هاردساب فارسی تأیید شد — {}: {}",
-                            items[i].video_file_name, evidence.reason
+                            "هاردساب فارسی تأیید شد — {}: {} ({}ms، {} فراخوانی OCR، {} خوشه، {} فریم)",
+                            items[i].video_file_name,
+                            evidence.reason,
+                            evidence.duration_ms,
+                            evidence.ocr_invocations,
+                            evidence.clusters_sampled,
+                            evidence.frames_sampled
                         ),
                     );
                     items[i].outcome = Some(ItemOutcome::Hardsubbed);
@@ -1574,16 +1579,23 @@ pub(crate) fn run_pipeline_body(
                         crate::logging::warn(
                             "pipeline",
                             &format!(
-                                "تشخیص HardSub برای {} ناتمام ماند؛ ادامهٔ مسیر عادی: {}",
-                                items[i].video_file_name, evidence.reason
+                                "تشخیص HardSub برای {} ناتمام ماند؛ ادامهٔ مسیر عادی: {} ({}ms، {} فراخوانی OCR)",
+                                items[i].video_file_name,
+                                evidence.reason,
+                                evidence.duration_ms,
+                                evidence.ocr_invocations
                             ),
                         );
                     } else {
                         crate::logging::info(
                             "pipeline",
                             &format!(
-                                "HardSub تأیید نشد — {}: {}",
-                                items[i].video_file_name, evidence.reason
+                                "HardSub تأیید نشد — {}: {} ({}ms، {} فراخوانی OCR، {} خوشه)",
+                                items[i].video_file_name,
+                                evidence.reason,
+                                evidence.duration_ms,
+                                evidence.ocr_invocations,
+                                evidence.clusters_sampled
                             ),
                         );
                     }
