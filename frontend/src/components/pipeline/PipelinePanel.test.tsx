@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SubtitleImportResult } from "../../lib/api";
+import type { SubtitleImportItem, SubtitleImportResult } from "../../lib/api";
+import type { MediaIdentity, MediaPoster } from "../../types/metadata";
 import type {
   PipelineCounts,
   PipelineItemSnapshot,
@@ -18,10 +19,15 @@ const mocks = vi.hoisted(() => ({
   priorRunEta: null as { seconds: number; source: "previousRun" } | null,
   actionError: null as string | null,
   startPipeline: vi.fn(async () => true),
+  retryFailedItem: vi.fn(async () => true),
   applyImportedSubtitle: vi.fn(),
   attachImportedSubtitles: vi.fn(async (): Promise<SubtitleImportResult> => ({ items: [] })),
   pickSubtitleSources: vi.fn(async () => ["C:\\subs.zip"] as string[] | null),
   pickSubtitleFolder: vi.fn(async () => null as string | null),
+  metadataIdentity: null as MediaIdentity | null,
+  metadataPoster: null as MediaPoster | null,
+  detectMediaIdentity: vi.fn(async (): Promise<MediaIdentity | null> => null),
+  resolveMediaPoster: vi.fn(async (): Promise<MediaPoster | null> => null),
   resolveDecision: vi.fn(async () => {}),
   cancelPipeline: vi.fn(async () => {}),
   dismissSummary: vi.fn(),
@@ -40,6 +46,8 @@ vi.mock("../../hooks/usePipeline", () => ({
     busy: false,
     actionError: mocks.actionError,
     startPipeline: mocks.startPipeline,
+    retryFailedItem: mocks.retryFailedItem,
+    activePaths: [] as string[],
     applyImportedSubtitle: mocks.applyImportedSubtitle,
     resolveDecision: mocks.resolveDecision,
     cancelPipeline: mocks.cancelPipeline,
@@ -81,6 +89,8 @@ vi.mock("../../lib/api", () => ({
     attachImportedSubtitles: mocks.attachImportedSubtitles,
     pickSubtitleSources: mocks.pickSubtitleSources,
     pickSubtitleFolder: mocks.pickSubtitleFolder,
+    detectMediaIdentity: mocks.detectMediaIdentity,
+    resolveMediaPoster: mocks.resolveMediaPoster,
   },
 }));
 
@@ -170,7 +180,14 @@ describe("PipelinePanel processing list", () => {
     mocks.pickSubtitleSources.mockResolvedValue(["C:\\subs.zip"]);
     mocks.pickSubtitleFolder.mockResolvedValue(null);
     mocks.attachImportedSubtitles.mockResolvedValue({ items: [] });
+    mocks.metadataIdentity = null;
+    mocks.metadataPoster = null;
+    mocks.retryFailedItem.mockResolvedValue(true);
+    mocks.detectMediaIdentity.mockResolvedValue(null);
+    mocks.resolveMediaPoster.mockResolvedValue(null);
     vi.clearAllMocks();
+    mocks.detectMediaIdentity.mockResolvedValue(null);
+    mocks.resolveMediaPoster.mockResolvedValue(null);
   });
 
   it("shows readable filenames and human outcomes, not internal stages", () => {
@@ -266,7 +283,7 @@ describe("PipelinePanel processing list", () => {
     expect(screen.getAllByText("سینک شد").length).toBeGreaterThan(0);
   });
 
-  it("shows the total count once and no duration in the completion summary", () => {
+  it("shows the total count once and the final elapsed time in the completion summary", () => {
     const items = [
       baseItem({
         videoPath: "C:\\Media\\One.mkv",
@@ -285,7 +302,53 @@ describe("PipelinePanel processing list", () => {
 
     expect(screen.getAllByText("2 ویدیو")).toHaveLength(1);
     expect(screen.getByText("نتایج پردازش")).toBeInTheDocument();
-    expect(screen.queryByText(/ثانیه|دقیقه/)).not.toBeInTheDocument();
+    const elapsed = screen.getByTestId("elapsed-final");
+    expect(elapsed).toHaveTextContent("زمان کل");
+    expect(elapsed).toHaveTextContent("1.2 ثانیه");
+  });
+
+  it("shows live elapsed time beside progress while running", () => {
+    mocks.runActive = true;
+    mocks.snapshot = {
+      seq: 1,
+      runId: "run-elapsed",
+      stage: "syncing",
+      status: "running",
+      total: 2,
+      completed: 1,
+      active: 1,
+      cancelling: false,
+      elapsedMs: 65_000,
+      currentFile: "C:\\Media\\Live.mkv",
+      counts: zeroCounts(),
+      message: "",
+    };
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+    const elapsed = screen.getByTestId("elapsed-time");
+    expect(elapsed).toHaveTextContent("زمان سپری‌شده");
+    expect(elapsed).toHaveTextContent("1 دقیقه و 5 ثانیه");
+  });
+
+  it("keeps the final elapsed time when the run is stopped", () => {
+    const items = [
+      baseItem({
+        videoPath: "C:\\Media\\Stop.mkv",
+        videoFileName: "Stop.mkv",
+        outcome: { kind: "cancelled" },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = {
+      ...makeSummary(items),
+      status: "cancelled",
+      cancelled: true,
+      durationMs: 125_000,
+    };
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+    const elapsed = screen.getByTestId("elapsed-final");
+    expect(elapsed).toHaveTextContent("زمان کل");
+    expect(elapsed).toHaveTextContent("2 دقیقه و 5 ثانیه");
+    expect(elapsed).toHaveTextContent("متوقف شد");
   });
 
   it("provides a clear back action without cancelling the task", () => {
@@ -705,6 +768,231 @@ describe("PipelinePanel processing list", () => {
       outputPath: "C:\\Media\\NeedsSub.S01E01.srt",
       sourceLabel: "subs.zip:720p.fa.srt",
     });
+    expect(mocks.startPipeline).not.toHaveBeenCalled();
+  });
+
+  it("shows Retry only for failed items and calls the scoped retry API", async () => {
+    const failedPath = "C:\\Media\\Failed.S01E01.mkv";
+    const syncedPath = "C:\\Media\\Good.S01E01.mkv";
+    const items = [
+      baseItem({
+        videoPath: syncedPath,
+        videoFileName: "Good.S01E01.mkv",
+        outcome: { kind: "synced", outputPath: "C:\\Media\\Good.S01E01.srt" },
+      }),
+      baseItem({
+        videoPath: failedPath,
+        videoFileName: "Failed.S01E01.mkv",
+        outcome: { kind: "failed", reason: "دانلود ناموفق بود" },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    const retryButtons = screen.getAllByRole("button", { name: "تلاش دوباره" });
+    expect(retryButtons).toHaveLength(1);
+    fireEvent.click(retryButtons[0]);
+    await waitFor(() =>
+      expect(mocks.retryFailedItem).toHaveBeenCalledTimes(1),
+    );
+    expect(mocks.retryFailedItem).toHaveBeenCalledWith(failedPath);
+    expect(mocks.startPipeline).not.toHaveBeenCalled();
+  });
+
+  it("shows title early and then resolves the poster without blocking the run", async () => {
+    const videoPath = "C:\\Media\\Kanata\\E01@nimeCityDram.Kanata no Astra.mkv";
+    const items = [
+      baseItem({
+        videoPath,
+        videoFileName: "E01@nimeCityDram.Kanata no Astra.mkv",
+        outcome: { kind: "skipped", reason: "زیرنویس پیدا نشد" },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    mocks.detectMediaIdentity.mockResolvedValue({
+      title: "Kanata no Astra",
+      kind: "series",
+      season: 1,
+      episodeCount: 1,
+      episodeMin: 1,
+      episodeMax: 1,
+      titleSource: "filename",
+    });
+    const posterControl: { resolve?: (value: MediaPoster) => void } = {};
+    mocks.resolveMediaPoster.mockReturnValue(
+      new Promise<MediaPoster>((resolve) => {
+        posterControl.resolve = resolve;
+      }),
+    );
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    // عنوان باید فوراً (پیش از پوستر) دیده شود و جایگزین پوستر فعال باشد.
+    expect(await screen.findByTestId("media-title")).toHaveTextContent(
+      "Kanata no Astra",
+    );
+    expect(screen.getByTestId("media-poster-fallback")).toBeInTheDocument();
+    expect(screen.queryByTestId("media-poster-image")).not.toBeInTheDocument();
+
+    posterControl.resolve?.({
+      available: true,
+      posterDataUrl: "data:image/jpeg;base64,AAAA",
+      source: "anilist",
+      matchedTitle: "Kanata no Astra",
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("media-poster-image")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("media-title")).toHaveTextContent(
+      "Kanata no Astra",
+    );
+  });
+
+  it("keeps the detected title and graceful poster fallback when metadata is offline", async () => {
+    const videoPath = "C:\\Media\\Fight.Club.1999.1080p.HardSub.ZarFilm.mp4";
+    const items = [
+      baseItem({
+        videoPath,
+        videoFileName: "Fight.Club.1999.1080p.HardSub.ZarFilm.mp4",
+        outcome: { kind: "failed", reason: "خطای تست" },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    mocks.detectMediaIdentity.mockResolvedValue({
+      title: "Fight Club",
+      kind: "movie",
+      year: 1999,
+      episodeCount: 1,
+      titleSource: "filename",
+    });
+    mocks.resolveMediaPoster.mockResolvedValue({
+      available: false,
+      source: "none",
+      message: "پوستر از منبع آنلاین در دسترس نبود؛ عنوان از نام فایل نمایش داده شد.",
+    });
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    expect(await screen.findByTestId("media-title")).toHaveTextContent(
+      "Fight Club",
+    );
+    expect(screen.getByTestId("media-poster-fallback")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("media-poster-fallback-message"),
+    ).toHaveTextContent("پوستر از منبع آنلاین در دسترس نبود");
+    expect(screen.getByTestId("elapsed-final")).toBeInTheDocument();
+  });
+
+  it("applies matching subtitles to all episodes and confirms only ambiguous mappings", async () => {
+    const e1 = "C:\\Media\\BatchShow.S01E01.mkv";
+    const e2 = "C:\\Media\\BatchShow.S01E02.mkv";
+    const items = [
+      baseItem({
+        videoPath: e1,
+        videoFileName: "BatchShow.S01E01.mkv",
+        outcome: { kind: "skipped", reason: "زیرنویس پیدا نشد" },
+        recovery: {
+          internetSearch: false,
+          importSubtitle: true,
+          message: "زیرنویس فارسی اضافه کنید.",
+        },
+      }),
+      baseItem({
+        videoPath: e2,
+        videoFileName: "BatchShow.S01E02.mkv",
+        outcome: { kind: "skipped", reason: "زیرنویس پیدا نشد" },
+        recovery: {
+          internetSearch: false,
+          importSubtitle: true,
+          message: "زیرنویس فارسی اضافه کنید.",
+        },
+      }),
+    ];
+    const firstResult: SubtitleImportItem[] = [
+      {
+        videoPath: e1,
+        videoFileName: "BatchShow.S01E01.mkv",
+        status: "attached",
+        placedPath: "C:\\Media\\BatchShow.S01E01.srt",
+        sourceLabel: "pack.zip:BatchShow.S01E01.fa.srt",
+      },
+      {
+        videoPath: e2,
+        videoFileName: "BatchShow.S01E02.mkv",
+        status: "ambiguous",
+        candidates: [
+          "pack.zip:BatchShow.S01E02.720p.fa.srt",
+          "pack.zip:BatchShow.S01E02.1080p.fa.srt",
+        ],
+        reason: "دو زیرنویس هم‌قسمت پیدا شد.",
+      },
+    ];
+    mocks.attachImportedSubtitles
+      .mockResolvedValueOnce({ items: firstResult })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            videoPath: e2,
+            videoFileName: "BatchShow.S01E02.mkv",
+            status: "attached",
+            placedPath: "C:\\Media\\BatchShow.S01E02.srt",
+            sourceLabel: "pack.zip:BatchShow.S01E02.1080p.fa.srt",
+          },
+        ],
+      });
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /افزودن زیرنویس به همه/ }),
+    );
+    expect(screen.getByRole("dialog")).toHaveAttribute(
+      "aria-label",
+      "افزودن گروهی زیرنویس",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "انتخاب فایل یا ZIP" }));
+
+    await waitFor(() =>
+      expect(mocks.attachImportedSubtitles).toHaveBeenCalledWith(
+        [e1, e2],
+        ["C:\\subs.zip"],
+        null,
+      ),
+    );
+    expect(await screen.findByTestId("batch-import-results")).toBeInTheDocument();
+    expect(screen.getByText("متصل شد")).toBeInTheDocument();
+    expect(screen.getByText("نیازمند تأیید")).toBeInTheDocument();
+    expect(mocks.applyImportedSubtitle).toHaveBeenCalledWith(e1, {
+      outputPath: "C:\\Media\\BatchShow.S01E01.srt",
+      sourceLabel: "pack.zip:BatchShow.S01E01.fa.srt",
+    });
+    expect(mocks.applyImportedSubtitle).not.toHaveBeenCalledWith(
+      e2,
+      expect.anything(),
+    );
+    // تا کاندیدای مبهم انتخاب نشود دکمهٔ تأیید غیرفعال است.
+    const confirmButton = screen.getByRole("button", { name: "تأیید موارد مبهم" });
+    expect(confirmButton).toBeDisabled();
+    fireEvent.click(screen.getByText("pack.zip:BatchShow.S01E02.1080p.fa.srt"));
+    expect(confirmButton).not.toBeDisabled();
+    fireEvent.click(confirmButton);
+
+    await waitFor(() =>
+      expect(mocks.attachImportedSubtitles).toHaveBeenLastCalledWith(
+        [e2],
+        ["C:\\subs.zip"],
+        "pack.zip:BatchShow.S01E02.1080p.fa.srt",
+      ),
+    );
+    expect(mocks.applyImportedSubtitle).toHaveBeenCalledWith(e2, {
+      outputPath: "C:\\Media\\BatchShow.S01E02.srt",
+      sourceLabel: "pack.zip:BatchShow.S01E02.1080p.fa.srt",
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "تأیید موارد مبهم" })).not.toBeInTheDocument(),
+    );
     expect(mocks.startPipeline).not.toHaveBeenCalled();
   });
 });

@@ -75,3 +75,39 @@ pub fn retry_history_entry(
     };
     super::pipeline::start_pipeline_core(app, state, input, Some(entry.id))
 }
+
+/// تلاش دوبارهٔ فقط یک آیتم ناموفق از نتیجهٔ اجرای جاری (دکمهٔ Retry کنار
+/// همان ردیف). Fail-closed: جدیدترین رکورد تاریخچهٔ همین ویدیو باید Failed
+/// باشد و فایل موجود باشد؛ pipeline فقط با همین یک مسیر اجرا می‌شود تا هیچ
+/// آیتم موفق/خروجی موفق دیگری تکرار یا دست‌کاری نشود.
+#[tauri::command]
+pub fn retry_failed_item(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_path: String,
+) -> Result<PipelineSnapshot, String> {
+    let paths = app.state::<AppPaths>();
+    let entries = crate::history::load_entries(&paths.data_dir.join("history"));
+    let validation = crate::history::validate_retry_for_video_path(&entries, &video_path);
+    let entry = match validation.entry {
+        Some(entry) if validation.ok => entry,
+        _ => {
+            return Err(validation
+                .error
+                .unwrap_or_else(|| "تلاش دوباره مجاز نیست.".into()))
+        }
+    };
+    crate::logging::info(
+        "history",
+        &format!(
+            "تلاش دوبارهٔ آیتم ناموفق ( نتیجه {} ) برای {}",
+            entry.id, entry.video_path
+        ),
+    );
+    let input = crate::pipeline::PipelineInput::Files {
+        paths: vec![entry.video_path],
+        context_paths: Vec::new(),
+        user_subtitles: Vec::new(),
+    };
+    super::pipeline::start_pipeline_core(app, state, input, Some(entry.id))
+}

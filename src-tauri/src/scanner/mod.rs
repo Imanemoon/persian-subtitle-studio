@@ -16,7 +16,7 @@ use crate::archive::listing::is_link_or_reparse;
 use crate::models::{ScanProgress, ScanSummary, SubtitleFileInfo, VideoEntry};
 use naming::{
     clean_show_name, file_extension, is_subtitle_file, is_video_file, name_suggests_fa,
-    parse_episode, parse_season_dir, sub_matches_video_stem,
+    parse_episode, parse_season_dir, series_title_from_stem, sub_matches_video_stem,
 };
 
 /// پوشه‌هایی که همیشه نادیده گرفته می‌شوند (نام‌های حروف کوچک).
@@ -508,14 +508,11 @@ fn resolve_titles(
     let mut season = ep_match.as_ref().map(|m| m.season);
     let episode = ep_match.as_ref().map(|m| m.episode);
 
-    // نام سریال از متنِ قبل از الگوی SxxEyy در نام فایل
-    let mut show: Option<String> = ep_match.as_ref().and_then(|m| {
-        (m.token_start > 0).then(|| {
-            let raw = &stem[..m.token_start];
-            let cleaned = clean_show_name(raw);
-            (!cleaned.is_empty()).then_some(cleaned)
-        })?
-    });
+    // نام سریال از متن پیش/پس از الگوی قسمت — فقط وقتی خود نام فایل عنوان
+    // قابل‌اعتمادی دارد (`S02E05.mkv` عنوان ندارد و از پوشه می‌آید).
+    let mut show: Option<String> = ep_match
+        .as_ref()
+        .and_then(|m| series_title_from_stem(stem, m.token_start));
 
     // در غیر این صورت از نام پوشه (و اگر پوشه، پوشه فصل باشد، از نام پدربزرگ)
     if show.is_none() {

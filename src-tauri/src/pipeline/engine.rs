@@ -467,6 +467,7 @@ pub(crate) fn run_pipeline_body(
             video_file_name: entry.file_name.clone(),
             show_name: entry.show_name.clone(),
             season: entry.season,
+            episode: entry.episode,
             stage: PipelineStage::Scanning,
             stage_status: StageStatus::Done,
             outcome: None,
@@ -632,6 +633,124 @@ pub(crate) fn run_pipeline_body(
         ensure_running()?;
     }
 
+    // ---- S2.6: کشف زیرنویس از ZIPهای محلی پوشهٔ ویدیوها ----
+    // پیش از تحلیل/استخراج/OCR/دانلود/جست‌وجوی Provider؛ فقط ZIPهای همان
+    // پوشهٔ ویدیو به‌صورت امن بررسی می‌شوند و تطبیق مطمئن فارسی خودکار استفاده
+    // می‌شود. اعضای نامرتبط، مبهم یا نامعتبر هرگز استخراج/استفاده نمی‌شوند.
+    let mut _local_zip_set: Option<crate::subtitle_import::LocalZipDiscovery> = None;
+    let local_zip_entries: Vec<VideoEntry> = items
+        .iter()
+        .filter(|rt| {
+            rt.outcome.is_none()
+                && rt.sidecar_valid.is_empty()
+                && rt.artifacts.sync_input_path.is_none()
+                && rt.artifacts.imported_subtitle.is_none()
+                && !rt.inspection_failed
+        })
+        .filter_map(|rt| crate::commands::media::get_entry(state, &rt.video_path))
+        .collect();
+    if !local_zip_entries.is_empty() {
+        let started_zip = Instant::now();
+        control.set_message("بررسی ZIPهای زیرنویس در پوشهٔ ویدیوها…");
+        emit_state(control, sink);
+        match crate::subtitle_import::discover_local_zip_subtitles(&local_zip_entries, &cancel) {
+            Ok(discovery) => {
+                for warning in &discovery.warnings {
+                    crate::logging::warn("pipeline", &format!("کشف ZIP محلی: {warning}"));
+                }
+                let mut matched = 0usize;
+                for matched_zip in &discovery.matches {
+                    let Some(rt) = items
+                        .iter_mut()
+                        .find(|rt| rt.video_path == matched_zip.video_path)
+                    else {
+                        continue;
+                    };
+                    if rt.outcome.is_some()
+                        || !rt.sidecar_valid.is_empty()
+                        || rt.artifacts.sync_input_path.is_some()
+                    {
+                        continue;
+                    }
+                    rt.artifacts.sync_input_path =
+                        Some(matched_zip.subtitle.path.to_string_lossy().into_owned());
+                    rt.artifacts.imported_subtitle =
+                        Some(crate::pipeline::types::ImportedSubtitleArtifact {
+                            status: crate::pipeline::types::ImportedSubtitleStatus::Matched,
+                            source: matched_zip.subtitle.source_label.clone(),
+                            reason: None,
+                        });
+                    rt.has_sidecar = true;
+                    rt.stage_status = StageStatus::Done;
+                    matched += 1;
+                    crate::logging::info(
+                        "pipeline",
+                        &format!(
+                            "زیرنویس فارسی از ZIP محلی پوشه انتخاب شد — {}: {}",
+                            rt.video_file_name, matched_zip.subtitle.source_label
+                        ),
+                    );
+                    emit_item(control, sink, rt);
+                }
+                for ambiguity in &discovery.ambiguities {
+                    let file_name = Path::new(&ambiguity.video_path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| ambiguity.video_path.clone());
+                    crate::logging::info(
+                        "pipeline",
+                        &format!(
+                            "ZIP محلی برای {} مبهم بود — خودکار استفاده نشد: {}",
+                            file_name, ambiguity.reason
+                        ),
+                    );
+                    control.push_warning(format!(
+                        "ZIP محلی برای {file_name} مبهم بود — {} (هیچ عضوی خودکار استفاده نشد)",
+                        ambiguity.reason
+                    ));
+                }
+                if matched > 0 || !discovery.matches.is_empty() || !discovery.ambiguities.is_empty()
+                {
+                    control.set_message(format!(
+                        "کشف ZIP محلی: {} تطبیق مطمئن، {} مبهم ({:.1} ثانیه)",
+                        matched,
+                        discovery.ambiguities.len(),
+                        started_zip.elapsed().as_secs_f64()
+                    ));
+                    crate::logging::info(
+                        "pipeline",
+                        &format!(
+                            "کشف ZIP محلی تمام شد: {} تطبیق مطمئن، {} مبهم، {} هشدار ({}ms)",
+                            matched,
+                            discovery.ambiguities.len(),
+                            discovery.warnings.len(),
+                            started_zip.elapsed().as_millis()
+                        ),
+                    );
+                    sync_all(control, sink, &items);
+                    emit_state(control, sink);
+                }
+                if !discovery.matches.is_empty() {
+                    _local_zip_set = Some(discovery);
+                }
+            }
+            Err(err) => {
+                if cancel.load(Ordering::SeqCst) {
+                    mark_all_cancelled(control);
+                    return Err(PipelineError::Cancelled);
+                }
+                crate::logging::warn(
+                    "pipeline",
+                    &format!("کشف ZIP محلی ناموفق بود؛ مسیر عادی ادامه می‌یابد: {err}"),
+                );
+                control.push_warning(format!(
+                    "کشف ZIP محلی ناموفق بود؛ مسیر عادی ادامه یافت: {err}"
+                ));
+            }
+        }
+        ensure_running()?;
+    }
+
     // ---- S3: Analyzing ----
     // ارزیابی سری‌سطح: برای سریال‌های چندقسمتی ابتدا یک نمونهٔ کوچک تحلیل و
     // (در صورت نیاز) probe می‌شود. اگر همهٔ نمونه‌ها قطعاً بدون زیرنویس داخلی
@@ -646,6 +765,7 @@ pub(crate) fn run_pipeline_body(
             rt.outcome.is_none()
                 && !rt.inspection_failed
                 && (softsub_mode || rt.sidecar_valid.is_empty())
+                && !has_matched_import(rt)
         })
         .map(|(i, _)| i)
         .collect();
@@ -1476,10 +1596,51 @@ pub(crate) fn run_pipeline_body(
                 group_keys.insert(i, key);
             }
         }
+        // ترتیب نمونه‌گیری: اعضای هر گروه به‌ترتیب شمارهٔ قسمت پردازش می‌شوند
+        // تا «سه نمونهٔ اول» معرف اولین قسمت‌های همان گروه باشند، حتی اگر
+        // ورودی‌ها نامرتب باشند. ترتیب خود گروه‌ها بر اساس اولین ظهور حفظ می‌شود.
+        let ordered_needer_idxs: Vec<usize> = {
+            let mut order = Vec::with_capacity(needer_idxs.len());
+            let mut added: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            for &i in &needer_idxs {
+                if added.contains(&i) {
+                    continue;
+                }
+                if let Some(Some(key)) = group_keys.get(&i) {
+                    let mut members: Vec<usize> = needer_idxs
+                        .iter()
+                        .copied()
+                        .filter(
+                            |&j| matches!(group_keys.get(&j), Some(Some(other)) if other == key),
+                        )
+                        .collect();
+                    members.sort_by(|&a, &b| {
+                        episode_order_key(&items[a])
+                            .cmp(&episode_order_key(&items[b]))
+                            .then_with(|| {
+                                items[a]
+                                    .video_file_name
+                                    .to_lowercase()
+                                    .cmp(&items[b].video_file_name.to_lowercase())
+                            })
+                            .then_with(|| items[a].video_path.cmp(&items[b].video_path))
+                    });
+                    for member in members {
+                        if added.insert(member) {
+                            order.push(member);
+                        }
+                    }
+                } else {
+                    added.insert(i);
+                    order.push(i);
+                }
+            }
+            order
+        };
         let mut group_tracker = crate::hardsub::grouping::GroupDecisionTracker::new();
         let total = needer_idxs.len() as u32;
         let mut done = 0u32;
-        for &i in &needer_idxs {
+        for &i in &ordered_needer_idxs {
             ensure_running()?;
             if items[i].outcome.is_some() {
                 continue;
@@ -1526,9 +1687,12 @@ pub(crate) fn run_pipeline_body(
                 continue;
             };
 
-            // تصمیم معتبر سطح گروه: دست‌کم دو تأیید مستقل در همین گروه و
-            // هیچ شاهد متناقضی. پس از عبور از این آستانه، قسمت‌های بعدی همان
-            // گروه بدون OCR مجدد و با provenance گروهی یکدست می‌شوند.
+            // تصمیم معتبر سطح گروه (مثبت): دست‌کم دو تأیید مستقل در همین
+            // گروه و هیچ شاهد متناقضی. پس از عبور از این آستانه، قسمت‌های
+            // بعدی همان گروه بدون OCR مجدد و با provenance گروهی یکدست می‌شوند.
+            // تصمیم معتبر سطح گروه (منفی): سه نمونهٔ مستقل و قطعاً منفی در
+            // همین گروه — OCR قسمت‌های باقی‌ماندهٔ همان گروه رد می‌شود و مسیر
+            // عادی پردازش ادامه می‌یابد.
             if !force_hardsub {
                 if let Some(key) = group_key.as_ref() {
                     if group_tracker.can_use_group(key) {
@@ -1545,6 +1709,23 @@ pub(crate) fn run_pipeline_body(
                         items[i].artifacts.hardsub_provenance = Some("group".into());
                         items[i].stage_status = StageStatus::Done;
                         counts.hardsubbed += 1;
+                        emit_item(control, sink, &items[i]);
+                        done += 1;
+                        control.set_stage_progress(done, total);
+                        emit_state(control, sink);
+                        continue;
+                    }
+                    if group_tracker.can_skip_as_negative(key) {
+                        crate::logging::info(
+                            "pipeline",
+                            &format!(
+                                "OCR هاردساب برای گروه تأییدشدهٔ بدون هاردساب رد شد ({}ms، 0 فراخوانی OCR) — {}: {}",
+                                stage_started.elapsed().as_millis(),
+                                items[i].video_file_name,
+                                key.as_str()
+                            ),
+                        );
+                        items[i].stage_status = StageStatus::Done;
                         emit_item(control, sink, &items[i]);
                         done += 1;
                         control.set_stage_progress(done, total);
@@ -1577,6 +1758,7 @@ pub(crate) fn run_pipeline_body(
                     }
                 }
                 Ok(evidence) => {
+                    let confident_negative = evidence.is_confident_negative();
                     if evidence.frames_with_persian == 0
                         && evidence.samples.iter().any(|sample| sample.error.is_some())
                     {
@@ -1604,7 +1786,20 @@ pub(crate) fn run_pipeline_body(
                         );
                     }
                     if let Some(key) = group_key.as_ref() {
-                        group_tracker.record_non_confirmed(key);
+                        if confident_negative {
+                            group_tracker.record_confident_negative(key);
+                            if !force_hardsub && group_tracker.can_skip_as_negative(key) {
+                                crate::logging::info(
+                                    "pipeline",
+                                    &format!(
+                                        "گروه «{}» پس از ۳ نمونهٔ قطعی بدون هاردساب تأیید شد — OCR قسمت‌های باقی‌ماندهٔ همین گروه رد می‌شود",
+                                        key.as_str()
+                                    ),
+                                );
+                            }
+                        } else {
+                            group_tracker.record_uncertain(key);
+                        }
                     }
                     items[i].stage_status = StageStatus::Done;
                 }
@@ -1621,7 +1816,7 @@ pub(crate) fn run_pipeline_body(
                         ),
                     );
                     if let Some(key) = group_key.as_ref() {
-                        group_tracker.record_non_confirmed(key);
+                        group_tracker.record_uncertain(key);
                     }
                     items[i].stage_status = StageStatus::Done;
                 }
@@ -3487,6 +3682,35 @@ fn recovery_actions_for(rt: &ItemRuntime) -> Option<RecoveryActions> {
         import_subtitle: true,
         message: message.to_string(),
     })
+}
+
+/// شمارهٔ قسمت برای ترتیب نمونه‌گیری گروه هاردساب — از Scanner یا نام فایل.
+fn episode_order_key(rt: &ItemRuntime) -> u32 {
+    if let Some(episode) = rt.episode {
+        return episode;
+    }
+    let Some(stem) = Path::new(&rt.video_file_name)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+    else {
+        return u32::MAX;
+    };
+    match crate::scanner::naming::parse_episode_identity(&stem) {
+        Some(crate::scanner::naming::EpisodeIdentity::Single { episode, .. }) => episode,
+        Some(crate::scanner::naming::EpisodeIdentity::Range { episode_start, .. }) => episode_start,
+        Some(crate::scanner::naming::EpisodeIdentity::Sequence { episodes, .. }) => {
+            episodes.first().copied().unwrap_or(u32::MAX)
+        }
+        None => u32::MAX,
+    }
+}
+
+/// آیا زیرنویس تطبیق‌یافته (کاربر یا ZIP محلی) ورودی سینک این آیتم است؟
+fn has_matched_import(rt: &ItemRuntime) -> bool {
+    rt.artifacts
+        .imported_subtitle
+        .as_ref()
+        .is_some_and(|item| item.status == crate::pipeline::types::ImportedSubtitleStatus::Matched)
 }
 
 /// کاندیدای کشف بین‌فایلی — ویدیویی که از فایل خودش هیچ منبع زیرنویس

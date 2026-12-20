@@ -48,6 +48,8 @@ function listElement(
       onImport={vi.fn()}
       onRedo={vi.fn()}
       redoBusy={new Set()}
+      onRetry={vi.fn()}
+      retryBusy={new Set()}
     />
   );
 }
@@ -269,6 +271,36 @@ describe("ResultsList", () => {
     const rows = screen.getAllByText(/^Film\d{2}\.2024\.mkv$/);
     expect(rows).toHaveLength(40);
     expect(new Set(rows.map((row) => row.textContent)).size).toBe(40);
+  });
+
+  it("offers Retry only for failed items and keeps successful outputs untouched", () => {
+    const onRetry = vi.fn();
+    render(
+      <ResultsList
+        items={[
+          synced("C:\\Media\\Good.mkv", "C:\\Media\\Good.srt"),
+          item("C:\\Media\\Broken.mkv", {
+            outcome: { kind: "failed", reason: "دانلود ناموفق" },
+          }),
+        ]}
+        runId="run-retry"
+        runActive={false}
+        hardsubSelectMode={false}
+        checked={new Set()}
+        onToggleHardsub={vi.fn()}
+        onRequestHardsub={vi.fn()}
+        onImport={vi.fn()}
+        onRedo={vi.fn()}
+        redoBusy={new Set()}
+        onRetry={onRetry}
+        retryBusy={new Set()}
+      />,
+    );
+    const retryButtons = screen.getAllByRole("button", { name: "تلاش دوباره" });
+    expect(retryButtons).toHaveLength(1);
+    fireEvent.click(retryButtons[0]);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledWith("C:\\Media\\Broken.mkv");
   });
 
   it("makes an extracted subtitle available after SoftSub extraction", async () => {

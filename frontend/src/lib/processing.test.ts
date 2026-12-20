@@ -5,6 +5,7 @@ import {
   isHardsubbedItem,
   isPlayableItem,
   isRedoEligible,
+  isRetryEligible,
   itemProcessingState,
   recoveryActions,
 } from "./processing";
@@ -113,5 +114,8 @@ describe("outcome eligibility", () => {
     expect(isHardsubEligible(hardsubbed)).toBe(false);
     expect(isPlayableItem(failed)).toBe(false);
     expect(isHardsubEligible(failed)).toBe(false);
+    expect(isRetryEligible(failed)).toBe(true);
+    expect(isRetryEligible(synced)).toBe(false);
+    expect(isRetryEligible(item({ outcome: { kind: "skipped", reason: "x" } }))).toBe(false);
   });
 });

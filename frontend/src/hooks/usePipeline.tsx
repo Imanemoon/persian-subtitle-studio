@@ -32,6 +32,10 @@ interface PipelineState {
   startPipeline: (paths: string[], userSubtitles?: string[]) => Promise<boolean>;
   /** تلاش دوبارهٔ رکورد ناموفق تاریخچه — همان pipeline با رکورد جدید لینک‌شده */
   retryPipeline: (entryId: string) => Promise<boolean>;
+  /** تلاش دوبارهٔ فقط یک آیتم ناموفق جاری — بدون تکرار موارد موفق/خروجی‌ها */
+  retryFailedItem: (videoPath: string) => Promise<boolean>;
+  /** مسیرهای ورودی اجرای جاری — برای نمایش زودهنگام عنوان/پوستر پیش از اسکن */
+  activePaths: string[];
   resolveDecision: (optionId: string) => Promise<void>;
   cancelPipeline: () => Promise<void>;
   /** پاک‌سازی نمایش خلاصهٔ پایان — بک‌اند control را خودش حذف کرده است */
@@ -60,6 +64,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
   const [summary, setSummary] = useState<PipelineSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [activePaths, setActivePaths] = useState<string[]>([]);
   const runIdRef = useRef<string | null>(null);
   const seqRef = useRef<number>(0);
   /** runی که رویداد پایانی‌اش رسیده — رویدادهای کهنهٔ همان run دور ریخته می‌شوند */
@@ -176,6 +181,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     setBusy(true);
     try {
       const initial = await api.startPipeline(paths, userSubtitles);
+      setActivePaths(paths);
       applySnapshot(initial);
       return true;
     } catch (e) {
@@ -193,7 +199,29 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
       try {
         // admission/اعتبارسنجی در بک‌اند؛ snapshot اولیه همین‌جا می‌آید و
         // بقیهٔ وضعیت از رویدادها می‌آید — دقیقاً مثل startPipeline
+        setActivePaths([]);
         const initial = await api.retryHistoryEntry(entryId);
+        applySnapshot(initial);
+        return true;
+      } catch (e) {
+        setActionError(String(e));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applySnapshot],
+  );
+
+  const retryFailedItem = useCallback(
+    async (videoPath: string): Promise<boolean> => {
+      setActionError(null);
+      setBusy(true);
+      try {
+        // backend فقط مسیر همین آیتم ناموفق را اعتبارسنجی و اجرا می‌کند؛
+        // آیتم‌های موفق و خروجی‌هایشان لمس نمی‌شوند.
+        setActivePaths([videoPath]);
+        const initial = await api.retryFailedItem(videoPath);
         applySnapshot(initial);
         return true;
       } catch (e) {
@@ -256,6 +284,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     setItems([]);
     setDecision(null);
     setActionError(null);
+    setActivePaths([]);
     runIdRef.current = null;
     // پاک‌سازی کامل — وگرنه seq قدیمی اولین snapshot run بعدی را دور می‌ریزد
     seqRef.current = 0;
@@ -298,6 +327,8 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     actionError,
     startPipeline,
     retryPipeline,
+    retryFailedItem,
+    activePaths,
     resolveDecision,
     cancelPipeline,
     dismissSummary,

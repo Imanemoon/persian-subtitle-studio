@@ -328,6 +328,50 @@ pub struct RetryValidation {
     pub entry: Option<HistoryEntry>,
 }
 
+/// جدیدترین رکورد تاریخچه برای یک مسیر ویدیو (بی‌حس به بزرگی/کوچکی حروف).
+/// `entries` باید جدیدترین‌اول باشد (خروجی `load_entries`).
+pub fn find_latest_entry_for_video<'a>(
+    entries: &'a [HistoryEntry],
+    video_path: &str,
+) -> Option<&'a HistoryEntry> {
+    let key = normalize_path_for_match(video_path);
+    entries
+        .iter()
+        .find(|entry| normalize_path_for_match(&entry.video_path) == key)
+}
+
+/// اعتبارسنجی retry یک آیتم نتیجهٔ ناموفق بر اساس مسیر ویدیو.
+///
+/// فقط وقتی مجاز است که **جدیدترین** رکورد همان ویدیو Failed باشد؛ اگر بعد از
+/// آن نتیجهٔ موفق/تعارض/لغو ثبت شده باشد یا ویدیو پیدا نشود، رد می‌شود تا
+/// عملیات موفق تکرار یا خروجی تکراری ساخته نشود.
+pub fn validate_retry_for_video_path(
+    entries: &[HistoryEntry],
+    video_path: &str,
+) -> RetryValidation {
+    let Some(entry) = find_latest_entry_for_video(entries, video_path) else {
+        return RetryValidation {
+            ok: false,
+            error: Some(
+                "رکورد ناموفقی برای این ویدیو در تاریخچه پیدا نشد؛ فقط موارد ناموفق قابل تلاش دوباره هستند."
+                    .into(),
+            ),
+            entry: None,
+        };
+    };
+    if entry.status != HistoryStatus::Failed {
+        return RetryValidation {
+            ok: false,
+            error: Some(
+                "آخرین نتیجهٔ این ویدیو ناموفق نبوده است — تلاش دوباره فقط برای موارد ناموفق مجاز است و از تکرار خروجی‌های موفق جلوگیری می‌شود."
+                    .into(),
+            ),
+            entry: None,
+        };
+    }
+    validate_retry(entries, &entry.id)
+}
+
 /// اعتبارسنجی retry — fail-closed با دلیل صریح؛ هیچ پیکربندی منسوخی
 /// بی‌صدا استفاده نمی‌شود. بررسی‌ها:
 /// ۱) رکورد موجود باشد ۲) وضعیت Failed باشد ۳) فایل ویدیو روی دیسک موجود و
@@ -608,6 +652,47 @@ mod tests {
         let v = validate_retry(&entries, &entry_id);
         assert!(v.ok, "{:?}", v.error);
         assert_eq!(v.entry.as_ref().unwrap().id, entry_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retry_for_video_path_rejects_non_failed_latest_and_old_success() {
+        let dir = unique_dir("retry-path");
+        let video = dir.join("video.mkv");
+        std::fs::write(&video, b"data").unwrap();
+        let video_path = video.to_string_lossy().into_owned();
+
+        let mut failed = run_input(vec![item(HistoryStatus::Failed)]);
+        failed.items[0].video_path = video_path.clone();
+        record_run(&dir, &failed).unwrap();
+        let entries = load_entries(&dir);
+        let ok = validate_retry_for_video_path(&entries, &video_path);
+        assert!(ok.ok, "{:?}", ok.error);
+        assert_eq!(ok.entry.as_ref().unwrap().video_path, video_path);
+
+        // مسیر با حروف متفاوت هم پیدا می‌شود.
+        let upper = video_path.to_uppercase();
+        assert!(validate_retry_for_video_path(&entries, &upper).ok);
+
+        // رکورد موفق جدیدتر → تلاش دوباره رد می‌شود (جلوگیری از خروجی تکراری).
+        let mut success = run_input(vec![item(HistoryStatus::Success)]);
+        success.items[0].video_path = video_path.clone();
+        success.run_id = "run-success".into();
+        success.completed_at_ms = 50_000;
+        record_run(&dir, &success).unwrap();
+        let entries = load_entries(&dir);
+        assert_eq!(
+            find_latest_entry_for_video(&entries, &video_path)
+                .unwrap()
+                .status,
+            HistoryStatus::Success
+        );
+        let rejected = validate_retry_for_video_path(&entries, &video_path);
+        assert!(!rejected.ok);
+        assert!(rejected.error.unwrap().contains("ناموفق"));
+
+        // مسیر ناشناخته → رد صریح.
+        assert!(!validate_retry_for_video_path(&entries, "D:/nope/ghost.mkv").ok);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -20,6 +20,7 @@ import type {
 import type { PipelineItemSnapshot, PipelineSnapshot } from "../types/pipeline";
 import type { HardsubPlan, HardsubSnapshot } from "../types/hardsub";
 import type { HistoryEntry, HistoryPrecheckMatch, HistoryRetryValidation } from "../types/history";
+import type { MediaIdentity, MediaPoster } from "../types/metadata";
 import type { UpdateState } from "../types/update";
 import type { WatchStatus } from "../types/watch";
 
@@ -225,6 +226,15 @@ export const api = {
   /** تلاش دوبارهٔ رکورد ناموفق — همان pipeline موجود با رکورد جدید لینک‌شده */
   retryHistoryEntry: (entryId: string) =>
     invoke<PipelineSnapshot>("retry_history_entry", { entryId }),
+  /** تلاش دوبارهٔ فقط یک آیتم ناموفق از نتایج جاری — بدون تکرار موارد موفق */
+  retryFailedItem: (videoPath: string) =>
+    invoke<PipelineSnapshot>("retry_failed_item", { videoPath }),
+
+  // ---- تشخیص زودهنگام عنوان/پوستر — محلی و سریع؛ پوستر با fallback ----
+  detectMediaIdentity: (paths: string[]) =>
+    invoke<MediaIdentity>("detect_media_identity", { paths }),
+  resolveMediaPoster: (paths: string[]) =>
+    invoke<MediaPoster>("resolve_media_poster", { paths }),
 
   // ---- بررسی به‌روزرسانی — فقط اطلاع‌رسانی؛ دانلود/نصب خودکار وجود ندارد ----
   /** وضعیت با احترام به cooldown — درون cooldown نتیجهٔ ذخیره‌شده می‌آید */

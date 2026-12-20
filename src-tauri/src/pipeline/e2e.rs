@@ -4099,3 +4099,337 @@ fn cross_file_discovery_no_result_allows_provider_fallback() {
         "قسمت همسایه نباید منبع سینک شود: {sync_input}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// کشف ZIP محلی + گروه منفی هاردساب (Smart Series Workflow)
+// ---------------------------------------------------------------------------
+
+/// ZIP کنار ویدیوها باید پیش از هر مسیر آنلاین/سنگین خودکار کشف شود؛ عضو
+/// مطمئن فارسی استفاده می‌شود، عضو نامرتبط کنار ویدیوی دیگر جانمایی نمی‌شود
+/// و فایل‌های اصلی دست‌نخورده می‌مانند.
+#[test]
+fn local_zip_discovery_auto_matches_episode_without_online_step() {
+    use std::io::Write;
+    let h = Harness::sidecar_mode("local-zip-auto");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    let v1 = h.video("LocalShow.S01E01.mkv");
+    let v2 = h.video("LocalShow.S01E02.mkv");
+    let unrelated = h.video("LocalShow.S01E03.mkv");
+    for video in [&v1, &v2, &unrelated] {
+        h.probe_json(video, JSON_NONE);
+    }
+    let original_v1 = h.video_bytes(&v1);
+    let original_v2 = h.video_bytes(&v2);
+    let zip_path = h.dir.join("lib").join("LocalShow.pack.zip");
+    {
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer
+            .start_file("LocalShow.S01E01.fa.srt", options)
+            .unwrap();
+        writer.write_all(SRT_FA_A.as_bytes()).unwrap();
+        writer
+            .start_file("LocalShow.S01E02.fa.srt", options)
+            .unwrap();
+        writer.write_all(SRT_FA_A.as_bytes()).unwrap();
+        // عضو غیرفارسی/نامعتبر نباید استفاده شود.
+        writer
+            .start_file("LocalShow.S01E03.fa.srt", options)
+            .unwrap();
+        writer
+            .write_all("1\n00:00:01,000 --> 00:00:02,000\nEnglish only\n".as_bytes())
+            .unwrap();
+        writer.finish().unwrap();
+    }
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            v1.to_string_lossy().into_owned(),
+            v2.to_string_lossy().into_owned(),
+        ],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    for (video, original) in [(&v1, &original_v1), (&v2, &original_v2)] {
+        assert!(matches!(run.outcome(video), ItemOutcome::Synced { .. }));
+        let imported = run
+            .artifacts(video)
+            .imported_subtitle
+            .as_ref()
+            .expect("imported artifact");
+        assert_eq!(
+            imported.status,
+            crate::pipeline::types::ImportedSubtitleStatus::Matched
+        );
+        assert!(
+            imported.source.contains("LocalShow.pack.zip"),
+            "{}",
+            imported.source
+        );
+        assert!(placed_path(video).is_file());
+        assert_eq!(&h.video_bytes(video), original);
+    }
+    assert!(
+        !placed_path(&unrelated).exists(),
+        "عضو نامرتبط/نامعتبر نباید کنار ویدیوی دیگر جانمایی شود"
+    );
+    assert!(
+        run.artifacts(&v1).provider_search.is_none(),
+        "تطبیق محلی باید پیش از جست‌وجوی Provider حل شود"
+    );
+}
+
+/// ابهام ZIP محلی نباید حدس بزند: هیچ عضوی از کاندیداهای مبهم استفاده/جانمایی
+/// نمی‌شود ولی قسمت مطمئن دیگر همان پک ادامه می‌یابد.
+#[test]
+fn local_zip_discovery_never_guesses_ambiguous_episode() {
+    use std::io::Write;
+    let h = Harness::sidecar_mode("local-zip-ambiguous");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_subsource_tool("fail-only");
+    let v1 = h.video("LocalShow.S01E01.mkv");
+    let v2 = h.video("LocalShow.S01E02.mkv");
+    for video in [&v1, &v2] {
+        h.probe_json(video, JSON_NONE);
+    }
+    let zip_path = h.dir.join("lib").join("LocalShow.pack.zip");
+    {
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer
+            .start_file("LocalShow.S01E01.fa.srt", options)
+            .unwrap();
+        writer.write_all(SRT_FA_A.as_bytes()).unwrap();
+        writer
+            .start_file("LocalShow.S01E02.720p.fa.srt", options)
+            .unwrap();
+        writer.write_all(SRT_FA_A.as_bytes()).unwrap();
+        writer
+            .start_file("LocalShow.S01E02.1080p.fa.srt", options)
+            .unwrap();
+        writer.write_all(SRT_FA_B.as_bytes()).unwrap();
+        writer.finish().unwrap();
+    }
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![
+            v1.to_string_lossy().into_owned(),
+            v2.to_string_lossy().into_owned(),
+        ],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(run.outcome(&v1), ItemOutcome::Synced { .. }));
+    assert!(
+        run.artifacts(&v1).imported_subtitle.is_some(),
+        "قسمت ۱ مطمئن باید استفاده شود"
+    );
+    assert!(
+        run.artifacts(&v2).imported_subtitle.is_none(),
+        "قسمت مبهم نباید زیرنویس خودکار بگیرد"
+    );
+    assert!(!placed_path(&v2).exists());
+    assert!(
+        run.summary
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("مبهم")),
+        "ابهام باید صادقانه در هشدارها گزارش شود: {:?}",
+        run.summary.warnings
+    );
+}
+
+/// سه نمونهٔ قطعی منفی در یک گروه باعث رد OCR قسمت‌های بعدی همان گروه می‌شود؛
+/// اما فصل دیگر و گروه انتشار دیگر هرگز از این تصمیم ارث نمی‌برند. شمارش OCR
+/// با پنج قسمت مورد انتظار (سه نمونهٔ گروه A + قسمت فصل ۲ + گروه B) برابر است
+/// و قسمت چهارم گروه A هیچ فراخوانی OCR اضافه‌ای ندارد.
+#[test]
+fn hardsub_negative_group_skips_only_same_group_episodes() {
+    let h = Harness::new("hardsub-negative-cross");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_hardsub_detection("none");
+    let names = [
+        "Show.S01E01.1080p.WEB-DL.x264-GroupA.mkv",
+        "Show.S01E02.1080p.WEB-DL.x264-GroupA.mkv",
+        "Show.S01E03.1080p.WEB-DL.x264-GroupA.mkv",
+        "Show.S01E04.1080p.WEB-DL.x264-GroupA.mkv",
+        "Show.S02E01.1080p.WEB-DL.x264-GroupA.mkv",
+        "Show.S01E05.1080p.WEB-DL.x264-GroupB.mkv",
+    ];
+    let mut videos = Vec::new();
+    for name in names {
+        let video = h.video(name);
+        h.probe_json(&video, JSON_NONE);
+        h.probe_duration(&video, 40.0);
+        videos.push(video);
+    }
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert_eq!(run.summary.counts.hardsubbed, 0);
+    for video in &videos {
+        assert!(!matches!(run.outcome(video), ItemOutcome::Hardsubbed));
+        assert!(run.artifacts(video).hardsub_provenance.is_none());
+    }
+    let full_calls = h.ocr_calls();
+    assert!(full_calls > 0, "سه نمونهٔ اول باید واقعاً OCR شوند");
+
+    // مبنای یک‌ویدیویی: هر ویدیوی تمیز هم‌اندازه در این هارنس دقیقاً همین
+    // تعداد فراخوانی OCR دارد؛ پس ۵ ویدیوی OCRشده = ۵ برابر مبنا.
+    let baseline = Harness::new("hardsub-negative-single-baseline");
+    baseline.set_ffs("success");
+    baseline.set_ffmpeg_mode("success");
+    baseline.set_hardsub_detection("none");
+    let single = baseline.video("Show.S01E01.mkv");
+    baseline.probe_json(&single, JSON_NONE);
+    baseline.probe_duration(&single, 40.0);
+    let baseline_run = run_pipeline(
+        Arc::clone(&baseline.state),
+        vec![single.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert_eq!(baseline_run.summary.status, PipelineStatus::Completed);
+    let per_video = baseline.ocr_calls();
+    assert!(per_video > 0, "ویدیوی مبنا باید OCR شود");
+    assert_eq!(
+        full_calls,
+        per_video * 5,
+        "فقط قسمت چهارم گروه A باید OCR رد شده باشد (۵ ویدیوی OCR: سه نمونه + فصل ۲ + گروه B)"
+    );
+}
+
+/// هر ابهام/خطای OCR (گروه نامطمئن) تصمیم منفی گروهی را غیرفعال می‌کند؛
+/// همهٔ قسمت‌ها مستقل امتحان می‌شوند (محافظه‌کارانه).
+#[test]
+fn hardsub_uncertain_group_keeps_individual_ocr_for_all_episodes() {
+    let h = Harness::new("hardsub-uncertain-group");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_hardsub_detection("fail");
+    let names = [
+        "Show.S01E01.mkv",
+        "Show.S01E02.mkv",
+        "Show.S01E03.mkv",
+        "Show.S01E04.mkv",
+    ];
+    let mut videos = Vec::new();
+    for name in names {
+        let video = h.video(name);
+        h.probe_json(&video, JSON_NONE);
+        h.probe_duration(&video, 40.0);
+        videos.push(video);
+    }
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    let four_calls = h.ocr_calls();
+    assert!(four_calls > 0);
+
+    let baseline = Harness::new("hardsub-uncertain-single-baseline");
+    baseline.set_ffs("success");
+    baseline.set_ffmpeg_mode("success");
+    baseline.set_hardsub_detection("fail");
+    let single = baseline.video("Show.S01E01.mkv");
+    baseline.probe_json(&single, JSON_NONE);
+    baseline.probe_duration(&single, 40.0);
+    let baseline_run = run_pipeline(
+        Arc::clone(&baseline.state),
+        vec![single.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert_eq!(baseline_run.summary.status, PipelineStatus::Completed);
+    assert!(
+        four_calls > baseline.ocr_calls(),
+        "با شواهد نامطمئن، قسمت چهارم هم باید OCR مستقل داشته باشد ({four_calls} <= {})",
+        baseline.ocr_calls()
+    );
+}
+
+/// Force Hardsub تصمیم منفی گروهی را دور می‌زند و برای هر چهار قسمت OCR
+/// واقعی اجرا می‌کند (برخلاف حالت عادی که قسمت چهارم را رد می‌کند).
+#[test]
+fn force_hardsub_overrides_negative_group_skip() {
+    let forced = Harness::new("force-negative-forced");
+    forced.set_ffs("success");
+    forced.set_ffmpeg_mode("success");
+    forced.set_hardsub_detection("none");
+    forced.state.settings.lock().unwrap().hardsub.force_hardsub = true;
+    let names = [
+        "Show.S01E01.mkv",
+        "Show.S01E02.mkv",
+        "Show.S01E03.mkv",
+        "Show.S01E04.mkv",
+    ];
+    let mut forced_videos = Vec::new();
+    for name in names {
+        let video = forced.video(name);
+        forced.probe_json(&video, JSON_NONE);
+        forced.probe_duration(&video, 40.0);
+        forced_videos.push(video);
+    }
+    let forced_run = run_pipeline(
+        Arc::clone(&forced.state),
+        forced_videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert_eq!(forced_run.summary.status, PipelineStatus::Completed);
+    assert_eq!(forced_run.summary.counts.hardsubbed, 0);
+
+    let baseline = Harness::new("force-negative-single-baseline");
+    baseline.set_ffs("success");
+    baseline.set_ffmpeg_mode("success");
+    baseline.set_hardsub_detection("none");
+    let single = baseline.video("Show.S01E01.mkv");
+    baseline.probe_json(&single, JSON_NONE);
+    baseline.probe_duration(&single, 40.0);
+    let baseline_run = run_pipeline(
+        Arc::clone(&baseline.state),
+        vec![single.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert_eq!(baseline_run.summary.status, PipelineStatus::Completed);
+    let per_video = baseline.ocr_calls();
+    assert!(per_video > 0);
+    assert_eq!(
+        forced.ocr_calls(),
+        per_video * 4,
+        "Force Hardsub باید هر چهار قسمت را مستقل OCR کند"
+    );
+}

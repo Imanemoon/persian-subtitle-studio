@@ -29,6 +29,10 @@ pub const SAMPLE_CLUSTERS: usize = 16;
 pub const CLUSTERS_PER_STAGE: usize = 8;
 /// اندازهٔ مراحل بعدی (۴ خوشه) — ارزیابی زودهنگام‌تر و توقف سریع‌تر.
 pub const FOLLOWUP_CLUSTERS_PER_STAGE: usize = 4;
+/// حداقل پوشش خوشه‌ای برای یک نتیجهٔ «قطعاً منفی» قابل‌اتکا در سطح گروه:
+/// هشت خوشهٔ مرحلهٔ اول + چهار خوشهٔ مرحلهٔ دوم (۱۲ خوشه) که در خروج زودهنگام
+/// تمیز پوشش داده می‌شود.
+pub const MIN_CONFIDENT_NEGATIVE_CLUSTERS: usize = CLUSTERS_PER_STAGE + FOLLOWUP_CLUSTERS_PER_STAGE;
 /// دو فریم با فاصلهٔ کوتاه در هر خوشه؛ برای اثبات پایداری موقت.
 pub const FRAMES_PER_CLUSTER: usize = 2;
 /// فاصلهٔ فریم دوم هر خوشه (ثانیه).
@@ -187,7 +191,7 @@ pub struct HardSubEvidence {
     pub clusters_with_text: usize,
     pub distinct_texts: usize,
     pub best_confidence: f64,
-    /// تعداد خوشه‌هایی که در همین اجرا واقعاً پیمایش شدند (۸ یا ۱۶).
+    /// تعداد خوشه‌هایی که در همین اجرا واقعاً پیمایش شدند (۱۲ یا ۱۶).
     pub clusters_sampled: usize,
     /// تعداد فراخوانی‌های Tesseract برای این تصمیم.
     pub ocr_invocations: usize,
@@ -197,6 +201,23 @@ pub struct HardSubEvidence {
     pub duration_ms: u64,
     pub reason: String,
     pub samples: Vec<SampleEvidence>,
+}
+
+impl HardSubEvidence {
+    /// آیا این نتیجه برای «گروه بدون هاردساب» به‌اندازهٔ کافی قطعی است؟
+    ///
+    /// فقط وقتی درست است که تشخیص کامل شده باشد (دست‌کم پوشش ۱۲ خوشه)، هیچ
+    /// خطای نمونه/استخراج/OCR ثبت نشده باشد و هیچ متنی فارسی دیده نشده باشد.
+    /// هر متن فارسیِ دیده‌شده (حتی کم‌اطمینان/تکراری) یا هر خطا = نامطمئن؛
+    /// تصمیم‌گیری گروهی محافظه‌کارانه ادامهٔ OCR مستقل است.
+    pub fn is_confident_negative(&self) -> bool {
+        !self.confirmed
+            && self.frames_with_persian == 0
+            && self.frames_sampled > 0
+            && self.clusters_sampled >= MIN_CONFIDENT_NEGATIVE_CLUSTERS
+            && !self.samples.is_empty()
+            && self.samples.iter().all(|sample| sample.error.is_none())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2019,6 +2040,57 @@ mod tests {
             width: 600,
             band: Band::Bottom,
         }
+    }
+
+    #[test]
+    fn confident_negative_requires_full_clean_coverage_without_persian_text() {
+        let empty_sample = SampleEvidence {
+            cluster: 0,
+            frame: 0,
+            text: None,
+            confidence: 0.0,
+            top: 0,
+            height: 0,
+            width: 0,
+            band: None,
+            error: None,
+        };
+        let base = HardSubEvidence {
+            confirmed: false,
+            frames_sampled: 24,
+            frames_with_persian: 0,
+            confirmed_clusters: 0,
+            clusters_with_text: 0,
+            distinct_texts: 0,
+            best_confidence: 0.0,
+            clusters_sampled: MIN_CONFIDENT_NEGATIVE_CLUSTERS,
+            ocr_invocations: 41,
+            extraction_invocations: 12,
+            duration_ms: 10,
+            reason: "شاهد پایدار کافی نبود".into(),
+            samples: vec![empty_sample],
+        };
+        assert!(base.is_confident_negative());
+
+        let mut partial = base.clone();
+        partial.clusters_sampled = MIN_CONFIDENT_NEGATIVE_CLUSTERS - 1;
+        assert!(!partial.is_confident_negative());
+
+        let mut errored = base.clone();
+        errored.samples[0].error = Some("timeout".into());
+        assert!(!errored.is_confident_negative());
+
+        let mut noisy = base.clone();
+        noisy.frames_with_persian = 1;
+        assert!(!noisy.is_confident_negative());
+
+        let mut positive = base.clone();
+        positive.confirmed = true;
+        assert!(!positive.is_confident_negative());
+
+        let mut no_samples = base;
+        no_samples.samples.clear();
+        assert!(!no_samples.is_confident_negative());
     }
 
     #[test]

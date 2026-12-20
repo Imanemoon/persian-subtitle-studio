@@ -5,6 +5,7 @@ pub mod history;
 pub mod internet_search;
 pub mod logs;
 pub mod media;
+pub mod metadata;
 pub mod pipeline;
 pub mod scan;
 pub mod secrets;

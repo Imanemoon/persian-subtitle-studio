@@ -485,6 +485,7 @@ pub(crate) struct ItemRuntime {
     /// هویت سریال/فصل از Scanner — فقط برای تصمیم سطح گروه هاردساب.
     pub show_name: Option<String>,
     pub season: Option<u32>,
+    pub episode: Option<u32>,
     pub stage: PipelineStage,
     pub stage_status: StageStatus,
     pub outcome: Option<ItemOutcome>,
