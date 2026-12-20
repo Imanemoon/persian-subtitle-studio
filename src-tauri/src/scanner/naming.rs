@@ -40,6 +40,21 @@ static X_RE: LazyLock<Regex> =
 static LEADING_EPISODE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(\[[^\]]*\]\s*)?(\d{1,3})\s*[._\-]\s*[^\d\s]").unwrap());
 
+// نشانگر قسمت در ابتدای نام — قرارداد رایج برخی پک‌های انیمه:
+// `E01@ReleaseGroup.Show Name.mkv` / `E02 - Show.mkv` / `Ep03.Show.mkv`.
+// فقط وقتی معتبر است که پس از شماره یک جداکننده/پایان بیاید؛ `E1000` یا
+// واژه‌هایی مثل `Extras` هرگز تطبیق نمی‌خورند.
+static LEADING_E_EPISODE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:\[[^\]]*\]\s*)?(?:ep|e)[\s._\-]*(\d{1,3})(?:@|[\s._\-\[]|$)").unwrap()
+});
+
+// پیشوند حذف‌شدنی برای استخراج عنوان از نام‌های قسمت‌اول:
+// `01. Show` / `[Group] 01 - Show` / `E01@tag.Show` / `Ep02 - Show`.
+static LEADING_EPISODE_TITLE_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:\[[^\]]*\]\s*)?(?:\d{1,3}\s*[._\-]\s*|(?:ep|e)[\s._\-]*\d{1,3}(\s*@|[\s._\-]+))")
+        .unwrap()
+});
+
 // شمارهٔ قسمتِ انتهای نام — `Show - 01` / `Show - 1` / `Show.01` / `Show 01`.
 // جداکنندهٔ خط تیره هر شماره‌ای را می‌پذیرد؛ فرم بدون خط تیره فقط صفر-پیشوند
 // است تا «Movie 2» (دنبالهٔ فیلم) قسمت شمرده نشود.
@@ -311,6 +326,14 @@ pub fn parse_episode(file_stem: &str) -> Option<EpisodeMatch> {
             episode: c[2].parse().ok()?,
             token_start: whole.start(),
             explicit_season: true,
+        });
+    }
+    if let Some(c) = LEADING_E_EPISODE_RE.captures(file_stem) {
+        return Some(EpisodeMatch {
+            season: 1,
+            episode: c[1].parse().ok()?,
+            token_start: 0,
+            explicit_season: false,
         });
     }
     if let Some(c) = LEADING_EPISODE_RE.captures(file_stem) {
@@ -800,6 +823,37 @@ pub fn clean_show_name(raw: &str) -> String {
     filtered.join(" ")
 }
 
+/// عنوان نمایشی سریال را از نام فایل قسمت استخراج می‌کند.
+///
+/// - الگوهای میانی (`[Group] Show - 02`) از پیشوند قبل از قسمت استفاده می‌کنند.
+/// - الگوهای قسمت‌اول (`01. Show`، `E01@Group.Show Name`) عنوان را از پسوند
+///   پس از شمارهٔ قسمت می‌گیرند.
+/// - اگر نام فایل عنوان قابل‌اعتمادی نداشته باشد (`S02E05.mkv`) `None`
+///   برمی‌گردد تا caller به نام پوشه برگردد.
+pub fn series_title_from_stem(stem: &str, token_start: usize) -> Option<String> {
+    if token_start > 0 {
+        let cleaned = clean_show_name(&stem[..token_start]);
+        if !cleaned.is_empty() {
+            return Some(cleaned);
+        }
+    }
+    let captures = LEADING_EPISODE_TITLE_PREFIX_RE.captures(stem)?;
+    let whole = captures.get(0)?;
+    let mut rest = stem[whole.end()..].to_string();
+    let separator = captures.get(1).map(|m| m.as_str()).unwrap_or("");
+    if separator.contains('@') {
+        // `E01@Group.Show Name`: تگ گروه تا اولین جداکننده حذف می‌شود.
+        let trimmed = rest.trim_start();
+        if let Some(index) = trimmed.find(['.', '_', '-', ' ']) {
+            rest = trimmed[index + 1..].to_string();
+        } else {
+            rest.clear();
+        }
+    }
+    let cleaned = clean_show_name(&rest);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1125,6 +1179,35 @@ mod tests {
         assert_eq!(clean_show_name("Odd Taxi WEB-DL 1080p"), "Odd Taxi");
     }
 
+    #[test]
+    fn extracts_series_title_for_prefix_suffix_and_release_marker_names() {
+        let summer = parse_episode("[AWHT] Summer Time Render - 02 [720p]").unwrap();
+        assert_eq!(
+            series_title_from_stem("[AWHT] Summer Time Render - 02 [720p]", summer.token_start)
+                .as_deref(),
+            Some("Summer Time Render")
+        );
+        let kanata = parse_episode("E01@nimeCityDram.Kanata no Astra").unwrap();
+        assert_eq!(
+            series_title_from_stem("E01@nimeCityDram.Kanata no Astra", kanata.token_start)
+                .as_deref(),
+            Some("Kanata no Astra")
+        );
+        let odd = parse_episode("01. Odd Taxi [@Anime_Hub_Network]").unwrap();
+        assert_eq!(
+            series_title_from_stem("01. Odd Taxi [@Anime_Hub_Network]", odd.token_start).as_deref(),
+            Some("Odd Taxi")
+        );
+        // نام‌های فقط SxxEyy عنوانی در خود نام ندارند.
+        let plain = parse_episode("S02E05").unwrap();
+        assert_eq!(series_title_from_stem("S02E05", plain.token_start), None);
+        let plain_mid = parse_episode("Show.S01E01.1080p").unwrap();
+        assert_eq!(
+            series_title_from_stem("Show.S01E01.1080p", plain_mid.token_start).as_deref(),
+            Some("Show")
+        );
+    }
+
     /// Odd Taxi — نام واقعی کاربر: شمارهٔ صفر-پیشوند + تگ گروه.
     #[test]
     fn parses_leading_episode_numbers_from_real_world_names() {
@@ -1137,6 +1220,13 @@ mod tests {
         assert_eq!(ep("Odd Taxi.E03"), Some((1, 3)));
         assert_eq!(ep("Odd Taxi Ep04"), Some((1, 4)));
         assert_eq!(ep("Odd Taxi 05"), Some((1, 5)));
+        // الگوی ابتدای نام با نشانگر E — رایج در پک‌های انیمه
+        assert_eq!(ep("E01@nimeCityDram.Kanata no Astra"), Some((1, 1)));
+        assert_eq!(ep("E12@nimeCityDram.Kanata no Astra"), Some((1, 12)));
+        assert_eq!(ep("Ep03 - Some Show"), Some((1, 3)));
+        assert_eq!(ep("E05.Some.Show"), Some((1, 5)));
+        assert_eq!(ep("Extras"), None);
+        assert_eq!(ep("E1000@Group.Show"), None);
         // فیلم‌هایی که شبیه شماره‌اند نباید قسمت شوند.
         assert_eq!(ep("12.Angry.Men.1957.1080p"), None);
         assert_eq!(ep("2.Fast.2.Furious.2003.1080p"), None);

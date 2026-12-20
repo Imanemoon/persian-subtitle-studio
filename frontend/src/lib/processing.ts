@@ -83,6 +83,11 @@ export function isHardsubEligible(item: PipelineItemSnapshot): boolean {
   );
 }
 
+/** آیتم ناموفق واجد دکمهٔ Retry — بک‌اند جدیدترین رکورد Failed را دوباره اعتبارسنجی می‌کند. */
+export function isRetryEligible(item: PipelineItemSnapshot): boolean {
+  return item.outcome?.kind === "failed";
+}
+
 /**
  * اقدام‌های بازیابی مجاز برای یک ویدیو — فقط همان‌هایی که بک‌اند در
  * `recovery` علامت زده است. هیچ دکمه‌ای پیش از رسیدن این وضعیت ساخته نمی‌شود.

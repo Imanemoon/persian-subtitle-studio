@@ -52,11 +52,17 @@ pub fn group_key(
         Some(signature) => signature,
         None => format!("partial:{}", partial_release_signature(file_name)),
     };
+    let container = file_name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .filter(|ext| !ext.is_empty())
+        .unwrap_or_else(|| "none".to_string());
     Some(GroupKey(format!(
-        "{show_slug}|s{season:02}|{release_component}|{}x{}|{}",
+        "{show_slug}|s{season:02}|{release_component}|{}x{}|{}|{}",
         fingerprint.width,
         fingerprint.height,
-        fingerprint.codec.to_lowercase()
+        fingerprint.codec.to_lowercase(),
+        container
     )))
 }
 
@@ -252,15 +258,32 @@ fn is_release_group(candidate: &str) -> bool {
         .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
 }
 
+/// تعداد نمونه‌های قطعیِ منفیِ مستقل برای تأیید «گروه بدون هاردساب».
+pub const NEGATIVE_GROUP_SAMPLES: u32 = 3;
+
+#[derive(Debug, Default, Clone, Copy)]
+struct GroupStats {
+    confirmed: u32,
+    /// هر شاهد غیرمثبت/خطا گروه را برای تصمیم مثبت گروهی رد می‌کند.
+    disqualified: bool,
+    /// تعداد نمونه‌های قطعی منفی (پوشش کامل، بدون خطا، بدون متن فارسی).
+    confident_negatives: u32,
+    /// هر ابهام/خطا/شاهد ناکافی تصمیم منفی گروهی را غیرفعال می‌کند.
+    uncertain: bool,
+}
+
 /// شمارش شواهد هر گروه برای تصمیم سطح گروه.
 ///
-/// قاعده: پس از **دو** تأیید مستقل OCR در یک گروه و تا وقتی هیچ نتیجهٔ
-/// غیرمثبت/خطایی در همان گروه ثبت نشده باشد، آیتم‌های بعدی می‌توانند از
-/// تصمیم گروهی استفاده کنند. هر شاهد متناقض گروه را برای همیشه از تصمیم
-/// گروهی خارج می‌کند (fallback به تشخیص مستقل).
+/// دو تصمیم مستقل و محافظه‌کارانه:
+/// - **مثبت:** پس از **دو** تأیید مستقل OCR در یک گروه و تا وقتی هیچ نتیجهٔ
+///   غیرمثبت/خطایی در همان گروه ثبت نشده باشد، آیتم‌های بعدی بدون OCR با
+///   provenance گروهی هاردساب می‌شوند.
+/// - **منفی:** پس از **سه** نمونهٔ قطعی منفی در یک گروه و نبود هیچ شاهد
+///   مثبت/نامطمئنی، OCR قسمت‌های باقی‌ماندهٔ همان گروه رد می‌شود و مسیر عادی
+///   پردازش ادامه می‌یابد.
 #[derive(Debug, Default)]
 pub struct GroupDecisionTracker {
-    stats: std::collections::HashMap<String, (u32, bool)>,
+    stats: std::collections::HashMap<String, GroupStats>,
 }
 
 impl GroupDecisionTracker {
@@ -269,26 +292,50 @@ impl GroupDecisionTracker {
     }
 
     pub fn record_confirmed(&mut self, key: &GroupKey) {
-        let entry = self
-            .stats
-            .entry(key.as_str().to_string())
-            .or_insert((0, false));
-        entry.0 += 1;
+        let entry = self.stats.entry(key.as_str().to_string()).or_default();
+        entry.confirmed += 1;
     }
 
+    /// سازگاری با فراخوان‌های قبلی: شاهد غیرمثبت بدون طبقه‌بندی دقیق، هم
+    /// تصمیم مثبت را رد می‌کند و هم تصمیم منفی را غیرفعال نگه می‌دارد.
     pub fn record_non_confirmed(&mut self, key: &GroupKey) {
-        let entry = self
-            .stats
-            .entry(key.as_str().to_string())
-            .or_insert((0, false));
-        entry.1 = true;
+        let entry = self.stats.entry(key.as_str().to_string()).or_default();
+        entry.disqualified = true;
+        entry.uncertain = true;
     }
 
-    /// آیا این گروه به آستانهٔ تصمیم گروهی رسیده و متناقض نشده است؟
+    /// یک نمونهٔ قطعاً منفی (پوشش کامل، بدون خطا و بدون متن فارسی).
+    pub fn record_confident_negative(&mut self, key: &GroupKey) {
+        let entry = self.stats.entry(key.as_str().to_string()).or_default();
+        entry.confident_negatives += 1;
+        entry.disqualified = true;
+    }
+
+    /// نتیجهٔ نامطمئن/ناقص/خطا — تصمیم منفی گروهی دیگر مجاز نیست.
+    pub fn record_uncertain(&mut self, key: &GroupKey) {
+        let entry = self.stats.entry(key.as_str().to_string()).or_default();
+        entry.uncertain = true;
+        entry.disqualified = true;
+    }
+
+    /// آیا این گروه به آستانهٔ تصمیم مثبت گروهی رسیده و متناقض نشده است؟
     pub fn can_use_group(&self, key: &GroupKey) -> bool {
         self.stats
             .get(key.as_str())
-            .map(|(confirmed, disqualified)| *confirmed >= 2 && !*disqualified)
+            .map(|stats| stats.confirmed >= 2 && !stats.disqualified)
+            .unwrap_or(false)
+    }
+
+    /// آیا سه نمونهٔ مستقل و قطعاً منفی این گروه را برای رد OCR بقیه تأیید
+    /// می‌کند؟ هر شاهد مثبت یا نامطمئن این تصمیم را باطل می‌کند.
+    pub fn can_skip_as_negative(&self, key: &GroupKey) -> bool {
+        self.stats
+            .get(key.as_str())
+            .map(|stats| {
+                stats.confirmed == 0
+                    && stats.confident_negatives >= NEGATIVE_GROUP_SAMPLES
+                    && !stats.uncertain
+            })
             .unwrap_or(false)
     }
 
@@ -296,7 +343,15 @@ impl GroupDecisionTracker {
     pub fn confirmed_count(&self, key: &GroupKey) -> u32 {
         self.stats
             .get(key.as_str())
-            .map(|(confirmed, _)| *confirmed)
+            .map(|stats| stats.confirmed)
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub fn negative_count(&self, key: &GroupKey) -> u32 {
+        self.stats
+            .get(key.as_str())
+            .map(|stats| stats.confident_negatives)
             .unwrap_or(0)
     }
 }
@@ -452,6 +507,14 @@ mod tests {
         )
         .unwrap();
         assert_ne!(a, other_fp);
+        let other_container = group_key(
+            Some("Summer Time Render"),
+            Some(1),
+            "[AWHT] Summer Time Render - 04 [720p].mp4",
+            &ff,
+        )
+        .unwrap();
+        assert_ne!(a, other_container);
     }
 
     #[test]
@@ -495,6 +558,54 @@ mod tests {
         assert!(
             !tracker.can_use_group(&key),
             "تأیید بعدی تضاد را پاک نمی‌کند"
+        );
+    }
+
+    #[test]
+    fn negative_group_requires_three_confident_negatives_and_rejects_mixed_evidence() {
+        let ff = fp(1920, 1080, "h264");
+        let key = group_key(Some("Show"), Some(1), "Show.S01E01.mkv", &ff).unwrap();
+        let other_group = group_key(
+            Some("Show"),
+            Some(1),
+            "Show.S01E01.1080p.WEB-DL.x264-OtherGroup.mkv",
+            &ff,
+        )
+        .unwrap();
+
+        let mut tracker = GroupDecisionTracker::new();
+        tracker.record_confident_negative(&key);
+        tracker.record_confident_negative(&key);
+        assert!(!tracker.can_skip_as_negative(&key), "دو نمونه کافی نیست");
+        tracker.record_confident_negative(&key);
+        assert!(tracker.can_skip_as_negative(&key));
+        assert_eq!(tracker.negative_count(&key), 3);
+        assert!(!tracker.can_use_group(&key), "گروه منفی نباید مثبت شود");
+        assert!(
+            !tracker.can_skip_as_negative(&other_group),
+            "تصمیم منفی نباید به گروه/رلیز دیگر سرایت کند"
+        );
+
+        // شاهد نامطمئن یا شاهد مثبت تصمیم منفی را باطل می‌کند.
+        let mut mixed = GroupDecisionTracker::new();
+        mixed.record_confident_negative(&key);
+        mixed.record_confident_negative(&key);
+        mixed.record_uncertain(&key);
+        mixed.record_confident_negative(&key);
+        assert!(!mixed.can_skip_as_negative(&key));
+
+        let mut with_positive = GroupDecisionTracker::new();
+        with_positive.record_confident_negative(&key);
+        with_positive.record_confident_negative(&key);
+        with_positive.record_confirmed(&key);
+        with_positive.record_confident_negative(&key);
+        assert!(
+            !with_positive.can_skip_as_negative(&key),
+            "شاهد مثبت در نمونه‌ها تصمیم منفی گروهی را ممنوع می‌کند"
+        );
+        assert!(
+            !with_positive.can_use_group(&key),
+            "تصمیم مثبت هم به دو تأیید بدون شاهد منفی نیاز دارد"
         );
     }
 }

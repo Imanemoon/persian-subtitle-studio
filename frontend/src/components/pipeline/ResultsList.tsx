@@ -17,6 +17,7 @@ import {
   isHardsubEligible,
   isPlayableItem,
   isRedoEligible,
+  isRetryEligible,
   itemProcessingState,
   recoveryActions,
   type ProcessingTone,
@@ -47,6 +48,8 @@ interface ResultsListProps {
   onImport: (item: PipelineItemSnapshot) => void;
   onRedo: (videoPath: string) => void;
   redoBusy: Set<string>;
+  onRetry: (videoPath: string) => void;
+  retryBusy: Set<string>;
 }
 
 const CHIP: Record<ProcessingTone, string> = {
@@ -81,6 +84,8 @@ export function ResultsList({
   onImport,
   onRedo,
   redoBusy,
+  onRetry,
+  retryBusy,
 }: ResultsListProps) {
   const groups = useMemo(() => groupResultItems(items), [items]);
   const [listExpanded, setListExpanded] = useState(false);
@@ -119,6 +124,8 @@ export function ResultsList({
               onImport={onImport}
               onRedo={onRedo}
               redoBusy={redoBusy.has(group.item.videoPath)}
+              onRetry={onRetry}
+              retryBusy={retryBusy.has(group.item.videoPath)}
             />
           );
         }
@@ -159,6 +166,8 @@ export function ResultsList({
                   onImport={onImport}
                   onRedo={onRedo}
                   redoBusy={redoBusy.has(entry.item.videoPath)}
+                  onRetry={onRetry}
+                  retryBusy={retryBusy.has(entry.item.videoPath)}
                 />
               ))}
             </div>
@@ -191,6 +200,8 @@ function ResultRow({
   onImport,
   onRedo,
   redoBusy,
+  onRetry,
+  retryBusy,
 }: {
   item: PipelineItemSnapshot;
   identity: EpisodeIdentity | null;
@@ -202,6 +213,8 @@ function ResultRow({
   onImport: (item: PipelineItemSnapshot) => void;
   onRedo: (videoPath: string) => void;
   redoBusy: boolean;
+  onRetry: (videoPath: string) => void;
+  retryBusy: boolean;
 }) {
   const [message, setMessage] = useState<RowMessage | null>(null);
   const [extractedPath, setExtractedPath] = useState<string | null>(null);
@@ -215,6 +228,7 @@ function ResultRow({
   const playable = isPlayableItem(item);
   const hardsubbable = isHardsubEligible(item);
   const redoEligible = isRedoEligible(item);
+  const retryEligible = isRetryEligible(item);
   const recovery = recoveryActions(item.recovery);
   const access = extractedPath
     ? ({ kind: "open", path: extractedPath } as const)
@@ -230,6 +244,7 @@ function ResultRow({
     Boolean(locationPath) ||
     (hardsubbable && !runActive) ||
     (redoEligible && !runActive) ||
+    (retryEligible && !runActive) ||
     item.importedSubtitle != null ||
     (item.sidecarConflicts?.length ?? 0) > 0;
 
@@ -471,6 +486,21 @@ function ResultRow({
               >
                 <Film className="size-3.5" />
                 هاردساب
+              </Button>
+            )}
+            {!runActive && retryEligible && (
+              <Button
+                className="h-7 px-2.5 text-[11px]"
+                disabled={retryBusy}
+                loading={retryBusy}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onRetry(item.videoPath);
+                }}
+                title="اجرای دوبارهٔ فقط این آیتم ناموفق — موارد موفق و خروجی‌هایشان دست‌نخورده می‌مانند"
+              >
+                <RotateCcw className="size-3.5" />
+                تلاش دوباره
               </Button>
             )}
             {!runActive && redoEligible && (

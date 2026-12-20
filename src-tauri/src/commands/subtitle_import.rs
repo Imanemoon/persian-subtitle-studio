@@ -56,7 +56,29 @@ pub async fn attach_imported_subtitles(
             entries.push(entry);
         }
 
+        let started = std::time::Instant::now();
         let result = attach_core(&entries, &sources, selected_source.as_deref(), &cancel)?;
+        let attached = result
+            .items
+            .iter()
+            .filter(|item| item.status == SubtitleImportStatus::Attached)
+            .count();
+        let ambiguous = result
+            .items
+            .iter()
+            .filter(|item| item.status == SubtitleImportStatus::Ambiguous)
+            .count();
+        crate::logging::info(
+            "subtitle-import",
+            &format!(
+                "نتیجهٔ اتصال مستقیم زیرنویس: {} هدف، {} متصل، {} مبهم، {} دیگر ({}ms)",
+                result.items.len(),
+                attached,
+                ambiguous,
+                result.items.len().saturating_sub(attached + ambiguous),
+                started.elapsed().as_millis()
+            ),
+        );
 
         for item in &result.items {
             if item.status != SubtitleImportStatus::Attached {

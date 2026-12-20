@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -15,15 +15,18 @@ import {
   XCircle,
 } from "lucide-react";
 import { Button, Card, Modal } from "../ui";
+import { MediaIdentityCard } from "./MediaIdentityCard";
 import { ResultsList } from "./ResultsList";
 import { usePipeline } from "../../hooks/usePipeline";
 import { useHardsub } from "../../hooks/useHardsub";
 import { useStageEta } from "../../hooks/useStageEta";
 import { usePriorRunEta } from "../../hooks/usePriorRunEta";
+import { useElapsedMs } from "../../hooks/useElapsedMs";
+import { useMediaMetadata } from "../../hooks/useMediaMetadata";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { useTaskFocus } from "../../hooks/useTaskFocus";
-import { api } from "../../lib/api";
+import { api, type SubtitleImportItem } from "../../lib/api";
 import {
   DECISION_KIND_TEXT,
   friendlyStageLabel,
@@ -34,7 +37,7 @@ import { isHardsubEligible } from "../../lib/processing";
 import { completionOverview, type CompletionTone } from "../../lib/results";
 import { formatStageEta } from "../../lib/eta";
 import { runProgress } from "../../lib/progress";
-import { formatNumber } from "../../lib/format";
+import { formatDuration, formatNumber } from "../../lib/format";
 import { fileBaseName } from "../../lib/videoFiles";
 import type {
   PipelineItemSnapshot,
@@ -66,6 +69,8 @@ export function PipelinePanel({
     cancelPipeline,
     dismissSummary,
     applyImportedSubtitle,
+    retryFailedItem,
+    activePaths,
   } = usePipeline();
   const { startHardsub } = useHardsub();
   /** راهنمای پایان جست‌وجو — snapshot حین اجرا، summary پس از پایان. */
@@ -84,8 +89,13 @@ export function PipelinePanel({
   // ---- تنظیم دوباره زیرنویس ----
   const [redoBusy, setRedoBusy] = useState<Set<string>>(new Set());
   const [redoError, setRedoError] = useState<string | null>(null);
-  // ---- افزودن زیرنویس جایگزین پس از ناکامی مسیر خودکار ----
-  const [importTarget, setImportTarget] = useState<PipelineItemSnapshot | null>(null);
+  // ---- تلاش دوبارهٔ فقط آیتم‌های ناموفق ----
+  const [retryBusy, setRetryBusy] = useState<Set<string>>(new Set());
+  // ---- افزودن زیرنویس جایگزین (تکی یا گروهی برای همهٔ قسمت‌ها) ----
+  const [importSession, setImportSession] = useState<{
+    mode: "single" | "batch";
+    targets: PipelineItemSnapshot[];
+  } | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importAmbiguity, setImportAmbiguity] = useState<{
@@ -94,6 +104,12 @@ export function PipelinePanel({
     reason?: string;
   } | null>(null);
   const [selectedImportSource, setSelectedImportSource] = useState<string | null>(null);
+  const [batchResult, setBatchResult] = useState<{
+    sources: string[];
+    items: SubtitleImportItem[];
+    warnings: string[];
+  } | null>(null);
+  const [batchSelections, setBatchSelections] = useState<Record<string, string>>({});
   // ---- استخراج زیرنویس سینک‌شده (تکی و گروهی) ----
   const [extractBusy, setExtractBusy] = useState(false);
   const [extractMessage, setExtractMessage] = useState<string | null>(null);
@@ -135,6 +151,20 @@ export function PipelinePanel({
     runActive,
     waiting,
   );
+  // زمان سپری‌شدهٔ زنده — پایه از elapsedMs بک‌اند و بین رویدادها با ساعت محلی.
+  const elapsedMs = useElapsedMs(snapshot?.elapsedMs, runActive);
+  // عنوان/پوستر زودهنگام — مسیرهای کامل ورودی از همان لحظهٔ شروع (پیش از
+  // تکمیل اسکن/آیتم‌ها) پایدار می‌مانند تا عنوان بین آیتم‌های در حال ورود
+  // نوسان نکند. در اجراهای بازیابی‌شده/تاریخچه که مسیر ورودی نداریم از
+  // آیتم‌های snapshot استفاده می‌شود.
+  const metadataPaths = useMemo(
+    () =>
+      activePaths && activePaths.length > 0
+        ? activePaths
+        : items.map((item) => item.videoPath),
+    [items, activePaths],
+  );
+  const { identity, poster, loadingPoster } = useMediaMetadata(metadataPaths);
   // خطای reset که داخل thread بک‌اند رخ داده (تا موفقیت دانلود هیچ چیز
   // خراب نمی‌شود) — از رویداد ops:done همان‌جا به کاربر نشان داده می‌شود
   useEffect(() => {
@@ -166,10 +196,14 @@ export function PipelinePanel({
     setHardsubSelectMode(false);
     setPlanError(null);
     setRedoError(null);
+    setRetryBusy(new Set());
     setExtractMessage(null);
   }, [snapshot?.runId, summary?.runId]);
 
   if (!snapshot && !summary) return null;
+
+  const importTarget =
+    importSession?.mode === "single" ? (importSession.targets[0] ?? null) : null;
 
   const eligiblePaths = items.filter(isHardsubEligible).map((item) => item.videoPath);
   const eligibleCount = eligiblePaths.length;
@@ -233,6 +267,20 @@ export function PipelinePanel({
     }
   };
 
+  /** Retry فقط برای همین آیتم ناموفق — بک‌اند اعتبارسنجی fail-closed می‌کند. */
+  const retryFailedItemRow = async (videoPath: string) => {
+    setRetryBusy((prev) => new Set(prev).add(videoPath));
+    try {
+      await retryFailedItem(videoPath);
+    } finally {
+      setRetryBusy((prev) => {
+        const next = new Set(prev);
+        next.delete(videoPath);
+        return next;
+      });
+    }
+  };
+
   const confirmHardsub = async () => {
     if (!plan || plan.items.length === 0) return;
     setPlanLoading(true);
@@ -242,6 +290,157 @@ export function PipelinePanel({
       setPlan(null);
       setChecked(new Set());
       setHardsubSelectMode(false);
+    }
+  };
+
+  const errorMessage = (error: unknown, fallback: string): string => {
+    const text =
+      typeof error === "string"
+        ? error
+        : error instanceof Error
+          ? error.message
+          : String(error ?? "");
+    return text.trim() || fallback;
+  };
+
+  const resetImportState = () => {
+    setImportError(null);
+    setImportAmbiguity(null);
+    setSelectedImportSource(null);
+    setBatchResult(null);
+    setBatchSelections({});
+  };
+
+  const openSingleImport = (item: PipelineItemSnapshot) => {
+    resetImportState();
+    setImportSession({ mode: "single", targets: [item] });
+  };
+
+  const openBatchImport = () => {
+    if (items.length === 0) return;
+    resetImportState();
+    setImportSession({ mode: "batch", targets: items });
+  };
+
+  const closeImportModal = () => {
+    if (importBusy) return;
+    setImportSession(null);
+    resetImportState();
+  };
+
+  const applyAttachedImportItems = (resultItems: SubtitleImportItem[]) => {
+    for (const item of resultItems) {
+      if (item.status === "attached" && item.placedPath) {
+        applyImportedSubtitle(item.videoPath, {
+          outputPath: item.placedPath,
+          sourceLabel: item.sourceLabel,
+        });
+      }
+    }
+  };
+
+  /**
+   * افزودن گروهی: یک فراخوانی مستقیم برای همهٔ ویدیوها بدون اجرای pipeline.
+   * آیتم‌های مطمئن همان‌جا متصل می‌شوند؛ فقط ابهام‌های واقعی در نتیجه نمایش
+   * داده می‌شوند تا کاربر برای هرکدام صریحاً کاندیدا را تأیید کند.
+   */
+  const beginBatchImport = async (sources: string[]) => {
+    if (
+      sources.length === 0 ||
+      !importSession ||
+      importSession.mode !== "batch" ||
+      importSession.targets.length === 0
+    ) {
+      return;
+    }
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      const result = await api.attachImportedSubtitles(
+        importSession.targets.map((target) => target.videoPath),
+        sources,
+        null,
+      );
+      const resultItems = Array.isArray(result.items) ? result.items : [];
+      if (resultItems.length === 0) {
+        setImportError("پاسخی از بک‌اند دریافت نشد؛ دوباره تلاش کنید.");
+        return;
+      }
+      applyAttachedImportItems(resultItems);
+      setBatchResult({
+        sources,
+        items: resultItems,
+        warnings: result.warnings ?? [],
+      });
+      setBatchSelections({});
+    } catch (error) {
+      setImportError(
+        errorMessage(error, "افزودن گروهی زیرنویس ناموفق بود؛ دوباره تلاش کنید."),
+      );
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const confirmBatchAmbiguous = async () => {
+    if (!batchResult || batchResult.sources.length === 0 || importBusy) return;
+    const pending = batchResult.items.filter(
+      (item) =>
+        item.status === "ambiguous" && (item.candidates?.length ?? 0) > 0,
+    );
+    if (
+      pending.length === 0 ||
+      pending.some((item) => !batchSelections[item.videoPath])
+    ) {
+      return;
+    }
+    setImportBusy(true);
+    setImportError(null);
+    try {
+      const updated = [...batchResult.items];
+      for (const entry of pending) {
+        const selected = batchSelections[entry.videoPath];
+        const index = updated.findIndex(
+          (item) => item.videoPath === entry.videoPath,
+        );
+        try {
+          // فقط همین ویدیو با کاندیدای صریح کاربر تأیید می‌شود؛ بقیه دست‌نخورده.
+          const response = await api.attachImportedSubtitles(
+            [entry.videoPath],
+            batchResult.sources,
+            selected,
+          );
+          const resolved =
+            response.items.find((item) => item.videoPath === entry.videoPath) ??
+            response.items[0];
+          if (resolved && index >= 0) {
+            updated[index] = resolved;
+            if (resolved.status === "attached" && resolved.placedPath) {
+              applyImportedSubtitle(entry.videoPath, {
+                outputPath: resolved.placedPath,
+                sourceLabel: resolved.sourceLabel,
+              });
+            }
+            if (resolved.status === "failed") {
+              setImportError(
+                importFailureText(resolved.reason, response.warnings),
+              );
+            }
+          }
+        } catch (error) {
+          if (index >= 0) {
+            updated[index] = {
+              ...entry,
+              status: "failed",
+              reason: errorMessage(error, "تأیید زیرنویس ناموفق بود."),
+            };
+          }
+        }
+      }
+      setBatchResult({ ...batchResult, items: updated });
+      setBatchSelections({});
+    } finally {
+      setImportBusy(false);
     }
   };
 
@@ -256,7 +455,12 @@ export function PipelinePanel({
     sources: string[],
     selectedSource: string | null = null,
   ) => {
-    if (sources.length === 0 || !importTarget) return;
+    if (sources.length === 0 || !importSession) return;
+    if (importSession.mode === "batch") {
+      await beginBatchImport(sources);
+      return;
+    }
+    if (!importTarget) return;
     setImportBusy(true);
     setImportError(null);
     try {
@@ -277,7 +481,7 @@ export function PipelinePanel({
           outputPath: item.placedPath,
           sourceLabel: item.sourceLabel,
         });
-        setImportTarget(null);
+        setImportSession(null);
         setImportAmbiguity(null);
         setSelectedImportSource(null);
         setImportError(null);
@@ -295,8 +499,7 @@ export function PipelinePanel({
       setImportError(importFailureText(item.reason, result.warnings));
     } catch (error) {
       setImportError(
-        (typeof error === "string" ? error : error instanceof Error ? error.message : String(error)) ||
-          "افزودن زیرنویس ناموفق بود؛ دوباره تلاش کنید.",
+        errorMessage(error, "افزودن زیرنویس ناموفق بود؛ دوباره تلاش کنید."),
       );
     } finally {
       setImportBusy(false);
@@ -344,7 +547,15 @@ export function PipelinePanel({
     : (overview?.title ?? "");
 
   return (
-    <div className="w-full space-y-4">
+    <div className="flex w-full flex-col gap-4 lg:flex-row lg:items-start">
+      {identity && (
+        <MediaIdentityCard
+          identity={identity}
+          poster={poster}
+          loadingPoster={loadingPoster}
+        />
+      )}
+      <div className="min-w-0 flex-1 space-y-4">
       {/* ---- وضعیت اصلی: الان چه کار می‌کند؟ ---- */}
       <Card className="space-y-4 p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -439,32 +650,47 @@ export function PipelinePanel({
               <span className="text-sm font-medium text-ink-2">
                 {friendlyStageLabel(stage)}
               </span>
-              {etaSeconds !== null ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span
+                  data-testid="elapsed-time"
                   className="inline-flex flex-wrap items-baseline gap-x-1.5 text-ink-1"
-                  title="زمان تقریبی باقی‌ماندهٔ همین مرحله"
+                  title="مجموع زمان سپری‌شده از شروع پردازش"
                 >
                   <Timer className="size-3.5 shrink-0 self-center text-ink-3" aria-hidden />
-                  <span className="text-[15px] font-bold tabular-nums">
-                    {formatStageEta(etaSeconds)}
-                  </span>
-                  <span className="text-[10px] font-normal text-ink-3">زمان تقریبی</span>
-                </span>
-              ) : priorRunEta !== null ? (
-                <span
-                  className="inline-flex flex-wrap items-baseline gap-x-1.5 text-ink-1"
-                  title="تخمین کل بر اساس مدت اجرای قبلی همین فایل"
-                >
-                  <Timer className="size-3.5 shrink-0 self-center text-ink-3" aria-hidden />
-                  <span className="text-[15px] font-bold tabular-nums">
-                    {formatStageEta(priorRunEta.seconds)}
-                  </span>
-                  <span className="text-[10px] font-normal text-ink-3">زمان تقریبی</span>
                   <span className="text-[10px] font-normal text-ink-3">
-                    بر اساس اجرای قبلی
+                    زمان سپری‌شده
+                  </span>
+                  <span className="text-[13px] font-bold tabular-nums">
+                    {formatDuration(elapsedMs)}
                   </span>
                 </span>
-              ) : null}
+                {etaSeconds !== null ? (
+                  <span
+                    className="inline-flex flex-wrap items-baseline gap-x-1.5 text-ink-1"
+                    title="زمان تقریبی باقی‌ماندهٔ همین مرحله"
+                  >
+                    <Timer className="size-3.5 shrink-0 self-center text-ink-3" aria-hidden />
+                    <span className="text-[15px] font-bold tabular-nums">
+                      {formatStageEta(etaSeconds)}
+                    </span>
+                    <span className="text-[10px] font-normal text-ink-3">زمان تقریبی</span>
+                  </span>
+                ) : priorRunEta !== null ? (
+                  <span
+                    className="inline-flex flex-wrap items-baseline gap-x-1.5 text-ink-1"
+                    title="تخمین کل بر اساس مدت اجرای قبلی همین فایل"
+                  >
+                    <Timer className="size-3.5 shrink-0 self-center text-ink-3" aria-hidden />
+                    <span className="text-[15px] font-bold tabular-nums">
+                      {formatStageEta(priorRunEta.seconds)}
+                    </span>
+                    <span className="text-[10px] font-normal text-ink-3">زمان تقریبی</span>
+                    <span className="text-[10px] font-normal text-ink-3">
+                      بر اساس اجرای قبلی
+                    </span>
+                  </span>
+                ) : null}
+              </div>
             </div>
             <div className="flex items-center gap-1.5">
               <div
@@ -575,9 +801,30 @@ export function PipelinePanel({
                 {listMeta && (
                   <p className="mt-0.5 text-xs text-ink-3">{listMeta}</p>
                 )}
+                {summary && (
+                  <p data-testid="elapsed-final" className="mt-0.5 text-xs text-ink-3">
+                    <span className="font-medium text-ink-2">زمان کل:</span>{" "}
+                    <span className="tabular-nums">
+                      {formatDuration(summary.durationMs)}
+                    </span>
+                    {summary.status === "cancelled" && " (متوقف شد)"}
+                  </p>
+                )}
               </div>
 
-              {!runActive && eligibleCount > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {!runActive && items.length > 1 && (
+                  <Button
+                    variant="primary"
+                    className="h-8 px-2.5 text-[11px]"
+                    onClick={openBatchImport}
+                    title="اتصال زیرنویس‌های فارسی به همهٔ قسمت‌ها/فایل‌های این فهرست، بدون اجرای دوبارهٔ pipeline"
+                  >
+                    <Captions className="size-3.5" />
+                    افزودن زیرنویس به همه ({formatNumber(items.length)})
+                  </Button>
+                )}
+                {!runActive && eligibleCount > 0 && (
                 <details className="group text-xs">
                   <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg border border-line bg-surface-2 px-3 py-1.5 text-ink-2 transition-colors hover:text-ink-1">
                     ابزارهای گروهی
@@ -607,7 +854,8 @@ export function PipelinePanel({
                     )}
                   </div>
                 </details>
-              )}
+                )}
+              </div>
             </div>
 
             {!runActive && hardsubSelectMode && eligibleCount > 0 && (
@@ -662,9 +910,11 @@ export function PipelinePanel({
             checked={checked}
             onToggleHardsub={toggleChecked}
             onRequestHardsub={(paths) => void requestHardsub(paths)}
-            onImport={setImportTarget}
+            onImport={openSingleImport}
             onRedo={(videoPath) => void redoSubtitle(videoPath)}
             redoBusy={redoBusy}
+            onRetry={(videoPath) => void retryFailedItemRow(videoPath)}
+            retryBusy={retryBusy}
           />
 
           {planError && (
@@ -810,29 +1060,51 @@ export function PipelinePanel({
         )}
       </Modal>
 
-      {/* ---- افزودن زیرنویس جایگزین — فقط برای موارد بدون نتیجهٔ خودکار ---- */}
+      {/* ---- افزودن زیرنویس جایگزین — تکی یا گروهی برای همهٔ قسمت‌ها ---- */}
       <Modal
-        open={importTarget !== null}
-        title="افزودن زیرنویس فارسی"
-        onClose={() => {
-          if (importBusy) return;
-          setImportTarget(null);
-          setImportError(null);
-          setImportAmbiguity(null);
-          setSelectedImportSource(null);
-        }}
+        open={importSession !== null}
+        title={
+          importSession?.mode === "batch"
+            ? "افزودن گروهی زیرنویس"
+            : "افزودن زیرنویس فارسی"
+        }
+        wide={importSession?.mode === "batch"}
+        onClose={closeImportModal}
       >
         <div className="space-y-4 text-sm">
           <p className="leading-6 text-ink-2">
-            یک فایل زیرنویس، یک پوشه یا یک ZIP انتخاب کنید. برنامه زیرنویس‌های
-            فارسی معتبر را پیدا می‌کند و مستقیم کنار همین ویدیو قرار می‌دهد؛
-            پردازش، تحلیل یا تشخیص هاردساب دوباره اجرا نمی‌شود.
+            {importSession?.mode === "batch"
+              ? "یک فایل زیرنویس، پوشه یا ZIP انتخاب کنید. زیرنویس‌های فارسی معتبر به‌صورت مستقیم به قسمت‌های مطابق متصل می‌شوند؛ فقط ابهام‌های واقعی نیازمند تأیید شما هستند و pipeline، تحلیل یا تشخیص هاردساب دوباره اجرا نمی‌شود."
+              : "یک فایل زیرنویس، یک پوشه یا یک ZIP انتخاب کنید. برنامه زیرنویس‌های فارسی معتبر را پیدا می‌کند و مستقیم کنار همین ویدیو قرار می‌دهد؛ پردازش، تحلیل یا تشخیص هاردساب دوباره اجرا نمی‌شود."}
           </p>
           {importTarget && (
             <div className="rounded-lg border border-line bg-surface-2/60 px-3 py-2">
               <div className="text-[11px] text-ink-3">ویدیوی انتخاب‌شده</div>
               <div dir="ltr" className="truncate text-start font-mono text-xs text-ink-1">
                 {importTarget.videoFileName}
+              </div>
+            </div>
+          )}
+          {importSession?.mode === "batch" && !batchResult && (
+            <div className="rounded-lg border border-line bg-surface-2/60 px-3 py-2">
+              <div className="text-[11px] text-ink-3">
+                {formatNumber(importSession.targets.length)} ویدیو انتخاب شده
+              </div>
+              <div className="mt-1 space-y-0.5">
+                {importSession.targets.slice(0, 5).map((target) => (
+                  <div
+                    key={target.videoPath}
+                    dir="ltr"
+                    className="truncate text-start font-mono text-[11px] text-ink-2"
+                  >
+                    {target.videoFileName}
+                  </div>
+                ))}
+                {importSession.targets.length > 5 && (
+                  <div className="text-[10px] text-ink-3">
+                    {formatNumber(importSession.targets.length - 5)} مورد دیگر…
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -885,6 +1157,139 @@ export function PipelinePanel({
                 </Button>
               </div>
             </div>
+          ) : batchResult ? (
+            <div className="space-y-3" data-testid="batch-import-results">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="rounded-md bg-emerald-500/10 px-2 py-1 text-emerald-300">
+                  متصل: {formatNumber(batchResult.items.filter((entry) => entry.status === "attached").length)}
+                </span>
+                <span className="rounded-md bg-amber-500/10 px-2 py-1 text-amber-300">
+                  مبهم: {formatNumber(batchResult.items.filter((entry) => entry.status === "ambiguous").length)}
+                </span>
+                <span className="rounded-md bg-zinc-800 px-2 py-1 text-ink-2">
+                  بدون تطبیق: {formatNumber(batchResult.items.filter((entry) => entry.status === "noMatch").length)}
+                </span>
+                <span className="rounded-md bg-red-500/10 px-2 py-1 text-red-300">
+                  تعارض/ناموفق: {formatNumber(batchResult.items.filter((entry) => entry.status === "conflict" || entry.status === "failed").length)}
+                </span>
+              </div>
+              <div className="max-h-72 space-y-2 overflow-y-auto pe-1">
+                {batchResult.items.map((entry) => {
+                  const candidates =
+                    entry.status === "ambiguous" ? (entry.candidates ?? []) : [];
+                  return (
+                    <div
+                      key={entry.videoPath}
+                      data-testid="batch-import-item"
+                      data-status={entry.status}
+                      className="rounded-lg border border-line bg-surface-2/45 px-3 py-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div dir="ltr" className="min-w-0 flex-1 truncate text-start font-mono text-[11px] text-ink-1" title={entry.videoPath}>
+                          {entry.videoFileName}
+                        </div>
+                        <span className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] ${batchStatusTone(entry.status)}`}>
+                          {batchStatusLabel(entry.status)}
+                        </span>
+                      </div>
+                      {entry.status === "attached" && entry.sourceLabel && (
+                        <p dir="ltr" className="mt-1 truncate text-start font-mono text-[10px] text-emerald-300/80" title={entry.sourceLabel}>
+                          {entry.sourceLabel}
+                        </p>
+                      )}
+                      {entry.status === "conflict" && (
+                        <p className="mt-1 text-[10px] leading-4 text-ink-3">
+                          {entry.reason ?? "فایل موجود حفظ شد؛ بازنویسی نشد."}
+                        </p>
+                      )}
+                      {(entry.status === "noMatch" || entry.status === "failed") && entry.reason && (
+                        <p className="mt-1 text-[10px] leading-4 text-ink-3">
+                          {entry.reason}
+                        </p>
+                      )}
+                      {candidates.length > 0 && (
+                        <div className="mt-2 space-y-1">
+                          <p className="text-[10px] leading-4 text-amber-200/80">
+                            {entry.reason ?? "چند زیرنویس معتبر هم‌قسمت پیدا شد؛ کاندیدای درست را تأیید کنید."}
+                          </p>
+                          {candidates.map((candidate) => (
+                            <label
+                              key={candidate}
+                              className="flex cursor-pointer items-start gap-2 rounded-md border border-line/70 bg-surface-2/50 px-2 py-1.5 transition-colors hover:border-accent/40"
+                            >
+                              <input
+                                type="radio"
+                                name={`batch-import-candidate-${entry.videoPath}`}
+                                className="mt-0.5 size-3.5 shrink-0 accent-emerald-500"
+                                checked={batchSelections[entry.videoPath] === candidate}
+                                onChange={() =>
+                                  setBatchSelections((prev) => ({
+                                    ...prev,
+                                    [entry.videoPath]: candidate,
+                                  }))
+                                }
+                              />
+                              <span dir="ltr" className="min-w-0 break-all text-start font-mono text-[10px] leading-4 text-ink-2">
+                                {candidate}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {batchResult.warnings.length > 0 && (
+                <details className="text-[10px] text-ink-3">
+                  <summary className="cursor-pointer">
+                    هشدارها ({formatNumber(batchResult.warnings.length)})
+                  </summary>
+                  <ul className="mt-1 space-y-0.5">
+                    {batchResult.warnings.slice(0, 8).map((warning, index) => (
+                      <li key={index} className="break-all">{warning}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {batchResult.items.some(
+                  (entry) =>
+                    entry.status === "ambiguous" &&
+                    (entry.candidates?.length ?? 0) > 0,
+                ) && (
+                  <Button
+                    variant="primary"
+                    disabled={
+                      importBusy ||
+                      batchResult.items.some(
+                        (entry) =>
+                          entry.status === "ambiguous" &&
+                          (entry.candidates?.length ?? 0) > 0 &&
+                          !batchSelections[entry.videoPath],
+                      )
+                    }
+                    loading={importBusy}
+                    onClick={() => void confirmBatchAmbiguous()}
+                  >
+                    تأیید موارد مبهم
+                  </Button>
+                )}
+                <Button
+                  disabled={importBusy}
+                  onClick={() => {
+                    setBatchResult(null);
+                    setBatchSelections({});
+                    setImportError(null);
+                  }}
+                >
+                  انتخاب منبع دیگر
+                </Button>
+                <Button disabled={importBusy} onClick={closeImportModal}>
+                  بستن
+                </Button>
+              </div>
+            </div>
           ) : (
             <>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -920,8 +1325,38 @@ export function PipelinePanel({
           )}
         </div>
       </Modal>
+      </div>
     </div>
   );
+}
+
+function batchStatusLabel(status: SubtitleImportItem["status"]): string {
+  switch (status) {
+    case "attached":
+      return "متصل شد";
+    case "ambiguous":
+      return "نیازمند تأیید";
+    case "conflict":
+      return "تعارض";
+    case "noMatch":
+      return "تطبیق پیدا نشد";
+    case "failed":
+      return "ناموفق";
+  }
+}
+
+function batchStatusTone(status: SubtitleImportItem["status"]): string {
+  switch (status) {
+    case "attached":
+      return "bg-emerald-500/10 text-emerald-300";
+    case "ambiguous":
+      return "bg-amber-500/10 text-amber-300";
+    case "conflict":
+    case "failed":
+      return "bg-red-500/10 text-red-300";
+    default:
+      return "bg-zinc-800/70 text-ink-3";
+  }
 }
 
 /** راهنمای کوتاه پایان جست‌وجو — پیام + اقدام مستقیم به تنظیمات کلیدها. */

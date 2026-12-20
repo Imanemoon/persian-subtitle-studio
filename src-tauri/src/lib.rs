@@ -6,6 +6,7 @@ pub mod history;
 pub mod internet_search;
 pub mod logging;
 pub mod media;
+pub mod media_metadata;
 pub mod models;
 pub mod notify;
 pub mod output_naming;
@@ -199,6 +200,9 @@ pub fn run() {
             commands::history::check_history_precheck,
             commands::history::validate_history_retry,
             commands::history::retry_history_entry,
+            commands::history::retry_failed_item,
+            commands::metadata::detect_media_identity,
+            commands::metadata::resolve_media_poster,
             commands::update::get_update_state,
             commands::update::check_for_updates,
             commands::update::open_release_page,

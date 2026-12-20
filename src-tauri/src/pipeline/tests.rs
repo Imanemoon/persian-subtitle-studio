@@ -381,6 +381,7 @@ fn snapshot_finalization_follows_stage_not_just_outcome() {
         video_file_name: "Show.S01E01.mkv".into(),
         show_name: Some("Show".into()),
         season: Some(1),
+        episode: Some(1),
         stage: PipelineStage::Syncing,
         stage_status: StageStatus::Done,
         outcome: Some(ItemOutcome::Synced {

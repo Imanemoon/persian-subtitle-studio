@@ -390,6 +390,476 @@ fn store_subtitle(
     Ok(true)
 }
 
+/// یک تطبیق مطمئن از ZIP محلی کنار ویدیو (کشف خودکار پیش از کارهای سنگین).
+#[derive(Debug, Clone)]
+pub struct LocalZipMatch {
+    pub video_path: String,
+    pub subtitle: ImportedSubtitle,
+}
+
+/// ابهام تطبیق ZIP محلی — هیچ عضوی استخراج/استفاده نمی‌شود.
+#[derive(Debug, Clone)]
+pub struct LocalZipAmbiguity {
+    pub video_path: String,
+    pub candidates: Vec<String>,
+    pub reason: String,
+}
+
+/// نتیجهٔ کشف زیرنویس‌های فارسی داخل ZIPهای محلی پوشهٔ ویدیوها.
+///
+/// فقط عضوهایی که با یک ویدیو تطبیق مطمئن دارند و اعتبارسنجی فارسی را رد
+/// کرده‌اند در workspace موقت نوشته می‌شوند؛ اعضای نامرتبط یا مبهم هرگز
+/// استخراج نمی‌شوند. workspace با Drop پاک می‌شود.
+#[derive(Debug)]
+pub struct LocalZipDiscovery {
+    pub matches: Vec<LocalZipMatch>,
+    pub ambiguities: Vec<LocalZipAmbiguity>,
+    pub warnings: Vec<String>,
+    workspace: Option<PathBuf>,
+    total_bytes: u64,
+}
+
+impl Drop for LocalZipDiscovery {
+    fn drop(&mut self) {
+        if let Some(root) = self.workspace.take() {
+            if let Err(err) = std::fs::remove_dir_all(&root) {
+                crate::logging::warn(
+                    "pipeline",
+                    &format!("پاک‌سازی workspace زیرنویس محلی ناموفق بود: {err}"),
+                );
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LocalZipMember {
+    archive_path: PathBuf,
+    member_path: String,
+    ext: String,
+    source_label: String,
+}
+
+const MAX_LOCAL_ZIPS_PER_DIR: usize = 32;
+
+/// کشف امن زیرنویس‌های فارسی از ZIPهای موجود در همان پوشهٔ هر ویدیو.
+///
+/// - فقط ZIPهای سطح همان پوشه (نه زیرپوشه‌ها) بررسی می‌شوند و لینک/Reparse رد
+///   می‌شود؛ آرشیوهای بزرگ/خراب فقط هشدار می‌دهند و مانع بقیه نمی‌شوند.
+/// - مسیر اعضای ناامن با همان `validate_member_path` رد می‌شود؛ مسیر عضو
+///   هرگز برای نوشتن روی دیسک استفاده نمی‌شود.
+/// - فقط عضوِ تطبیق‌یافته و معتبر (UTF-8/cp1256 فارسی) خوانده/اعتبارسنجی و
+///   نوشته می‌شود؛ نامرتبط یا مبهم هرگز استخراج نمی‌شود.
+pub fn discover_local_zip_subtitles(
+    videos: &[VideoEntry],
+    cancel: &AtomicBool,
+) -> Result<LocalZipDiscovery, String> {
+    let mut discovery = LocalZipDiscovery {
+        matches: Vec::new(),
+        ambiguities: Vec::new(),
+        warnings: Vec::new(),
+        workspace: None,
+        total_bytes: 0,
+    };
+    if videos.is_empty() {
+        return Ok(discovery);
+    }
+
+    let mut members_by_dir: std::collections::HashMap<String, Vec<LocalZipMember>> =
+        std::collections::HashMap::new();
+    let mut inspected_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for video in videos {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(String::from("عملیات لغو شد"));
+        }
+        let Some(parent) = Path::new(&video.path).parent() else {
+            continue;
+        };
+        let dir_key = local_dir_key(parent);
+        if !inspected_dirs.insert(dir_key.clone()) {
+            continue;
+        }
+        let members = inspect_local_zip_dir(parent, cancel, &mut discovery.warnings)?;
+        members_by_dir.insert(dir_key, members);
+    }
+
+    let mut extracted_by_label: std::collections::HashMap<String, PathBuf> =
+        std::collections::HashMap::new();
+    for video in videos {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(String::from("عملیات لغو شد"));
+        }
+        let Some(parent) = Path::new(&video.path).parent() else {
+            continue;
+        };
+        let dir_key = local_dir_key(parent);
+        let Some(members) = members_by_dir.get(&dir_key) else {
+            continue;
+        };
+        if members.is_empty() {
+            continue;
+        }
+        let proxies: Vec<ImportedSubtitle> = members
+            .iter()
+            .map(|member| ImportedSubtitle {
+                path: PathBuf::new(),
+                original_name: member.member_path.clone(),
+                source_label: member.source_label.clone(),
+            })
+            .collect();
+        match match_subtitle(video, &proxies) {
+            ImportMatch::NoMatch => {}
+            ImportMatch::Matched { source_label, .. } => {
+                let Some(member) = members.iter().find(|m| m.source_label == source_label) else {
+                    continue;
+                };
+                let Some(bytes) =
+                    read_and_validate_member(member, cancel, &mut discovery.warnings)?
+                else {
+                    continue;
+                };
+                let dest =
+                    extract_local_member(&mut discovery, member, &bytes, &mut extracted_by_label)?;
+                discovery.matches.push(LocalZipMatch {
+                    video_path: video.path.clone(),
+                    subtitle: ImportedSubtitle {
+                        path: dest,
+                        original_name: member.member_path.clone(),
+                        source_label: member.source_label.clone(),
+                    },
+                });
+            }
+            ImportMatch::Ambiguous { candidates, .. } => {
+                // فقط کاندیداهای نام‌تطبیق‌خورده اعتبارسنجی می‌شوند؛ اگر پس از
+                // اعتبارسنجی فارسی دقیقاً یکی بماند، همان یکی مطمئن است.
+                let mut valid: Vec<(&LocalZipMember, Vec<u8>)> = Vec::new();
+                for label in &candidates {
+                    let Some(member) = members.iter().find(|m| &m.source_label == label) else {
+                        continue;
+                    };
+                    if let Some(bytes) =
+                        read_and_validate_member(member, cancel, &mut discovery.warnings)?
+                    {
+                        valid.push((member, bytes));
+                    }
+                }
+                match valid.len() {
+                    0 => {}
+                    1 => {
+                        let (member, bytes) = &valid[0];
+                        let dest = extract_local_member(
+                            &mut discovery,
+                            member,
+                            bytes,
+                            &mut extracted_by_label,
+                        )?;
+                        discovery.matches.push(LocalZipMatch {
+                            video_path: video.path.clone(),
+                            subtitle: ImportedSubtitle {
+                                path: dest,
+                                original_name: member.member_path.clone(),
+                                source_label: member.source_label.clone(),
+                            },
+                        });
+                    }
+                    _ => discovery.ambiguities.push(LocalZipAmbiguity {
+                        video_path: video.path.clone(),
+                        candidates: valid
+                            .iter()
+                            .map(|(member, _)| member.source_label.clone())
+                            .collect(),
+                        reason: format!(
+                            "{} زیرنویس فارسی معتبر هم‌قسمت در ZIP محلی پیدا شد — برای جلوگیری از انتخاب اشتباه خودکار استفاده نشد",
+                            valid.len()
+                        ),
+                    }),
+                }
+            }
+        }
+    }
+    Ok(discovery)
+}
+
+fn local_dir_key(dir: &Path) -> String {
+    let unified = dir.to_string_lossy().replace('/', "\\");
+    if cfg!(windows) {
+        unified.to_lowercase()
+    } else {
+        unified
+    }
+}
+
+fn inspect_local_zip_dir(
+    dir: &Path,
+    cancel: &AtomicBool,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<LocalZipMember>, String> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Ok(Vec::new());
+    };
+    let mut zips: Vec<PathBuf> = Vec::new();
+    for entry in read.flatten() {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(String::from("عملیات لغو شد"));
+        }
+        let path = entry.path();
+        if file_extension(&path.to_string_lossy()) != "zip" {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if crate::archive::listing::is_link_or_reparse(&meta) {
+            warnings.push(format!(
+                "ZIP محلی «{}» لینک/Reparse است — رد شد",
+                path.display()
+            ));
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        zips.push(path);
+    }
+    zips.sort();
+    if zips.len() > MAX_LOCAL_ZIPS_PER_DIR {
+        warnings.push(format!(
+            "بیش از {} فایل ZIP در پوشهٔ «{}» بود؛ بقیه نادیده گرفته شدند",
+            MAX_LOCAL_ZIPS_PER_DIR,
+            dir.display()
+        ));
+        zips.truncate(MAX_LOCAL_ZIPS_PER_DIR);
+    }
+
+    let mut members = Vec::new();
+    for zip_path in zips {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(String::from("عملیات لغو شد"));
+        }
+        let file = match std::fs::File::open(&zip_path) {
+            Ok(file) => file,
+            Err(err) => {
+                warnings.push(format!(
+                    "باز کردن ZIP محلی «{}» ناموفق بود: {err}",
+                    zip_path.display()
+                ));
+                continue;
+            }
+        };
+        let mut archive = match zip::ZipArchive::new(file) {
+            Ok(archive) => archive,
+            Err(err) => {
+                warnings.push(format!(
+                    "ZIP محلی «{}» نامعتبر است: {err}",
+                    zip_path.display()
+                ));
+                continue;
+            }
+        };
+        if archive.len() > MAX_ARCHIVE_MEMBERS {
+            warnings.push(format!(
+                "ZIP محلی «{}» بیش از حد عضو دارد ({} عضو) — نادیده گرفته شد",
+                zip_path.display(),
+                archive.len()
+            ));
+            continue;
+        }
+        let mut declared_total: u64 = 0;
+        let mut rejected_paths = 0usize;
+        let mut too_large = false;
+        for index in 0..archive.len() {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(String::from("عملیات لغو شد"));
+            }
+            let member = match archive.by_index(index) {
+                Ok(member) => member,
+                Err(err) => {
+                    warnings.push(format!(
+                        "خواندن فهرست عضو ZIP «{}» ناموفق بود: {err}",
+                        zip_path.display()
+                    ));
+                    continue;
+                }
+            };
+            if member.is_dir() {
+                continue;
+            }
+            let raw_name = member.name().to_string();
+            let normalized = match crate::archive::listing::validate_member_path(&raw_name) {
+                Ok(normalized) => normalized,
+                Err(_) => {
+                    rejected_paths += 1;
+                    continue;
+                }
+            };
+            let size = member.size();
+            declared_total = match declared_total.checked_add(size) {
+                Some(total) if total <= MAX_ARCHIVE_UNPACKED_BYTES => total,
+                _ => {
+                    too_large = true;
+                    break;
+                }
+            };
+            let ext = file_extension(&normalized);
+            if !SUBTITLE_EXTENSIONS.contains(&ext.as_str()) {
+                continue;
+            }
+            if size > MAX_SUBTITLE_BYTES {
+                warnings.push(format!(
+                    "عضو ZIP محلی «{}» بیش از حد مجاز بزرگ است — نادیده گرفته شد",
+                    normalized
+                ));
+                continue;
+            }
+            let source_label = format!("{}:{}", zip_path.display(), normalized);
+            members.push(LocalZipMember {
+                archive_path: zip_path.clone(),
+                member_path: normalized.clone(),
+                ext,
+                source_label,
+            });
+        }
+        if rejected_paths > 0 {
+            warnings.push(format!(
+                "{} عضو ناامن در ZIP محلی «{}» رد شد",
+                rejected_paths,
+                zip_path.display()
+            ));
+        }
+        if too_large {
+            warnings.push(format!(
+                "حجم بازشدهٔ ZIP محلی «{}» از حد مجاز بیشتر است — نادیده گرفته شد",
+                zip_path.display()
+            ));
+            members.retain(|member| member.archive_path != zip_path);
+        }
+    }
+    Ok(members)
+}
+
+/// خواندن محدود و اعتبارسنجی فقط یک عضو ZIP؛ هیچ چیز روی دیسک نوشته نمی‌شود.
+fn read_and_validate_member(
+    member: &LocalZipMember,
+    cancel: &AtomicBool,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Vec<u8>>, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(String::from("عملیات لغو شد"));
+    }
+    let file = match std::fs::File::open(&member.archive_path) {
+        Ok(file) => file,
+        Err(err) => {
+            warnings.push(format!(
+                "باز کردن مجدد ZIP محلی «{}» ناموفق بود: {err}",
+                member.archive_path.display()
+            ));
+            return Ok(None);
+        }
+    };
+    let mut archive = match zip::ZipArchive::new(file) {
+        Ok(archive) => archive,
+        Err(err) => {
+            warnings.push(format!(
+                "ZIP محلی «{}» دیگر قابل خواندن نیست: {err}",
+                member.archive_path.display()
+            ));
+            return Ok(None);
+        }
+    };
+    if archive.len() > MAX_ARCHIVE_MEMBERS {
+        return Ok(None);
+    }
+    for index in 0..archive.len() {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(String::from("عملیات لغو شد"));
+        }
+        let mut entry = match archive.by_index(index) {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Ok(normalized) = crate::archive::listing::validate_member_path(entry.name()) else {
+            continue;
+        };
+        if normalized != member.member_path {
+            continue;
+        }
+        if entry.size() > MAX_SUBTITLE_BYTES {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        if entry
+            .by_ref()
+            .take(MAX_SUBTITLE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            warnings.push(format!(
+                "خواندن عضو «{}» از ZIP محلی «{}» ناموفق بود",
+                member.member_path,
+                member.archive_path.display()
+            ));
+            return Ok(None);
+        }
+        if bytes.len() as u64 > MAX_SUBTITLE_BYTES {
+            return Ok(None);
+        }
+        let validation =
+            crate::subtitle::validation::validate_bytes_for_extension(&bytes, &member.ext);
+        if !validation.valid || !validation.has_persian {
+            return Ok(None);
+        }
+        let normalized_bytes = crate::subtitle::encoding::convert_windows1256_if_needed(&bytes)
+            .map(|text| text.into_bytes())
+            .unwrap_or(bytes);
+        return Ok(Some(normalized_bytes));
+    }
+    Ok(None)
+}
+
+fn extract_local_member(
+    discovery: &mut LocalZipDiscovery,
+    member: &LocalZipMember,
+    bytes: &[u8],
+    extracted: &mut std::collections::HashMap<String, PathBuf>,
+) -> Result<PathBuf, String> {
+    if let Some(existing) = extracted.get(&member.source_label) {
+        return Ok(existing.clone());
+    }
+    if discovery.workspace.is_none() {
+        let root = std::env::temp_dir().join(format!(
+            "{WORKSPACE_PREFIX}{}",
+            crate::subtitle::extraction::unique_probe_token()
+        ));
+        std::fs::create_dir_all(&root)
+            .map_err(|err| format!("ساخت workspace زیرنویس محلی ناموفق بود: {err}"))?;
+        discovery.workspace = Some(root);
+    }
+    let total = discovery
+        .total_bytes
+        .checked_add(bytes.len() as u64)
+        .ok_or_else(|| String::from("حجم زیرنویس‌های محلی سرریز کرد"))?;
+    if total > MAX_ARCHIVE_UNPACKED_BYTES {
+        return Err(String::from("حجم زیرنویس‌های محلی از حد مجاز بیشتر است"));
+    }
+    let root = discovery
+        .workspace
+        .as_ref()
+        .ok_or_else(|| String::from("workspace زیرنویس محلی ساخته نشد"))?;
+    let dest = root.join(format!(
+        "import-{:05}.{}",
+        discovery.matches.len() + extracted.len() + 1,
+        member.ext
+    ));
+    std::fs::write(&dest, bytes)
+        .map_err(|err| format!("نوشتن زیرنویس محلی در workspace ناموفق بود: {err}"))?;
+    discovery.total_bytes = total;
+    extracted.insert(member.source_label.clone(), dest.clone());
+    Ok(dest)
+}
+
 /// تطبیق یک ویدیو با زیرنویس‌های واردشده — فقط هویت قسمت/فیلم، بدون حدس.
 pub fn match_subtitle(video: &VideoEntry, imported: &[ImportedSubtitle]) -> ImportMatch {
     let Some(stem) = Path::new(&video.file_name)
@@ -1303,6 +1773,166 @@ mod tests {
             std::fs::read_to_string(dir.join("Show.S01E01.srt")).unwrap(),
             second
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_zip_discovery_matches_confident_episodes_and_extracts_only_them() {
+        use std::io::Write;
+        let dir = temp_dir("local-zip");
+        let zip_path = dir.join("Pack.zip");
+        let second = "1\n00:00:01,000 --> 00:00:02,000\nزیرنویس دوم\n";
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("Show.S01E01.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            // قسمت دوم: یک عضو فارسی معتبر + یک عضو غیرفارسی — فقط معتبر خودکار استفاده می‌شود.
+            writer.start_file("Show.S01E02.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer
+                .start_file("Show.S01E02.720p.fa.srt", options)
+                .unwrap();
+            writer
+                .write_all("1\n00:00:01,000 --> 00:00:02,000\nEnglish only\n".as_bytes())
+                .unwrap();
+            // قسمت سوم: دو عضو فارسی معتبر هم‌قسمت → مبهم، هیچ‌کدام استخراج نمی‌شود.
+            writer.start_file("Show.S01E03.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer
+                .start_file("Show.S01E03.1080p.fa.srt", options)
+                .unwrap();
+            writer.write_all(second.as_bytes()).unwrap();
+            // عضو نامرتبط و عضو ناامن — هیچ‌کدام نباید استخراج شوند.
+            writer.start_file("Other.S01E99.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer.start_file("../evil.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+        let e1 = entry_in(&dir, "Show.S01E01.mkv", Some("Show"), Some(1), Some(1));
+        let e2 = entry_in(&dir, "Show.S01E02.mkv", Some("Show"), Some(1), Some(2));
+        let e3 = entry_in(&dir, "Show.S01E03.mkv", Some("Show"), Some(1), Some(3));
+        let cancel = AtomicBool::new(false);
+        let discovery =
+            discover_local_zip_subtitles(&[e1.clone(), e2.clone(), e3.clone()], &cancel).unwrap();
+        assert_eq!(discovery.matches.len(), 2, "{:?}", discovery.warnings);
+        let matched_paths: Vec<&str> = discovery
+            .matches
+            .iter()
+            .map(|item| item.video_path.as_str())
+            .collect();
+        assert!(matched_paths.contains(&e1.path.as_str()));
+        assert!(matched_paths.contains(&e2.path.as_str()));
+        assert_eq!(discovery.ambiguities.len(), 1);
+        assert_eq!(discovery.ambiguities[0].video_path, e3.path);
+        assert_eq!(discovery.ambiguities[0].candidates.len(), 2);
+        assert!(discovery
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("ناامن")));
+        // فقط دو عضو مطمئن در workspace نوشته شده‌اند؛ عضو نامرتبط/مبهم/ناامن نه.
+        let workspace = discovery
+            .workspace
+            .clone()
+            .expect("workspace باید ساخته شود");
+        let files: Vec<_> = std::fs::read_dir(&workspace)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_file())
+            .collect();
+        assert_eq!(files.len(), 2);
+        for matched in &discovery.matches {
+            assert!(matched.subtitle.path.is_file());
+            assert!(matched.subtitle.path.starts_with(&workspace));
+            assert!(matched.subtitle.source_label.contains("Pack.zip"));
+        }
+        assert_eq!(std::fs::read(&e1.path).unwrap(), b"VIDEO-ORIGINAL");
+        assert_eq!(std::fs::read(&e3.path).unwrap(), b"VIDEO-ORIGINAL");
+        assert!(!dir.join("Show.S01E01.srt").exists());
+        assert!(!dir.join("Show.S01E03.srt").exists());
+        drop(discovery);
+        assert!(!workspace.exists(), "workspace موقت باید پاک شود");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_zip_discovery_rejects_wrong_show_and_wrong_season() {
+        use std::io::Write;
+        let dir = temp_dir("local-zip-mismatch");
+        let zip_path = dir.join("OtherPack.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("Show.S01E01.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer
+                .start_file("Other.Show.S02E01.fa.srt", options)
+                .unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+        let video = entry_in(&dir, "Show.S02E01.mkv", Some("Show"), Some(2), Some(1));
+        let cancel = AtomicBool::new(false);
+        let discovery = discover_local_zip_subtitles(&[video], &cancel).unwrap();
+        assert!(discovery.matches.is_empty());
+        assert!(discovery.ambiguities.is_empty());
+        assert!(discovery.workspace.is_none(), "هیچ عضوی نباید استخراج شود");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_attach_handles_each_episode_without_overwrite_or_unrelated_placement() {
+        use std::io::Write;
+        let dir = temp_dir("batch-attach");
+        let zip_path = dir.join("pack.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("Show.S01E01.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer
+                .start_file("Show.S01E02.720p.fa.srt", options)
+                .unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer
+                .start_file("Show.S01E02.1080p.fa.srt", options)
+                .unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer.start_file("Show.S01E03.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer.start_file("Other.S01E99.fa.srt", options).unwrap();
+            writer.write_all(FA_SRT.as_bytes()).unwrap();
+            writer.finish().unwrap();
+        }
+        let e1 = entry_in(&dir, "Show.S01E01.mkv", Some("Show"), Some(1), Some(1));
+        let e2 = entry_in(&dir, "Show.S01E02.mkv", Some("Show"), Some(1), Some(2));
+        let e3 = entry_in(&dir, "Show.S01E03.mkv", Some("Show"), Some(1), Some(3));
+        let existing = dir.join("Show.S01E03.srt");
+        std::fs::write(&existing, "USER-KEEP").unwrap();
+        let sources = vec![zip_path.to_string_lossy().into_owned()];
+        let cancel = AtomicBool::new(false);
+        let result = attach_imported_subtitles(
+            &[e1.clone(), e2.clone(), e3.clone()],
+            &sources,
+            None,
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(result.items.len(), 3);
+        assert_eq!(result.items[0].status, SubtitleImportStatus::Attached);
+        assert!(dir.join("Show.S01E01.srt").is_file());
+        assert_eq!(result.items[1].status, SubtitleImportStatus::Ambiguous);
+        assert_eq!(result.items[1].candidates.len(), 2);
+        assert!(!dir.join("Show.S01E02.srt").exists());
+        assert_eq!(result.items[2].status, SubtitleImportStatus::Conflict);
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "USER-KEEP");
+        assert!(!dir.join("Other.S01E99.srt").exists());
+        assert_eq!(std::fs::read(&e1.path).unwrap(), b"VIDEO-ORIGINAL");
+        assert_eq!(std::fs::read(&e3.path).unwrap(), b"VIDEO-ORIGINAL");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
