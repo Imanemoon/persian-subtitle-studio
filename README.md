@@ -136,20 +136,17 @@ SubSync Studio یک برنامهٔ دسکتاپ ویندوزی است که کل 
 - هر run پروفایل فعال را در شروع، به‌صورت snapshot، ثبت می‌کند؛ تغییر تنظیمات
   وسط اجرا روی run جاری اثر ندارد و در گزارش JSON هم ثبت می‌شود
 
-### قالب نام خروجی
-- قالب فقط **بخش پایهٔ نام** خروجی sidecar سینک‌شده را می‌سازد؛ پسوند قراردادی
-  `.fa.synced.srt` همیشه حفظ می‌شود تا تشخیص فارسی در اجراهای بعدی کار کند
-- پلاسهولدرهای مجاز: `{name}` نام ویدیو، `{show}` نام نمایشی سریال، `{season}`
-  فصل (دورقمی)، `{episode}` قسمت (دورقمی)، `{parent}` نام پوشه — عمداً محدود
-  به متادیتایی که اسکن واقعاً دارد؛ خروجی SoftSub در-جاست و قالب نمی‌گیرد
-- اگر متادیتای یک پلاسهولدر برای ویدیویی نباشد (مثلاً `{episode}` برای فیلم)،
-  خروجی **قطعی** به نام خود ویدیو برمی‌گردد — هیچ براکت خامی در نام نمی‌نشیند
-- قالب‌ها در زمان ذخیره اعتبارسنجی می‌شوند (پلاسهولدر ناشناخته/براکت باز/
-  کاراکتر ممنوع ویندوز → خطای صریح) و رندر نهایی هم لایهٔ دفاعی دارد:
-  جداکنندهٔ مسیر و کاراکترهای ممنوع حذف، نام رزرو ویندوز پیشوند امن می‌گیرد،
-  طول محدود می‌شود — خروجی همیشه داخل همان پوشهٔ ویدیو است
-- تعارض با فایل موجود از مسیر no-overwrite موجود می‌گذرد: هر دو فایل حفظ
-  می‌شوند و هیچ‌چیز بازنویسی نمی‌شود؛ پیش‌نمایش قطعی نام در تنظیمات با نمونهٔ نماینده
+### نام خروجی
+- خروجی نهایی sidecar سینک‌شده همیشه دقیقاً هم‌نام خود ویدیو با پسوند `.srt`
+  است (`Episode.mkv` → `Episode.srt`) و هرگز بازنویسی نمی‌شود
+- نام‌های قدیمی `.fa.synced.srt` برای سازگاری با کتابخانه‌های قبلی همچنان
+  شناسایی می‌شوند تا تشخیص فارسی در اجراهای بعدی کار کند
+- ورودی موقت `.fa.srt` که خود برنامه می‌سازد (استخراج/دانلود/آرشیو) پس از
+  جانمایی موفق پاک می‌شود؛ sidecar فارسی که کاربر از قبل داشته باشد
+  دست‌نخورده می‌ماند
+- خروجی همیشه داخل همان پوشهٔ ویدیو است؛ تعارض با فایل موجود از مسیر
+  no-overwrite موجود می‌گذرد: هر دو فایل حفظ می‌شوند و هیچ‌چیز بازنویسی
+  نمی‌شود
 
 ### ویرایشگر زیرنویس (فاز ۳)
 - دسترسی عمومی این بخش از هدر حذف شده است؛ کد و منطق داخلی برای استفادهٔ آینده
@@ -296,9 +293,8 @@ subtitles for your entire video library:
   affect a running job — also recorded in the batch report)
 - **Output naming** - the final synced sidecar is always exactly the video filename
   with `.srt` and is never overwritten; legacy `.fa.synced.srt` sidecars are still
-  recognized so Persian detection keeps working on re-runs
-  Windows-reserved names, output always stays inside the video's own folder, and
-  collisions go through the existing no-overwrite policy
+  recognized so Persian detection keeps working on re-runs. Output always stays
+  inside the video's own folder and collisions go through the existing no-overwrite policy
 - **Subtitle editor** — SRT editing with cue text/timestamp edits, add/delete, search
   and live backend validation (invalid durations and out-of-order starts block save;
   overlaps and empty text are honest warnings). Save always goes to a new
