@@ -87,6 +87,15 @@ const PRIMARY_BAND_FILTER: &str = "[0:v]scale=1280:-2,split=3[b][p][w];\
 lut=y=if(gt(val\\,80)\\,255\\,0)[po];\
 [w]crop=iw:ih*0.62:0:ih*0.38,format=gray,\
 lut=y=if(gt(val\\,170)\\,0\\,255)[wo]";
+/// همان برش/لایه‌های ناحیهٔ اصلی برای استخراج دسته‌ای دو فریم یک خوشه در یک
+/// فرایند FFmpeg (`fps=2` → لحظه‌های 0 و 0.5 ثانیه). یک decode/فراخوانی
+/// به‌جای دو فراخوانی جدا، بدون تغییر در آستانه‌ها یا تصمیم‌گیری.
+const PRIMARY_BAND_BATCH_FILTER: &str = "[0:v]fps=2,scale=1280:-2,split=3[b][p][w];\
+[b]crop=iw:ih*0.62:0:ih*0.38[bo];\
+[p]crop=iw:ih*0.62:0:ih*0.38,format=gray,negate,\
+lut=y=if(gt(val\\,80)\\,255\\,0)[po];\
+[w]crop=iw:ih*0.62:0:ih*0.38,format=gray,\
+lut=y=if(gt(val\\,170)\\,0\\,255)[wo]";
 /// ناحیهٔ بالای فریم برای زیرنویس‌های غیرمعمول — فقط fallback.
 const TOP_BAND_FILTER: &str = "[0:v]scale=1280:-2,split=3[t][p][w];\
 [t]crop=iw:ih*0.22:0:ih*0.06[to];\
@@ -477,9 +486,10 @@ impl Detector {
         self.ocr.read_image_fallback(image, output_base, cancel)
     }
 
-    /// نمونه‌گیری و OCR یک فریم: یک ناحیهٔ واحد (پایین+میانی) با لایهٔ متنی،
-    /// سپس نسخهٔ اصلی/تلاش جایگزین فقط در صورت نیاز. شمارندهٔ فراخوانی‌ها در
-    /// `stats` ثبت می‌شود تا بنچمارک از شمارش واقعی بیاید.
+    /// نمونه‌گیری و OCR یک فریم از تصاویر از پیش استخراج‌شده: یک ناحیهٔ واحد
+    /// (پایین+میانی) با لایهٔ متنی، سپس نسخهٔ اصلی/تلاش جایگزین فقط در صورت
+    /// نیاز. شمارندهٔ فراخوانی‌ها در `stats` ثبت می‌شود تا بنچمارک از شمارش
+    /// واقعی بیاید.
     #[allow(clippy::too_many_arguments)]
     fn ocr_frame(
         &self,
@@ -487,28 +497,22 @@ impl Detector {
         time: f64,
         stem: &str,
         workspace: &TempWorkspace,
+        images: &FrameImages,
         cancel: &AtomicBool,
         allow_fallback: bool,
         allow_white: bool,
         stats: &DetectStats,
     ) -> Result<(Option<OcrCandidate>, Option<String>), DetectError> {
-        let primary = workspace.path.join(format!("{stem}-primary.png"));
-        let layer = workspace.path.join(format!("{stem}-layer.png"));
-        let white = workspace.path.join(format!("{stem}-white.png"));
-        match self.extract_primary_band(video, time, &primary, &layer, &white, cancel, stats) {
-            Ok(()) => {}
-            Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
-            Err(err) => return Ok((None, Some(format!("{err:?}")))),
-        }
-
-        let image_height = png_dimensions(&primary)
-            .map(|(_, height)| height)
-            .unwrap_or(0);
+        let layer = images.layer.as_path();
+        let white = images.white.as_path();
+        let primary = images.primary.as_path();
+        let image_height = images.image_height;
         let mut best: Option<OcrCandidate> = None;
         let mut last_error = None;
         let mut layer_saw_persian = false;
+        let mut primary_saw_persian = false;
 
-        match self.read_observed_counted(&layer, &workspace.path.join(stem), cancel, stats) {
+        match self.read_observed_counted(layer, &workspace.path.join(stem), cancel, stats) {
             Ok(observation) => {
                 layer_saw_persian = observation.saw_persian_text;
                 if let Some(candidate) = observation.candidate {
@@ -532,7 +536,7 @@ impl Detector {
                 .unwrap_or(true)
         {
             match self.read_observed_counted(
-                &white,
+                white,
                 &workspace.path.join(format!("{stem}-white")),
                 cancel,
                 stats,
@@ -549,20 +553,25 @@ impl Detector {
         }
 
         // نسخهٔ اصلی فقط وقتی لازم است: کاندید ضعیف داریم، یا Tesseract در
-        // یکی از لایه‌های متنی متن فارسی دیده اما گیت آن را نپذیرفته است. برای
-        // فریم‌های بدون متن فارسی، OCR سوم هدر نمی‌رود.
-        let need_original = match &best {
-            Some(candidate) => candidate.confidence < MIN_LINE_CONFIDENCE,
-            None => layer_saw_persian || white_saw_persian || allow_fallback,
-        };
+        // یکی از لایه‌های متنی متن فارسی دیده اما گیت آن را نپذیرفته است.
+        // روی خوشه‌های دارای بودجهٔ fallback، نسخهٔ اصلی حتی بدون این نشانه
+        // هم یک‌بار آزمایش می‌شود تا زیرنویس‌های رنگی/کم‌کنتراست که هیچ‌کدام
+        // از دو آستانهٔ لایه‌ها نمی‌گیرند از دست نروند.
+        let need_original = original_ocr_needed(
+            best.as_ref(),
+            layer_saw_persian,
+            white_saw_persian,
+            allow_fallback,
+        );
         if need_original {
             match self.read_observed_counted(
-                &primary,
+                primary,
                 &workspace.path.join(format!("{stem}-primary")),
                 cancel,
                 stats,
             ) {
                 Ok(observation) => {
+                    primary_saw_persian = observation.saw_persian_text;
                     if let Some(candidate) = observation.candidate {
                         consider_candidate(&mut best, candidate, image_height);
                     }
@@ -572,10 +581,13 @@ impl Detector {
             }
         }
 
-        // تلاش دوم فقط برای تصاویر سخت (PSM 7 + threshold جایگزین).
-        if allow_fallback && best.is_none() {
+        let persian_signal = layer_saw_persian || white_saw_persian || primary_saw_persian;
+        // تلاش دوم فقط برای تصاویر سخت (PSM 7 + threshold جایگزین) و وقتی
+        // دست‌کم یکی از لایه‌ها متن فارسیِ خام دیده باشد؛ روی فریم‌های بدون
+        // هیچ نشانهٔ متنی، این OCR اضافی فقط هزینهٔ منفی‌های تمیز است.
+        if should_try_signal_fallback(allow_fallback, best.is_none(), persian_signal) {
             match self.read_fallback_counted(
-                &primary,
+                primary,
                 &workspace.path.join(format!("{stem}-alt")),
                 cancel,
                 stats,
@@ -587,8 +599,11 @@ impl Detector {
             }
         }
 
-        // ناحیهٔ بالای فریم — فقط اگر ناحیهٔ اصلی نتیجه‌ای نداشت.
-        if allow_fallback && best.is_none() {
+        // ناحیهٔ بالای فریم — فقط اگر ناحیهٔ اصلی نتیجه‌ای نداشت و دست‌کم
+        // یکی از لایه‌ها/تصویر اصلی نشانهٔ متن فارسی خام داده باشد. روی
+        // فریم‌های تمیز بدون هیچ نشانهٔ متنی، OCR و استخراج ناحیهٔ بالا فقط
+        // هزینهٔ اضافه است و تأثیری در تأیید خوشه‌ها ندارد.
+        if should_try_signal_fallback(allow_fallback, best.is_none(), persian_signal) {
             let top = workspace.path.join(format!("{stem}-top.png"));
             let top_layer = workspace.path.join(format!("{stem}-top-layer.png"));
             let top_white = workspace.path.join(format!("{stem}-top-white.png"));
@@ -627,7 +642,7 @@ impl Detector {
                             Err(err) => last_error = Some(format!("{err:?}")),
                         }
                     }
-                    if best.is_none() && (top_saw_persian || allow_fallback) {
+                    if best.is_none() && top_saw_persian {
                         match self.read_observed_counted(
                             &top,
                             &workspace.path.join(format!("{stem}-top")),
@@ -677,43 +692,55 @@ impl Detector {
         let mut clusters_sampled = 0;
 
         for (stage, clusters) in sampling_stages().iter().enumerate() {
-            // مرحلهٔ اول پهن است؛ مراحل بعدی ۴ خوشه‌ای‌اند تا پس از تأیید
-            // زودهنگام، خوشه‌های باقی‌مانده پردازش نشوند.
-            let results = self.run_cluster_stage(
-                video,
-                duration,
-                clusters,
-                &workspace,
-                cancel,
-                &stats,
-                stage == 0,
-            )?;
-            for result in results {
-                samples.extend(result.samples);
-                cluster_best.push(result.pair);
-            }
-            clusters_sampled += clusters.len();
-            let evidence = evaluate(&samples, &cluster_best);
-            if evidence.confirmed {
-                return Ok(attach_diagnostics(
-                    evidence,
+            // مرحلهٔ اول پهن است؛ مراحل بعدی ۴ خوشه‌ای‌اند. هر مرحله در
+            // موج‌های هم‌اندازهٔ workerها پردازش و پس از هر موج ارزیابی می‌شود:
+            // چون همهٔ شرط‌های تأیید یکنوا هستند، اگر زیرمجموعه‌ای از شواهد
+            // تأیید کند، شواهد کامل همان مرحله هم قطعاً تأیید می‌کرد؛ پس توقف
+            // زودهنگام تصمیم را تغییر نمی‌دهد و فقط کار باقی‌مانده را حذف می‌کند.
+            let wave_size = detection_wave_size();
+            let mut last_evidence: Option<HardSubEvidence> = None;
+            for chunk in clusters.chunks(wave_size) {
+                let results = self.run_cluster_stage(
+                    video,
+                    duration,
+                    chunk,
+                    &workspace,
+                    cancel,
                     &stats,
-                    started,
-                    clusters_sampled,
-                ));
+                    stage == 0,
+                )?;
+                for result in results {
+                    samples.extend(result.samples);
+                    cluster_best.push(result.pair);
+                }
+                clusters_sampled += chunk.len();
+                let evidence = evaluate(&samples, &cluster_best);
+                if evidence.confirmed {
+                    return Ok(attach_diagnostics(
+                        evidence,
+                        &stats,
+                        started,
+                        clusters_sampled,
+                    ));
+                }
+                last_evidence = Some(evidence);
             }
-            // هشت خوشهٔ زوج با ۲۴ فریم روی کل طول ویدیو پخش شده‌اند و لایهٔ
-            // سفید هم در فریم اول هر خوشه بررسی شده است؛ اگر هیچ متن فارسی
-            // دیده نشود، ادامهٔ نمونه‌گیری فقط هزینهٔ منفی‌های تمیز را بالا
-            // می‌برد. ویدیوهای دارای زیرنویس در همین پوشش حداقل یک شاهد
-            // می‌دهند (مثل دیالوگ‌های پراکندهٔ Liar Game).
-            if stage == 0 && evidence.frames_with_persian == 0 {
-                return Ok(attach_diagnostics(
-                    evidence,
-                    &stats,
-                    started,
-                    clusters_sampled,
-                ));
+            // پس از پوشش دوازده خوشه (هشت خوشهٔ زوج + چهار خوشهٔ فرد نخست)
+            // اگر هیچ متن فارسی دیده نشود، خوشه‌های باقی‌مانده فقط هزینهٔ
+            // منفی‌های تمیز را بالا می‌برند. این توقف دیرتر از توقف قبلی
+            // (فقط هشت خوشهٔ زوج) است تا ویدیوهایی مثل Summer Time Render 05
+            // که شواهدشان فقط در خوشه‌های فرد نخست است از دست نروند.
+            if stage == 1 {
+                if let Some(evidence) = last_evidence {
+                    if should_exit_clean_after_stage(stage, evidence.frames_with_persian) {
+                        return Ok(attach_diagnostics(
+                            evidence,
+                            &stats,
+                            started,
+                            clusters_sampled,
+                        ));
+                    }
+                }
             }
         }
 
@@ -741,10 +768,7 @@ impl Detector {
         if len == 0 {
             return Ok(Vec::new());
         }
-        let available = std::thread::available_parallelism()
-            .map(|value| value.get())
-            .unwrap_or(2);
-        let workers = available.min(MAX_OCR_WORKERS).min(len).max(1);
+        let workers = detection_wave_size().min(len).max(1);
         let queue = Mutex::new(VecDeque::from_iter(clusters.iter().copied().enumerate()));
         let results: Mutex<Vec<Option<ClusterResult>>> =
             Mutex::new((0..len).map(|_| None).collect());
@@ -838,19 +862,51 @@ impl Detector {
         let fraction = 0.04 + cluster as f64 * (0.92 / (SAMPLE_CLUSTERS.saturating_sub(1)) as f64);
         let latest_base = (duration - 2.0).max(0.8);
         let base = (duration * fraction).clamp(0.8, latest_base);
-        let mut frame_candidates: Vec<Option<OcrCandidate>> = Vec::new();
-        let mut samples = Vec::new();
-        let mut times: Vec<f64> = (0..FRAMES_PER_CLUSTER)
+        let base_times: Vec<f64> = (0..FRAMES_PER_CLUSTER)
             .map(|frame| (base + frame as f64 * CLUSTER_FRAME_GAP).min(duration - 0.1))
             .collect();
-        // فریم سوم فقط در مرحلهٔ اول (پوشش پهن) بررسی می‌شود. مراحل بعدی
-        // برای یافتن «یک شاهد متفاوت دیگر» هستند و دو فریم کافی است؛ این کار
-        // مسیر ویدیوهای تمیز و بچ‌های بزرگ را کوتاه می‌کند.
-        if include_extra_frame {
-            times.push((base + EXTRA_FRAME_OFFSET).min(duration - 0.1));
-        }
+        // دو فریم پایهٔ هر خوشه در یک فرایند FFmpeg استخراج می‌شوند. فریم سوم
+        // فقط در مرحلهٔ اول و فقط وقتی لازم است (کاندید از دو فریم اول آمده و
+        // جفت پایداری ساخته نشده) جداگانه استخراج می‌شود؛ اگر دو فریم اول هیچ
+        // کاندیدی نداده باشند، فریم سوم به‌تنهایی نمی‌تواند جفت بسازد و از
+        // پردازش/OCR آن صرف‌نظر می‌شود.
+        let frames = match self.extract_cluster_band(
+            video,
+            base,
+            cluster,
+            FRAMES_PER_CLUSTER,
+            workspace,
+            cancel,
+            stats,
+        ) {
+            Ok(frames) => frames,
+            Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+            Err(err) => {
+                let samples = base_times
+                    .iter()
+                    .enumerate()
+                    .map(|(frame, _)| SampleEvidence {
+                        cluster,
+                        frame,
+                        text: None,
+                        confidence: 0.0,
+                        top: 0,
+                        height: 0,
+                        width: 0,
+                        band: None,
+                        error: Some(format!("{err:?}")),
+                    })
+                    .collect();
+                return Ok(ClusterResult {
+                    samples,
+                    pair: None,
+                });
+            }
+        };
+        let mut frame_candidates: Vec<Option<OcrCandidate>> = Vec::new();
+        let mut samples = Vec::new();
         let mut pair = None;
-        for (frame, time) in times.iter().enumerate() {
+        for (frame, time) in base_times.iter().enumerate() {
             if cancel.load(Ordering::SeqCst) {
                 return Err(DetectError::Cancelled);
             }
@@ -867,6 +923,7 @@ impl Detector {
                 *time,
                 &stem,
                 workspace,
+                &frames[frame],
                 cancel,
                 allow_fallback,
                 allow_white,
@@ -888,6 +945,51 @@ impl Detector {
                 pair = best_pair(&frame_candidates);
                 if pair.is_some() {
                     break;
+                }
+            }
+        }
+        if should_sample_extra_frame(include_extra_frame, pair.is_some(), &frame_candidates) {
+            let extra_frame = FRAMES_PER_CLUSTER;
+            let extra_time = (base + EXTRA_FRAME_OFFSET).min(duration - 0.1);
+            let stem = format!("c{cluster}-f{extra_frame}");
+            let primary = workspace.path.join(format!("{stem}-primary.png"));
+            let layer = workspace.path.join(format!("{stem}-layer.png"));
+            let white = workspace.path.join(format!("{stem}-white.png"));
+            match self
+                .extract_primary_band(video, extra_time, &primary, &layer, &white, cancel, stats)
+            {
+                Ok(()) => {
+                    let images = FrameImages::from_paths(primary, layer, white);
+                    let (best, last_error) = self.ocr_frame(
+                        video, extra_time, &stem, workspace, &images, cancel, false, false, stats,
+                    )?;
+                    samples.push(SampleEvidence {
+                        cluster,
+                        frame: extra_frame,
+                        text: best.as_ref().map(|c| c.text.clone()),
+                        confidence: best.as_ref().map(|c| c.confidence).unwrap_or(0.0),
+                        top: best.as_ref().map(|c| c.top).unwrap_or(0),
+                        height: best.as_ref().map(|c| c.height).unwrap_or(0),
+                        width: best.as_ref().map(|c| c.width).unwrap_or(0),
+                        band: best.as_ref().map(|c| c.band),
+                        error: if best.is_none() { last_error } else { None },
+                    });
+                    frame_candidates.push(best);
+                    pair = best_pair(&frame_candidates);
+                }
+                Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+                Err(err) => {
+                    samples.push(SampleEvidence {
+                        cluster,
+                        frame: extra_frame,
+                        text: None,
+                        confidence: 0.0,
+                        top: 0,
+                        height: 0,
+                        width: 0,
+                        band: None,
+                        error: Some(format!("{err:?}")),
+                    });
                 }
             }
         }
@@ -928,6 +1030,100 @@ impl Detector {
         Ok(())
     }
 
+    /// استخراج دسته‌ای دو فریم پایهٔ یک خوشه در یک فرایند FFmpeg.
+    ///
+    /// `fps=2` از لحظهٔ شروع خوشه، فریم‌های ۰ و ۰٫۵ ثانیه را با همان برش و
+    /// سه لایه (اصلی/روشن/سفید) تولید می‌کند. اگر خروجی‌های مورد انتظار ساخته
+    /// نشوند (مثلاً ابزار تست/FFmpeg ناقص)، به استخراج تک‌فریمی قبلی برمی‌گردد
+    /// تا رفتار خطا و سازگاری تست‌ها حفظ شود.
+    #[allow(clippy::too_many_arguments)]
+    fn extract_cluster_band(
+        &self,
+        video: &Path,
+        base_time: f64,
+        cluster: usize,
+        frame_count: usize,
+        workspace: &TempWorkspace,
+        cancel: &AtomicBool,
+        stats: &DetectStats,
+    ) -> Result<Vec<FrameImages>, DetectError> {
+        stats.extraction();
+        let frame_count_arg = frame_count.to_string();
+        let primary_pattern = workspace.path.join(format!("c{cluster}-f%d-primary.png"));
+        let layer_pattern = workspace.path.join(format!("c{cluster}-f%d-layer.png"));
+        let white_pattern = workspace.path.join(format!("c{cluster}-f%d-white.png"));
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"])
+            .args(["-ss", &format!("{base_time:.3}")])
+            .arg("-i")
+            .arg(video)
+            .args(["-filter_complex", PRIMARY_BAND_BATCH_FILTER])
+            .args([
+                "-map",
+                "[bo]",
+                "-start_number",
+                "0",
+                "-frames:v",
+                &frame_count_arg,
+                "-y",
+            ])
+            .arg(&primary_pattern)
+            .args([
+                "-map",
+                "[po]",
+                "-start_number",
+                "0",
+                "-frames:v",
+                &frame_count_arg,
+                "-y",
+            ])
+            .arg(&layer_pattern)
+            .args([
+                "-map",
+                "[wo]",
+                "-start_number",
+                "0",
+                "-frames:v",
+                &frame_count_arg,
+                "-y",
+            ])
+            .arg(&white_pattern);
+        match run_process(&mut cmd, EXTRACT_TIMEOUT, cancel) {
+            Ok(()) => {}
+            Err(DetectError::Cancelled) => return Err(DetectError::Cancelled),
+            Err(_) => {}
+        }
+        let mut frames = Vec::with_capacity(frame_count);
+        let mut all_exist = true;
+        for frame in 0..frame_count {
+            let stem = format!("c{cluster}-f{frame}");
+            let primary = workspace.path.join(format!("{stem}-primary.png"));
+            let layer = workspace.path.join(format!("{stem}-layer.png"));
+            let white = workspace.path.join(format!("{stem}-white.png"));
+            if primary.is_file() && layer.is_file() && white.is_file() {
+                frames.push(FrameImages::from_paths(primary, layer, white));
+            } else {
+                all_exist = false;
+                break;
+            }
+        }
+        if all_exist && frames.len() == frame_count {
+            return Ok(frames);
+        }
+        // سازگاری/بازیابی: استخراج تک‌فریمی هر لحظه با همان روش قبلی.
+        let mut fallback_frames = Vec::with_capacity(frame_count);
+        for frame in 0..frame_count {
+            let time = base_time + frame as f64 * CLUSTER_FRAME_GAP;
+            let stem = format!("c{cluster}-f{frame}");
+            let primary = workspace.path.join(format!("{stem}-primary.png"));
+            let layer = workspace.path.join(format!("{stem}-layer.png"));
+            let white = workspace.path.join(format!("{stem}-white.png"));
+            self.extract_primary_band(video, time, &primary, &layer, &white, cancel, stats)?;
+            fallback_frames.push(FrameImages::from_paths(primary, layer, white));
+        }
+        Ok(fallback_frames)
+    }
+
     /// ناحیهٔ بالای فریم برای زیرنویس‌های غیرمعمول — فقط به‌عنوان fallback.
     #[allow(clippy::too_many_arguments)]
     fn extract_top_band(
@@ -966,6 +1162,36 @@ impl Detector {
 struct ClusterResult {
     samples: Vec<SampleEvidence>,
     pair: Option<(OcrCandidate, OcrCandidate)>,
+}
+
+/// تصاویر از پیش استخراج‌شدهٔ یک فریم (سه لایه + ارتفاع لازم برای ناحیه‌بندی).
+struct FrameImages {
+    primary: PathBuf,
+    layer: PathBuf,
+    white: PathBuf,
+    image_height: u32,
+}
+
+impl FrameImages {
+    fn from_paths(primary: PathBuf, layer: PathBuf, white: PathBuf) -> Self {
+        let image_height = png_dimensions(&primary)
+            .map(|(_, height)| height)
+            .unwrap_or(0);
+        Self {
+            primary,
+            layer,
+            white,
+            image_height,
+        }
+    }
+}
+
+/// اندازهٔ موج پردازش/پاراللیسم OCR: کرانه‌دار و بر اساس هسته‌های منطقی.
+fn detection_wave_size() -> usize {
+    std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(2)
+        .clamp(1, MAX_OCR_WORKERS)
 }
 
 /// ترتیب پیمایش خوشه‌ها: مرحلهٔ اول همهٔ شاخص‌های زوج را می‌پیماید تا با هشت
@@ -1144,6 +1370,52 @@ fn pair_texts_compatible(a: &str, b: &str) -> bool {
         return false;
     }
     text_similarity(&left, &right) >= MIN_TEXT_SIMILARITY
+}
+
+/// انجام OCR نسخهٔ اصلی (رنگی/کم‌کنتراست) روی یک فریم:
+/// - کاندید ضعیف (< آستانهٔ خط) داریم → بله؛
+/// - بدون کاندید، فقط اگر یکی از لایه‌ها متن فارسی خام دیده یا این خوشه
+///   بودجهٔ fallback دارد (برای پوشش زیرنویس‌های رنگی روی خوشه‌های محدود).
+fn original_ocr_needed(
+    best: Option<&OcrCandidate>,
+    layer_saw_persian: bool,
+    white_saw_persian: bool,
+    allow_fallback: bool,
+) -> bool {
+    match best {
+        Some(candidate) => candidate.confidence < MIN_LINE_CONFIDENCE,
+        None => layer_saw_persian || white_saw_persian || allow_fallback,
+    }
+}
+
+/// OCR جایگزین (PSM 7 / ناحیهٔ بالا) فقط روی فریم‌های دارای بودجهٔ fallback،
+/// در نبود کاندید، و فقط وقتی دست‌کم یک لایه متن فارسی خام دیده باشد. این
+/// شرط از هدر رفتن OCR روی فریم‌های تمیز بی‌نشانه جلوگیری می‌کند.
+fn should_try_signal_fallback(
+    allow_fallback: bool,
+    best_is_none: bool,
+    saw_persian_signal: bool,
+) -> bool {
+    allow_fallback && best_is_none && saw_persian_signal
+}
+
+/// فریم سوم (۱ ثانیه بعد) فقط در مرحلهٔ اول و وقتی دو فریم اول کاندیدی
+/// نداشته‌اند یا جفت پایدار ساخته‌اند لازم نیست. اگر هیچ‌کدام از دو فریم اول
+/// کاندید نداده باشند، فریم سوم به‌تنهایی نمی‌تواند جفت بسازد.
+fn should_sample_extra_frame(
+    include_extra_frame: bool,
+    pair_found: bool,
+    candidates: &[Option<OcrCandidate>],
+) -> bool {
+    include_extra_frame && !pair_found && candidates.iter().any(|candidate| candidate.is_some())
+}
+
+/// توقف تمیزها پس از پوشش دوازده خوشه (مرحلهٔ ۰ + مرحلهٔ ۱) و فقط وقتی هیچ
+/// فریم دارای کاندید فارسی نبوده است. توقف پس از هشت خوشهٔ زوج حذف شد چون
+/// ویدیوهایی مثل Summer Time Render 05 ممکن است شواهدشان فقط در خوشه‌های
+/// فرد نخست باشند.
+fn should_exit_clean_after_stage(stage: usize, frames_with_persian: usize) -> bool {
+    stage == 1 && frames_with_persian == 0
 }
 
 /// بهترین جفت پایدار در یک خوشه — هر دو کاندیدا هم‌ناحیه، با هندسهٔ نزدیک و متن سازگار.
@@ -1747,6 +2019,90 @@ mod tests {
             width: 600,
             band: Band::Bottom,
         }
+    }
+
+    #[test]
+    fn clean_zero_signal_frames_skip_expensive_fallback_ocr() {
+        let weak = candidate("خط ضعیف", 40.0, 100);
+        let strong = candidate("خط قوی", 80.0, 100);
+        // نسخهٔ اصلی روی خوشه‌های fallback حتی بدون نشانه آزمایش می‌شود
+        // (پوشش زیرنویس رنگی/کم‌کنتراست)، اما روی فریم‌های عادی بی‌نشانه نه.
+        assert!(original_ocr_needed(None, false, false, true));
+        assert!(!original_ocr_needed(None, false, false, false));
+        assert!(original_ocr_needed(Some(&weak), false, false, false));
+        assert!(!original_ocr_needed(Some(&strong), true, true, true));
+        // OCR جایگزین/ناحیهٔ بالا فقط با نشانهٔ متن فارسی خام و نبود کاندید.
+        assert!(!should_try_signal_fallback(true, true, false));
+        assert!(should_try_signal_fallback(true, true, true));
+        assert!(!should_try_signal_fallback(false, true, true));
+        assert!(!should_try_signal_fallback(true, false, true));
+    }
+
+    #[test]
+    fn extra_frame_requires_candidate_and_missing_pair() {
+        let some = Some(candidate("خط پایدار", 80.0, 100));
+        assert!(should_sample_extra_frame(
+            true,
+            false,
+            &[None, some.clone()]
+        ));
+        assert!(!should_sample_extra_frame(
+            true,
+            true,
+            &[some.clone(), some.clone()]
+        ));
+        assert!(!should_sample_extra_frame(false, false, &[some]));
+        assert!(!should_sample_extra_frame(true, false, &[None, None]));
+    }
+
+    #[test]
+    fn clean_early_exit_covers_twelve_clusters_including_first_odd_stage() {
+        assert!(!should_exit_clean_after_stage(0, 0));
+        assert!(should_exit_clean_after_stage(1, 0));
+        assert!(!should_exit_clean_after_stage(1, 1));
+        assert!(!should_exit_clean_after_stage(2, 0));
+        let stages = sampling_stages();
+        assert_eq!(stages[0].len() + stages[1].len(), 12);
+        assert!(stages[1].contains(&3) && stages[1].contains(&5) && stages[1].contains(&7));
+    }
+
+    #[test]
+    fn early_wave_confirmation_is_monotonic_under_more_samples() {
+        let early_samples = vec![
+            sample(0, 0, "این یک زیرنویس فارسی است", 80.0, 10),
+            sample(0, 1, "این یک زیرنویس فارسی است", 81.0, 11),
+            sample(4, 0, "جملهٔ دوم کاملاً متفاوت است", 82.0, 10),
+            sample(4, 1, "جملهٔ دوم کاملاً متفاوت است", 83.0, 11),
+        ];
+        let pairs = vec![
+            Some((
+                candidate("این یک زیرنویس فارسی است", 80.0, 10),
+                candidate("این یک زیرنویس فارسی است", 81.0, 11),
+            )),
+            Some((
+                candidate("جملهٔ دوم کاملاً متفاوت است", 82.0, 10),
+                candidate("جملهٔ دوم کاملاً متفاوت است", 83.0, 11),
+            )),
+        ];
+        let early = evaluate(&early_samples, &pairs);
+        assert!(early.confirmed, "{early:?}");
+        let mut more_samples = early_samples;
+        more_samples.push(scene_sample(
+            7,
+            0,
+            "۰ ۳ تقو سس an ۱",
+            73.6,
+            120,
+            24,
+            1125,
+            Band::Middle,
+        ));
+        let mut more_pairs = pairs;
+        more_pairs.push(None);
+        let full = evaluate(&more_samples, &more_pairs);
+        assert!(full.confirmed, "{full:?}");
+        assert!(full.confirmed_clusters >= early.confirmed_clusters);
+        assert!(full.distinct_texts >= early.distinct_texts);
     }
 
     #[test]
