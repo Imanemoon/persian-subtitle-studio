@@ -1486,6 +1486,7 @@ pub(crate) fn run_pipeline_body(
             }
             items[i].stage = PipelineStage::DetectingHardsub;
             items[i].stage_status = StageStatus::InProgress;
+            let stage_started = std::time::Instant::now();
             control.set_current_file(Some(items[i].video_file_name.clone()));
             control.set_message(format!("تشخیص هاردساب: {}", items[i].video_file_name));
             emit_state(control, sink);
@@ -1501,7 +1502,8 @@ pub(crate) fn run_pipeline_body(
                 crate::logging::info(
                     "pipeline",
                     &format!(
-                        "هاردساب از روی نام فایل تأیید شد و OCR رد شد — {}",
+                        "هاردساب از روی نام فایل تأیید شد ({}ms، 0 فراخوانی OCR) و OCR رد شد — {}",
+                        stage_started.elapsed().as_millis(),
                         items[i].video_file_name
                     ),
                 );
@@ -1533,7 +1535,8 @@ pub(crate) fn run_pipeline_body(
                         crate::logging::info(
                             "pipeline",
                             &format!(
-                                "هاردساب از تصمیم گروه تأییدشده استفاده کرد — {}: {}",
+                                "هاردساب از تصمیم گروه تأییدشده استفاده کرد ({}ms، 0 فراخوانی OCR) — {}: {}",
+                                stage_started.elapsed().as_millis(),
                                 items[i].video_file_name,
                                 key.as_str()
                             ),
