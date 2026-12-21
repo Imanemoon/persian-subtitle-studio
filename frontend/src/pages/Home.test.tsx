@@ -462,6 +462,16 @@ describe("Home intake", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("uses a wider pipeline canvas with reserved space for the cinema dock", () => {
+    mocks.taskFocus.focus = "pipeline";
+    renderHome();
+
+    const content = screen.getByTestId("pipeline-content");
+    expect(content).toHaveClass("max-w-6xl");
+    expect(content).not.toHaveClass("max-w-4xl");
+    expect(screen.getByTestId("pipeline-scroll")).toHaveClass("pb-60", "lg:px-8");
+  });
+
   it("keeps Cinema Corner in a separate bottom dock outside the processing scroll area", () => {
     mocks.taskFocus.focus = "pipeline";
     mocks.pipeline.runActive = true;

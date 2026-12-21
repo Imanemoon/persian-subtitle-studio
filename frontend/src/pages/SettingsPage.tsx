@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Bell,
   Check,
+  ChevronDown,
   ExternalLink,
   Film,
   FolderOpen,
@@ -96,6 +97,10 @@ export function SettingsPage({
   const [keyMessage, setKeyMessage] = useState<{ tone: "success" | "danger"; text: string } | null>(
     null,
   );
+  // نمایش فقط‌UI: SubSource در همین صفحه «منبع اصلی» است و تنظیمات هیچ فیلد
+  // provider فعال/ترجیحی جداگانه‌ای ندارد؛ پس دو منبع اختیاریِ کلیدمحور به‌صورت
+  // پیش‌فرض جمع می‌شوند تا اولویت اجرایی یا تنظیمات ذخیره‌شده تغییر نکند.
+  const [otherProvidersOpen, setOtherProvidersOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -316,7 +321,7 @@ export function SettingsPage({
 
       <Card id="sec-keys" className="p-5">
         <SectionTitle icon={KeyRound} title="کلیدهای API (اختیاری)" />
-        <div className="space-y-5">
+        <div className="space-y-4">
           <div className="space-y-3">
             <h3 className="text-sm font-semibold text-ink-1">SubSource — منبع اصلی دانلود</h3>
             <p className="text-xs leading-6 text-ink-3">
@@ -404,62 +409,113 @@ export function SettingsPage({
             )}
           </div>
 
-          <div className="space-y-3 border-t border-line pt-4">
-            <h3 className="text-sm font-semibold text-ink-1">OpenSubtitles — منبع اختیاری</h3>
-            <p className="text-xs leading-6 text-ink-3">
-              برنامه همیشه منابع کلید-آزاد (SubSource و Podnapisi) را بررسی می‌کند. OpenSubtitles
-              یک منبع اختیاری با کلید API رایگان است: در سایت رسمی ثبت‌نام کن، از صفحهٔ API
-              keys کلید بساز و اینجا وارد کن. بدون کلید این منبع نادیده گرفته می‌شود و بقیهٔ
-              برنامه بی‌تأثیر است. کلیدها فقط در Credential Manager ویندوز ذخیره می‌شوند —
-              هرگز در فایل تنظیمات یا لاگ.
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="border-t border-line pt-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-ink-1">سایر منابع (اختیاری)</h3>
+                <p className="mt-1 text-[11px] leading-5 text-ink-3">
+                  OpenSubtitles و SubDL فقط با کلید API خودت فعال می‌شوند؛ بدون کلید
+                  به‌طور کامل نادیده گرفته می‌شوند.
+                </p>
+              </div>
               <Button
+                type="button"
                 variant="ghost"
-                className="h-8 px-3 text-xs"
-                onClick={() => void api.openProviderApiPage("opensubtitles")}
-                title="بازکردن صفحهٔ رسمی API keys در مرورگر"
+                className="h-8 shrink-0 px-3 text-xs"
+                aria-expanded={otherProvidersOpen}
+                aria-controls="other-api-providers"
+                onClick={() => setOtherProvidersOpen((open) => !open)}
               >
-                <ExternalLink className="size-3.5" />
-                صفحهٔ رسمی API keys
+                <ChevronDown
+                  className={`size-3.5 transition-transform ${otherProvidersOpen ? "rotate-180" : ""}`}
+                  aria-hidden
+                />
+                {otherProvidersOpen ? "پنهان کردن APIهای دیگر" : "نمایش APIهای دیگر"}
               </Button>
             </div>
-            <ProviderKeySection
-              label="OpenSubtitles"
-              placeholder="OpenSubtitles API key"
-              missingText="تنظیم نشده — OpenSubtitles در جست‌وجو نیست"
-              hasKey={api.hasOpenSubtitlesApiKey}
-              saveKey={api.setOpenSubtitlesApiKey}
-              removeKey={api.deleteOpenSubtitlesApiKey}
-            />
-          </div>
 
-          <div className="space-y-3 border-t border-line pt-4">
-            <h3 className="text-sm font-semibold text-ink-1">SubDL — منبع اختیاری</h3>
-            <p className="text-xs leading-6 text-ink-3">
-              SubDL یک منبع اختیاری دیگر برای پوشش بیشتر سریال‌ها و فیلم‌هاست و کلید API
-              رایگان می‌خواهد. بدون کلید به‌طور کامل نادیده گرفته می‌شود. کلید فقط در
-              Credential Manager ویندوز ذخیره می‌شود — هرگز در فایل تنظیمات یا لاگ.
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="ghost"
-                className="h-8 px-3 text-xs"
-                onClick={() => void api.openProviderApiPage("subdl")}
-                title="بازکردن صفحهٔ رسمی دریافت کلید در مرورگر"
-              >
-                <ExternalLink className="size-3.5" />
-                صفحهٔ رسمی API
-              </Button>
+            <div
+              id="other-api-providers"
+              hidden={!otherProvidersOpen}
+              className="mt-4"
+            >
+              <div className="space-y-5 rounded-xl border border-line bg-surface-2/25 p-4">
+                <section
+                  aria-labelledby="provider-opensubtitles-title"
+                  className="space-y-3"
+                >
+                  <h3
+                    id="provider-opensubtitles-title"
+                    className="text-sm font-semibold text-ink-1"
+                  >
+                    OpenSubtitles — منبع اختیاری
+                  </h3>
+                  <p className="text-xs leading-6 text-ink-3">
+                    برنامه همیشه منابع کلید-آزاد (SubSource و Podnapisi) را بررسی می‌کند.
+                    OpenSubtitles یک منبع اختیاری با کلید API رایگان است: در سایت رسمی
+                    ثبت‌نام کن، از صفحهٔ API keys کلید بساز و اینجا وارد کن. بدون کلید این
+                    منبع نادیده گرفته می‌شود و بقیهٔ برنامه بی‌تأثیر است. کلیدها فقط در
+                    Credential Manager ویندوز ذخیره می‌شوند — هرگز در فایل تنظیمات یا لاگ.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="ghost"
+                      className="h-8 px-3 text-xs"
+                      onClick={() => void api.openProviderApiPage("opensubtitles")}
+                      title="بازکردن صفحهٔ رسمی API keys در مرورگر"
+                    >
+                      <ExternalLink className="size-3.5" />
+                      صفحهٔ رسمی API keys
+                    </Button>
+                  </div>
+                  <ProviderKeySection
+                    label="OpenSubtitles"
+                    placeholder="OpenSubtitles API key"
+                    missingText="تنظیم نشده — OpenSubtitles در جست‌وجو نیست"
+                    hasKey={api.hasOpenSubtitlesApiKey}
+                    saveKey={api.setOpenSubtitlesApiKey}
+                    removeKey={api.deleteOpenSubtitlesApiKey}
+                  />
+                </section>
+
+                <section
+                  aria-labelledby="provider-subdl-title"
+                  className="space-y-3 border-t border-line pt-5"
+                >
+                  <h3
+                    id="provider-subdl-title"
+                    className="text-sm font-semibold text-ink-1"
+                  >
+                    SubDL — منبع اختیاری
+                  </h3>
+                  <p className="text-xs leading-6 text-ink-3">
+                    SubDL یک منبع اختیاری دیگر برای پوشش بیشتر سریال‌ها و فیلم‌هاست و
+                    کلید API رایگان می‌خواهد. بدون کلید به‌طور کامل نادیده گرفته می‌شود.
+                    کلید فقط در Credential Manager ویندوز ذخیره می‌شود — هرگز در فایل
+                    تنظیمات یا لاگ.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="ghost"
+                      className="h-8 px-3 text-xs"
+                      onClick={() => void api.openProviderApiPage("subdl")}
+                      title="بازکردن صفحهٔ رسمی دریافت کلید در مرورگر"
+                    >
+                      <ExternalLink className="size-3.5" />
+                      صفحهٔ رسمی API
+                    </Button>
+                  </div>
+                  <ProviderKeySection
+                    label="SubDL"
+                    placeholder="SubDL API key"
+                    missingText="تنظیم نشده — SubDL در جست‌وجو نیست"
+                    hasKey={api.hasSubdlApiKey}
+                    saveKey={api.setSubdlApiKey}
+                    removeKey={api.deleteSubdlApiKey}
+                  />
+                </section>
+              </div>
             </div>
-            <ProviderKeySection
-              label="SubDL"
-              placeholder="SubDL API key"
-              missingText="تنظیم نشده — SubDL در جست‌وجو نیست"
-              hasKey={api.hasSubdlApiKey}
-              saveKey={api.setSubdlApiKey}
-              removeKey={api.deleteSubdlApiKey}
-            />
           </div>
         </div>
       </Card>

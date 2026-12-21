@@ -37,4 +37,14 @@ describe("western digit policy", () => {
       expect(text).not.toMatch(/[۰-۹٠-٩]/);
     }
   });
+
+  it("formats human-readable final durations without redundant zero seconds", () => {
+    expect(formatDuration(45_000)).toBe("45 ثانیه");
+    expect(formatDuration(120_000)).toBe("2 دقیقه");
+    expect(formatDuration(135_000)).toBe("2 دقیقه و 15 ثانیه");
+    expect(formatDuration(125_000)).toBe("2 دقیقه و 5 ثانیه");
+    expect(formatDuration(0)).toBe("0 میلی‌ثانیه");
+    expect(formatDuration(-10)).toBe("0 میلی‌ثانیه");
+    expect(formatDuration(Number.NaN)).toBe("0 میلی‌ثانیه");
+  });
 });
