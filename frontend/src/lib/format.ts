@@ -39,11 +39,19 @@ export function formatBytes(bytes: number): string {
 }
 
 export function formatDuration(ms: number): string {
-  if (ms < 1000) return `${formatNumber(ms)} میلی‌ثانیه`;
+  if (!Number.isFinite(ms) || ms <= 0) return "0 میلی‌ثانیه";
+  if (ms < 1000) return `${formatNumber(Math.round(ms))} میلی‌ثانیه`;
   const seconds = ms / 1000;
-  if (seconds < 60) return `${formatNumber(Math.round(seconds * 10) / 10)} ثانیه`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = Math.round(seconds % 60);
+  if (seconds < 60) {
+    const rounded = Math.round(seconds * 10) / 10;
+    if (rounded >= 60) return "1 دقیقه";
+    return `${formatNumber(rounded)} ثانیه`;
+  }
+  // گرد کردن کل ثانیه‌ها جلوگیری می‌کند از نمایش «2 دقیقه و 60 ثانیه».
+  const wholeSeconds = Math.round(seconds);
+  const minutes = Math.floor(wholeSeconds / 60);
+  const rest = wholeSeconds % 60;
+  if (rest === 0) return `${formatNumber(minutes)} دقیقه`;
   return `${formatNumber(minutes)} دقیقه و ${formatNumber(rest)} ثانیه`;
 }
 

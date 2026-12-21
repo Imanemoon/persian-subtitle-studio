@@ -21,7 +21,6 @@ import { usePipeline } from "../../hooks/usePipeline";
 import { useHardsub } from "../../hooks/useHardsub";
 import { useStageEta } from "../../hooks/useStageEta";
 import { usePriorRunEta } from "../../hooks/usePriorRunEta";
-import { useElapsedMs } from "../../hooks/useElapsedMs";
 import { useMediaMetadata } from "../../hooks/useMediaMetadata";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
@@ -151,8 +150,8 @@ export function PipelinePanel({
     runActive,
     waiting,
   );
-  // زمان سپری‌شدهٔ زنده — پایه از elapsedMs بک‌اند و بین رویدادها با ساعت محلی.
-  const elapsedMs = useElapsedMs(snapshot?.elapsedMs, runActive);
+  // مدت نهایی فقط از summary.durationMs پس از پایان run نمایش داده می‌شود؛
+  // حین اجرا هیچ زمان سپری‌شدهٔ زنده‌ای نشان داده نمی‌شود.
   // عنوان/پوستر زودهنگام — مسیرهای کامل ورودی از همان لحظهٔ شروع (پیش از
   // تکمیل اسکن/آیتم‌ها) پایدار می‌مانند تا عنوان بین آیتم‌های در حال ورود
   // نوسان نکند. در اجراهای بازیابی‌شده/تاریخچه که مسیر ورودی نداریم از
@@ -547,7 +546,10 @@ export function PipelinePanel({
     : (overview?.title ?? "");
 
   return (
-    <div className="flex w-full flex-col gap-4 lg:flex-row lg:items-start">
+    <div
+      data-testid="pipeline-layout"
+      className="flex w-full flex-col gap-5 lg:flex-row lg:items-start lg:gap-6"
+    >
       {identity && (
         <MediaIdentityCard
           identity={identity}
@@ -555,7 +557,7 @@ export function PipelinePanel({
           loadingPoster={loadingPoster}
         />
       )}
-      <div className="min-w-0 flex-1 space-y-4">
+      <div className="min-w-0 flex-1 space-y-4 xl:space-y-5">
       {/* ---- وضعیت اصلی: الان چه کار می‌کند؟ ---- */}
       <Card className="space-y-4 p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -651,19 +653,6 @@ export function PipelinePanel({
                 {friendlyStageLabel(stage)}
               </span>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span
-                  data-testid="elapsed-time"
-                  className="inline-flex flex-wrap items-baseline gap-x-1.5 text-ink-1"
-                  title="مجموع زمان سپری‌شده از شروع پردازش"
-                >
-                  <Timer className="size-3.5 shrink-0 self-center text-ink-3" aria-hidden />
-                  <span className="text-[10px] font-normal text-ink-3">
-                    زمان سپری‌شده
-                  </span>
-                  <span className="text-[13px] font-bold tabular-nums">
-                    {formatDuration(elapsedMs)}
-                  </span>
-                </span>
                 {etaSeconds !== null ? (
                   <span
                     className="inline-flex flex-wrap items-baseline gap-x-1.5 text-ink-1"
@@ -792,27 +781,19 @@ export function PipelinePanel({
       {/* ---- نتایج: محتوای اصلی صفحه ---- */}
       {items.length > 0 ? (
         <Card className="overflow-hidden">
-          <div className="border-b border-line px-5 py-4">
+          <div className="border-b border-line px-4 py-4 sm:px-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-base font-semibold text-ink-1">
                   {summary ? "نتایج پردازش" : "ویدیوها"}
                 </h3>
                 {listMeta && (
                   <p className="mt-0.5 text-xs text-ink-3">{listMeta}</p>
                 )}
-                {summary && (
-                  <p data-testid="elapsed-final" className="mt-0.5 text-xs text-ink-3">
-                    <span className="font-medium text-ink-2">زمان کل:</span>{" "}
-                    <span className="tabular-nums">
-                      {formatDuration(summary.durationMs)}
-                    </span>
-                    {summary.status === "cancelled" && " (متوقف شد)"}
-                  </p>
-                )}
+                {summary && !runActive && <FinalElapsed summary={summary} />}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 {!runActive && items.length > 1 && (
                   <Button
                     variant="primary"
@@ -944,6 +925,7 @@ export function PipelinePanel({
           <p className="text-xs text-ink-3">
             از ناحیهٔ بالا ویدیو یا پوشهٔ تازه اضافه کنید.
           </p>
+          {!runActive && <FinalElapsed summary={summary} />}
         </Card>
       ) : null}
 
@@ -1327,6 +1309,18 @@ export function PipelinePanel({
       </Modal>
       </div>
     </div>
+  );
+}
+
+/** مدت نهایی اجرا — فقط یک‌بار کنار خلاصهٔ پایان، با برچسب روشن وضعیت توقف. */
+function FinalElapsed({ summary }: { summary: PipelineSummary }) {
+  const stopped = summary.status === "cancelled" || summary.cancelled;
+  return (
+    <p data-testid="elapsed-final" className="mt-0.5 text-xs text-ink-3">
+      <span className="font-medium text-ink-2">زمان کل:</span>{" "}
+      <span className="tabular-nums">{formatDuration(summary.durationMs)}</span>
+      {stopped && " (متوقف شد)"}
+    </p>
   );
 }
 

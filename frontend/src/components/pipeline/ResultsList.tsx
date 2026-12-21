@@ -137,7 +137,7 @@ export function ResultsList({
 
         return (
           <section key={group.key} className="border-b border-line/60 last:border-0">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/50 bg-surface-2/35 px-5 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/50 bg-surface-2/35 px-4 py-3 sm:px-5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-accent-strong">
                   <Tv className="size-4" />
@@ -178,7 +178,7 @@ export function ResultsList({
         <button
           type="button"
           onClick={() => setListExpanded((expanded) => !expanded)}
-          className="w-full border-t border-line/50 px-5 py-2.5 text-center text-[11px] text-ink-3 transition-colors hover:bg-surface-2/40 hover:text-ink-1"
+          className="w-full border-t border-line/50 px-4 py-2.5 text-center text-[11px] text-ink-3 transition-colors hover:bg-surface-2/40 hover:text-ink-1 sm:px-5"
         >
           {listExpanded ? "نمایش کمتر" : "نمایش بیشتر"}
         </button>
@@ -316,23 +316,24 @@ function ResultRow({
 
   return (
     <details className="group border-b border-line/50 last:border-0">
-      <summary className="flex cursor-pointer list-none items-center gap-3 px-5 py-3.5 transition-colors hover:bg-surface-2/35">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 transition-colors hover:bg-surface-2/35 sm:gap-3 sm:px-5 sm:py-3.5">
         {hardsubSelectMode && hardsubbable && !runActive && (
           <input
             type="checkbox"
             className="size-4 shrink-0 accent-emerald-500"
             checked={checked}
             onClick={(event) => {
+              // فقط کلیک را به summary نرسان؛ preventDefault باعث می‌شد مرورگر
+              // حالت checked را برگرداند و انتخاب یک ردیف عقب‌تر دیده شود.
               event.stopPropagation();
-              event.preventDefault();
             }}
-            onChange={onToggleHardsub}
+            onChange={() => onToggleHardsub()}
             aria-label={`انتخاب ${item.videoFileName} برای هاردساب`}
           />
         )}
 
         {identity ? (
-          <span className="flex w-16 shrink-0 justify-center rounded-md bg-surface-2 px-1.5 py-1 text-center text-[11px] font-semibold text-ink-2">
+          <span className="flex w-14 shrink-0 justify-center rounded-md bg-surface-2 px-1.5 py-1 text-center text-[11px] font-semibold text-ink-2 sm:w-16">
             {episodeLabel(identity)}
           </span>
         ) : (
@@ -362,7 +363,7 @@ function ResultRow({
         </span>
 
         <span
-          className={`max-w-44 shrink-0 truncate rounded-md px-2.5 py-1 text-[11px] ${CHIP[state.tone]}`}
+          className={`max-w-24 shrink-0 truncate rounded-md px-2 py-1 text-[11px] sm:max-w-44 sm:px-2.5 ${CHIP[state.tone]}`}
           title={state.label}
         >
           {state.label}
@@ -412,7 +413,7 @@ function ResultRow({
       </summary>
 
       {recovery.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-line/40 bg-amber-500/5 px-5 py-2.5 ps-12">
+        <div className="flex flex-wrap items-center gap-2 border-t border-line/40 bg-amber-500/5 px-4 py-2.5 ps-7 sm:px-5 sm:ps-12">
           <p className="min-w-0 flex-1 text-[11px] leading-5 text-ink-2">
             {item.recovery?.message}
           </p>
@@ -449,7 +450,7 @@ function ResultRow({
       {message && (
         <div
           role={message.tone === "danger" ? "alert" : "status"}
-          className={`border-t px-5 py-2 text-[11px] leading-5 ps-12 ${
+          className={`border-t px-4 py-2 text-[11px] leading-5 ps-7 sm:px-5 sm:ps-12 ${
             message.tone === "danger"
               ? "border-red-500/20 bg-red-500/5 text-red-300"
               : "border-line/40 bg-surface-2/30 text-ink-2"
@@ -460,7 +461,7 @@ function ResultRow({
       )}
 
       {hasDetails && (
-        <div className="space-y-2 border-t border-line/40 bg-surface-2/20 px-5 py-3 ps-12">
+        <div className="space-y-2 border-t border-line/40 bg-surface-2/20 px-4 py-3 ps-7 sm:px-5 sm:ps-12">
           <div className="flex flex-wrap gap-1.5">
             {locationPath && (
               <Button

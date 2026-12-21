@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PipelineItemSnapshot } from "../../types/pipeline";
 import { ResultsList } from "./ResultsList";
@@ -60,6 +61,51 @@ function renderList(items: PipelineItemSnapshot[], runActive = false) {
 
 const synced = (path: string, output: string) =>
   item(path, { outcome: { kind: "synced", outputPath: output } });
+
+function episodeItems(count: number): PipelineItemSnapshot[] {
+  return Array.from({ length: count }, (_, index) => {
+    const episode = String(index + 1).padStart(2, "0");
+    const path = `C:\\Media\\Show.S01E${episode}.mkv`;
+    return synced(path, `C:\\Media\\Show.S01E${episode}.fa.synced.srt`);
+  });
+}
+
+/** پوشش کنترل‌شدهٔ انتخاب — دقیقاً مثل PipelinePanel، تا حالت checked واقعی تست شود. */
+function SelectionHarness({
+  items,
+  runId = "run-selection",
+}: {
+  items: PipelineItemSnapshot[];
+  runId?: string;
+}) {
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  return (
+    <>
+      <ResultsList
+        items={items}
+        runId={runId}
+        runActive={false}
+        hardsubSelectMode
+        checked={checked}
+        onToggleHardsub={(path) =>
+          setChecked((previous) => {
+            const next = new Set(previous);
+            if (next.has(path)) next.delete(path);
+            else next.add(path);
+            return next;
+          })
+        }
+        onRequestHardsub={vi.fn()}
+        onImport={vi.fn()}
+        onRedo={vi.fn()}
+        redoBusy={new Set()}
+        onRetry={vi.fn()}
+        retryBusy={new Set()}
+      />
+      <output data-testid="checked-paths">{[...checked].sort().join("|")}</output>
+    </>
+  );
+}
 
 describe("ResultsList", () => {
   beforeEach(() => {
@@ -301,6 +347,108 @@ describe("ResultsList", () => {
     fireEvent.click(retryButtons[0]);
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(onRetry).toHaveBeenCalledWith("C:\\Media\\Broken.mkv");
+  });
+
+  it("selects only the exact lower episode after expanding and keeps it across list updates", () => {
+    const items = episodeItems(8);
+    const { rerender } = render(<SelectionHarness items={items} />);
+
+    expect(
+      screen.queryByLabelText("انتخاب Show.S01E07.mkv برای هاردساب"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("نمایش بیشتر"));
+
+    const e07 = screen.getByLabelText("انتخاب Show.S01E07.mkv برای هاردساب");
+    fireEvent.click(e07);
+    expect(e07).toBeChecked();
+    expect(
+      screen.getByLabelText("انتخاب Show.S01E06.mkv برای هاردساب"),
+    ).not.toBeChecked();
+    expect(
+      screen.getByLabelText("انتخاب Show.S01E08.mkv برای هاردساب"),
+    ).not.toBeChecked();
+    expect(screen.getByTestId("checked-paths")).toHaveTextContent(
+      "C:\\Media\\Show.S01E07.mkv",
+    );
+
+    // انتخاب مستقل یک قسمت بالاتر — فقط همان اضافه می‌شود.
+    fireEvent.click(
+      screen.getByLabelText("انتخاب Show.S01E02.mkv برای هاردساب"),
+    );
+    expect(screen.getByTestId("checked-paths")).toHaveTextContent(
+      "C:\\Media\\Show.S01E02.mkv|C:\\Media\\Show.S01E07.mkv",
+    );
+
+    // به‌روزرسانی نتایج/ترتیب ورودی: انتخاب باید روی همان videoPath بماند.
+    const updated = [...items].reverse().map((entry) => ({
+      ...entry,
+      outcome: {
+        kind: "softSubbed" as const,
+        videoPath: entry.videoPath,
+      },
+    }));
+    rerender(<SelectionHarness items={updated} />);
+    expect(
+      screen.getByLabelText("انتخاب Show.S01E07.mkv برای هاردساب"),
+    ).toBeChecked();
+    expect(
+      screen.getByLabelText("انتخاب Show.S01E02.mkv برای هاردساب"),
+    ).toBeChecked();
+    expect(
+      screen.getByLabelText("انتخاب Show.S01E03.mkv برای هاردساب"),
+    ).not.toBeChecked();
+    expect(screen.getByTestId("checked-paths")).toHaveTextContent(
+      "C:\\Media\\Show.S01E02.mkv|C:\\Media\\Show.S01E07.mkv",
+    );
+
+    // برداشتن تیک یک ردیف فقط همان ردیف را عوض می‌کند.
+    fireEvent.click(
+      screen.getByLabelText("انتخاب Show.S01E07.mkv برای هاردساب"),
+    );
+    expect(screen.getByTestId("checked-paths")).toHaveTextContent(
+      "C:\\Media\\Show.S01E02.mkv",
+    );
+  });
+
+  it("never toggles selection from play, subtitle, or row expansion actions", async () => {
+    render(<SelectionHarness items={episodeItems(3)} />);
+
+    const e02 = screen.getByLabelText("انتخاب Show.S01E02.mkv برای هاردساب");
+    fireEvent.click(e02);
+    expect(e02).toBeChecked();
+    const row = e02.closest("details");
+    expect(row).not.toBeNull();
+
+    fireEvent.click(within(row!).getByRole("button", { name: "پخش" }));
+    expect(e02).toBeChecked();
+    expect(screen.getByTestId("checked-paths")).toHaveTextContent(
+      "C:\\Media\\Show.S01E02.mkv",
+    );
+
+    fireEvent.click(within(row!).getByRole("button", { name: "زیرنویس" }));
+    await waitFor(() =>
+      expect(mocks.revealInStorage).toHaveBeenCalledWith(
+        "C:\\Media\\Show.S01E02.fa.synced.srt",
+      ),
+    );
+    expect(e02).toBeChecked();
+    expect(screen.getByTestId("checked-paths")).toHaveTextContent(
+      "C:\\Media\\Show.S01E02.mkv",
+    );
+
+    fireEvent.click(within(row!).getByText("Show.S01E02.mkv"));
+    expect(e02).toBeChecked();
+    expect(screen.getByTestId("checked-paths")).toHaveTextContent(
+      "C:\\Media\\Show.S01E02.mkv",
+    );
+
+    const e03 = screen.getByLabelText("انتخاب Show.S01E03.mkv برای هاردساب");
+    fireEvent.click(e03);
+    expect(e02).toBeChecked();
+    expect(e03).toBeChecked();
+    expect(screen.getByTestId("checked-paths")).toHaveTextContent(
+      "C:\\Media\\Show.S01E02.mkv|C:\\Media\\Show.S01E03.mkv",
+    );
   });
 
   it("makes an extracted subtitle available after SoftSub extraction", async () => {

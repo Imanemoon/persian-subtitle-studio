@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SubtitleImportItem, SubtitleImportResult } from "../../lib/api";
 import type { MediaIdentity, MediaPoster } from "../../types/metadata";
@@ -307,8 +307,9 @@ describe("PipelinePanel processing list", () => {
     expect(elapsed).toHaveTextContent("1.2 ثانیه");
   });
 
-  it("shows live elapsed time beside progress while running", () => {
+  it("removes live elapsed time while running but keeps real stage ETA", () => {
     mocks.runActive = true;
+    mocks.etaSeconds = 240;
     mocks.snapshot = {
       seq: 1,
       runId: "run-elapsed",
@@ -324,9 +325,193 @@ describe("PipelinePanel processing list", () => {
       message: "",
     };
     render(<PipelinePanel onNavigate={vi.fn()} />);
-    const elapsed = screen.getByTestId("elapsed-time");
-    expect(elapsed).toHaveTextContent("زمان سپری‌شده");
-    expect(elapsed).toHaveTextContent("1 دقیقه و 5 ثانیه");
+
+    expect(screen.queryByTestId("elapsed-time")).not.toBeInTheDocument();
+    expect(screen.queryByText("زمان سپری‌شده")).not.toBeInTheDocument();
+    expect(screen.queryByText(/1 دقیقه و 5 ثانیه/)).not.toBeInTheDocument();
+    expect(screen.getByText("4 دقیقه")).toBeInTheDocument();
+    expect(screen.getByText("زمان تقریبی")).toBeInTheDocument();
+  });
+
+  it("shows concise final durations for completed, failed, and cancelled runs", () => {
+    const items = [
+      baseItem({
+        videoPath: "C:\\Media\\Timed.mkv",
+        videoFileName: "Timed.mkv",
+        outcome: { kind: "failed", reason: "خطای تست" },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = {
+      ...makeSummary(items),
+      status: "completed",
+      durationMs: 120_000,
+    };
+    const { rerender } = render(<PipelinePanel onNavigate={vi.fn()} />);
+    expect(screen.getAllByTestId("elapsed-final")).toHaveLength(1);
+    expect(screen.getByTestId("elapsed-final")).toHaveTextContent(
+      "زمان کل: 2 دقیقه",
+    );
+    expect(screen.getByTestId("elapsed-final")).not.toHaveTextContent(
+      "ثانیه",
+    );
+
+    mocks.summary = {
+      ...makeSummary(items),
+      status: "failed",
+      durationMs: 135_000,
+    };
+    rerender(<PipelinePanel onNavigate={vi.fn()} />);
+    expect(screen.getByTestId("elapsed-final")).toHaveTextContent(
+      "زمان کل: 2 دقیقه و 15 ثانیه",
+    );
+    expect(screen.getByTestId("elapsed-final")).not.toHaveTextContent(
+      "متوقف شد",
+    );
+
+    mocks.summary = {
+      ...makeSummary(items),
+      status: "completed",
+      durationMs: 45_000,
+    };
+    rerender(<PipelinePanel onNavigate={vi.fn()} />);
+    expect(screen.getByTestId("elapsed-final")).toHaveTextContent(
+      "زمان کل: 45 ثانیه",
+    );
+  });
+
+  it("shows the final duration once even when a run produced no items", () => {
+    mocks.items = [];
+    mocks.summary = {
+      ...makeSummary([]),
+      durationMs: 90_000,
+    };
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    expect(screen.getByText("نتیجه‌ای برای نمایش نیست")).toBeInTheDocument();
+    expect(screen.getAllByTestId("elapsed-final")).toHaveLength(1);
+    expect(screen.getByTestId("elapsed-final")).toHaveTextContent(
+      "زمان کل: 1 دقیقه و 30 ثانیه",
+    );
+  });
+
+  it("uses a wider responsive two-column layout with a readable sticky poster panel", async () => {
+    const videoPath = "C:\\Media\\Kanata\\Kanata.no.Astra.S01E01.mkv";
+    const items = [
+      baseItem({
+        videoPath,
+        videoFileName: "Kanata.no.Astra.S01E01.mkv",
+        outcome: { kind: "skipped", reason: "زیرنویس پیدا نشد" },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    mocks.detectMediaIdentity.mockResolvedValue({
+      title: "Kanata no Astra",
+      kind: "series",
+      season: 1,
+      episodeCount: 1,
+      episodeMin: 1,
+      episodeMax: 1,
+      titleSource: "filename",
+    });
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    const layout = screen.getByTestId("pipeline-layout");
+    expect(layout).toHaveClass("flex-col", "lg:flex-row", "lg:gap-6");
+    const card = await screen.findByTestId("media-identity-card");
+    expect(card).toHaveClass(
+      "w-full",
+      "max-w-[220px]",
+      "self-center",
+      "lg:sticky",
+      "lg:w-56",
+      "xl:w-60",
+    );
+    expect(card).toHaveAttribute("aria-label", "عنوان و پوستر");
+    expect(card.nextElementSibling).toHaveClass("min-w-0", "flex-1");
+    expect(screen.getByRole("button", { name: "بازگشت" })).toBeInTheDocument();
+  });
+
+  it("select-all, deselect-all, and individual lower-episode selection stay exact across updates", () => {
+    const episodes = Array.from({ length: 7 }, (_, index) => {
+      const ep = String(index + 1).padStart(2, "0");
+      const path = `C:\\Media\\Show.S01E${ep}.mkv`;
+      return baseItem({
+        videoPath: path,
+        videoFileName: `Show.S01E${ep}.mkv`,
+        outcome: {
+          kind: "synced",
+          outputPath: `C:\\Media\\Show.S01E${ep}.fa.synced.srt`,
+        },
+      });
+    });
+    mocks.items = episodes;
+    mocks.summary = makeSummary(episodes);
+    const { rerender } = render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    const groupTools = screen.getByText("ابزارهای گروهی").closest("details");
+    expect(groupTools).not.toBeNull();
+    groupTools!.open = true;
+    fireEvent.click(
+      screen.getByRole("button", { name: "انتخاب برای هاردساب" }),
+    );
+    expect(screen.getByText("0 مورد انتخاب شده")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("نمایش بیشتر"));
+    const e07 = screen.getByLabelText("انتخاب Show.S01E07.mkv برای هاردساب");
+    fireEvent.click(e07);
+    expect(e07).toBeChecked();
+    expect(screen.getByText("1 مورد انتخاب شده")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("انتخاب Show.S01E06.mkv برای هاردساب"),
+    ).not.toBeChecked();
+    expect(
+      screen.getByLabelText("انتخاب Show.S01E05.mkv برای هاردساب"),
+    ).not.toBeChecked();
+
+    // کلیک روی پخش/زیرنویس/بازکردن جزئیات نباید انتخاب را عوض کند.
+    const row = e07.closest("details")!;
+    fireEvent.click(within(row).getByRole("button", { name: "پخش" }));
+    fireEvent.click(within(row).getByRole("button", { name: "زیرنویس" }));
+    fireEvent.click(within(row).getByText("Show.S01E07.mkv"));
+    expect(e07).toBeChecked();
+    expect(screen.getByText("1 مورد انتخاب شده")).toBeInTheDocument();
+
+    // به‌روزرسانی آیتم‌ها با همان runId — انتخاب همان قسمت حفظ می‌شود.
+    const updated = episodes.map((entry) => ({
+      ...entry,
+      outcome: { kind: "softSubbed" as const, videoPath: entry.videoPath },
+    }));
+    mocks.items = [...updated].reverse();
+    mocks.summary = makeSummary(updated);
+    rerender(<PipelinePanel onNavigate={vi.fn()} />);
+    expect(
+      screen.getByLabelText("انتخاب Show.S01E07.mkv برای هاردساب"),
+    ).toBeChecked();
+    expect(screen.getByText("1 مورد انتخاب شده")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("انتخاب Show.S01E01.mkv برای هاردساب"),
+    ).not.toBeChecked();
+
+    const selectAll = screen.getByRole("checkbox", { name: "انتخاب همه" });
+    fireEvent.click(selectAll);
+    expect(selectAll).toBeChecked();
+    expect(screen.getByText("7 مورد انتخاب شده")).toBeInTheDocument();
+    for (const box of screen.getAllByRole("checkbox", {
+      name: /برای هاردساب$/,
+    })) {
+      expect(box).toBeChecked();
+    }
+
+    fireEvent.click(selectAll);
+    expect(selectAll).not.toBeChecked();
+    expect(screen.getByText("0 مورد انتخاب شده")).toBeInTheDocument();
+    for (const box of screen.getAllByRole("checkbox", {
+      name: /برای هاردساب$/,
+    })) {
+      expect(box).not.toBeChecked();
+    }
   });
 
   it("keeps the final elapsed time when the run is stopped", () => {

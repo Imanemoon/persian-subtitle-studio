@@ -61,10 +61,10 @@ export function MediaIdentityCard({
   return (
     <aside
       data-testid="media-identity-card"
-      className="w-full shrink-0 lg:w-52"
+      className="w-full max-w-[220px] shrink-0 self-center lg:sticky lg:top-4 lg:w-56 lg:max-w-none lg:self-start xl:w-60"
       aria-label="عنوان و پوستر"
     >
-      <Card className="space-y-3 p-3">
+      <Card className="space-y-3 p-3 sm:p-3.5">
         <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg border border-line bg-surface-2">
           {showImage && imageUrl ? (
             <img
@@ -105,14 +105,14 @@ export function MediaIdentityCard({
           )}
         </div>
         <div className="min-w-0 space-y-1 text-center">
-          <div className="text-[10px] font-medium text-accent-strong/90">
+          <div className="text-[11px] font-medium text-accent-strong/90">
             {kindLabel}
           </div>
           <h2
             data-testid="media-title"
             dir="auto"
             title={identity.title}
-            className="line-clamp-2 break-words text-sm font-bold leading-6 text-ink-1"
+            className="line-clamp-2 break-words text-[15px] font-bold leading-6 text-ink-1"
           >
             {identity.title}
           </h2>
@@ -120,7 +120,7 @@ export function MediaIdentityCard({
             <p
               data-testid="media-meta"
               dir="auto"
-              className="truncate text-[10px] text-ink-3"
+              className="truncate text-[11px] text-ink-3"
               title={metaParts.join(" · ")}
             >
               {metaParts.join(" · ")}
@@ -130,7 +130,7 @@ export function MediaIdentityCard({
             <p
               data-testid="media-poster-fallback-message"
               title={fallbackMessage}
-              className="line-clamp-2 text-[9px] leading-4 text-ink-3/80"
+              className="line-clamp-3 text-[10px] leading-4 text-ink-3/80"
             >
               {fallbackMessage}
             </p>
