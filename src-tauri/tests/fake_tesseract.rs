@@ -15,10 +15,19 @@ fn main() {
     let image = PathBuf::from(&args[1]);
     let output_base = PathBuf::from(&args[2]);
     record_invocation(&image);
-    let mode = fs::read_to_string(exe_dir().join(".fake_tesseract_mode"))
+    let mut mode = fs::read_to_string(exe_dir().join(".fake_tesseract_mode"))
         .unwrap_or_else(|_| "persian".into())
         .trim()
         .to_string();
+    if mode == "mixed-group" {
+        // First two detected videos positive, third uncertain/negative, later positive.
+        let workspace_index = workspace_index(&image, &exe_dir());
+        mode = if workspace_index == 2 {
+            "none".into()
+        } else {
+            "persian".into()
+        };
+    }
 
     if mode == "fail" {
         std::process::exit(3);
@@ -88,6 +97,65 @@ fn main() {
         ));
     }
     let _ = fs::write(output_base.with_extension("tsv"), tsv);
+}
+
+fn workspace_index(image: &Path, exe_dir: &Path) -> usize {
+    use std::io::Write;
+    let Some(parent) = image.parent() else {
+        return 0;
+    };
+    let Some(name) = parent.file_name().and_then(|n| n.to_str()) else {
+        return 0;
+    };
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let state_dir = exe_dir.join(".fake_tesseract_seen");
+    let _ = fs::create_dir_all(&state_dir);
+    let marker = state_dir.join(&safe);
+    if let Ok(text) = fs::read_to_string(&marker) {
+        if let Ok(index) = text.trim().parse::<usize>() {
+            return index;
+        }
+    }
+    let lock = state_dir.join(".lock");
+    for _ in 0..2000 {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+        {
+            Ok(mut handle) => {
+                let _ = handle.write_all(b"1");
+                let _ = handle.flush();
+                drop(handle);
+                if let Ok(text) = fs::read_to_string(&marker) {
+                    if let Ok(index) = text.trim().parse::<usize>() {
+                        let _ = fs::remove_file(&lock);
+                        return index;
+                    }
+                }
+                let counter_path = state_dir.join(".counter");
+                let next = fs::read_to_string(&counter_path)
+                    .ok()
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let _ = fs::write(&marker, next.to_string());
+                let _ = fs::write(&counter_path, (next + 1).to_string());
+                let _ = fs::remove_file(&lock);
+                return next;
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
+    0
 }
 
 fn exe_dir() -> PathBuf {

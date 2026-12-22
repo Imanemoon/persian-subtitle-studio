@@ -32,10 +32,36 @@ export function Header({
   onNavigate: (page: PageId) => void;
   page: PageId;
 }) {
-  const { state, checking, actionError, manualCheck, openReleasePage } = useUpdater();
+  const {
+    state,
+    checking,
+    actionError,
+    manualCheck,
+    openReleasePage,
+    promptOpen,
+    openPrompt,
+    dismissPrompt,
+    installState,
+    installError,
+    startInstall,
+    cancelInstall,
+  } = useUpdater();
   const { focus, setFocus } = useTaskFocus();
-  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [manualUpdateOpen, setManualUpdateOpen] = useState(false);
   const updateAvailable = state?.status === "updateAvailable";
+  const updateModalOpen = Boolean(promptOpen) || manualUpdateOpen;
+  const closeUpdateModal = () => {
+    setManualUpdateOpen(false);
+    dismissPrompt?.();
+  };
+  const laterUpdate = () => {
+    setManualUpdateOpen(false);
+    (dismissPrompt ?? closeUpdateModal)();
+  };
+  const openUpdate = () => {
+    setManualUpdateOpen(true);
+    openPrompt?.();
+  };
 
   /**
    * از هر صفحه‌ای به Home برمی‌گردد. اگر کاربر همین حالا داخل نمای یک تسک
@@ -64,7 +90,7 @@ export function Header({
           <button
             title="نسخهٔ جدید SubSync Studio موجود است"
             aria-label="نسخهٔ جدید SubSync Studio موجود است"
-            onClick={() => setUpdateModalOpen(true)}
+            onClick={openUpdate}
             className="relative flex size-9 items-center justify-center rounded-lg text-amber-400 transition-colors hover:bg-surface-2"
           >
             <ArrowUpCircle className="size-4.5" aria-hidden />
@@ -98,9 +124,14 @@ export function Header({
         state={state}
         checking={checking}
         actionError={actionError}
+        installState={installState}
+        installError={installError}
         onManualCheck={() => void manualCheck()}
         onOpenReleasePage={() => void openReleasePage()}
-        onClose={() => setUpdateModalOpen(false)}
+        onInstallNow={() => void (startInstall ?? (async () => {}))()}
+        onCancelInstall={() => void (cancelInstall ?? (async () => {}))()}
+        onLater={laterUpdate}
+        onClose={closeUpdateModal}
       />
     </header>
   );

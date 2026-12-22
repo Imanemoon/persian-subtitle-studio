@@ -101,7 +101,7 @@ describe("SubtitlePreviewPlayer", () => {
       previewContainer: "mp4",
       remuxed: true,
       audioInPreview: true,
-      notice: "برای پیش‌نمایش با stream-copy موقت منتقل شد.",
+      notice: "برای پیش‌نمایش موقتاً به MP4 منتقل شد.",
     });
     mocks.buildSubtitlePreviewAss.mockImplementation(
       async (
@@ -140,6 +140,147 @@ describe("SubtitlePreviewPlayer", () => {
     HTMLMediaElement.prototype.load = originalLoad;
   });
 
+  async function markVideoReady(video: HTMLVideoElement) {
+    await waitFor(() => expect(video.getAttribute("src")).toBeTruthy());
+    Object.defineProperty(video, "videoWidth", {
+      configurable: true,
+      value: 1280,
+    });
+    Object.defineProperty(video, "videoHeight", {
+      configurable: true,
+      value: 720,
+    });
+    Object.defineProperty(video, "readyState", {
+      configurable: true,
+      value: 2,
+    });
+    fireEvent.loadedMetadata(video);
+    fireEvent.loadedData(video);
+  }
+
+  it("shows a loading state until the first video frame is ready and never exposes a silent black stage", async () => {
+    const deferred: { resolve?: (info: Record<string, unknown>) => void } = {};
+    const info = {
+      playable: true,
+      token: "m-token-1",
+      videoFileName: "Show.S01E01.mkv",
+      videoCodec: "h264",
+      audioCodec: "aac",
+      previewContainer: "mp4",
+      remuxed: true,
+      audioInPreview: true,
+      notice: null,
+    };
+    mocks.preparePreviewMedia.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    render(
+      <SubtitlePreviewPlayer
+        videoPath={"C:\\Media\\Show.S01E01.mkv"}
+        subtitlePath={null}
+        appearance={APPEARANCE}
+        onOpenExternal={vi.fn()}
+      />,
+    );
+    expect(await screen.findByTestId("preview-loading")).toHaveTextContent(
+      "در حال آماده‌سازی پیش‌نمایش ویدیو…",
+    );
+    expect(mocks.preparePreviewMedia).toHaveBeenCalledWith(
+      "C:\\Media\\Show.S01E01.mkv",
+    );
+    expect(screen.queryByTestId("preview-error")).not.toBeInTheDocument();
+    deferred.resolve?.(info);
+    const video = screen.getByTestId("preview-video") as HTMLVideoElement;
+    expect(await screen.findByTestId("preview-video-loading")).toHaveTextContent(
+      "در حال بارگذاری تصویر ویدیو…",
+    );
+    await markVideoReady(video);
+    await waitFor(() =>
+      expect(screen.queryByTestId("preview-video-loading")).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId("preview-error")).not.toBeInTheDocument();
+  });
+
+  it("shows an actionable fallback when the video element cannot play the stream", async () => {
+    const onOpenExternal = vi.fn();
+    render(
+      <SubtitlePreviewPlayer
+        videoPath={"C:\\Media\\Show.S01E01.mkv"}
+        subtitlePath={null}
+        appearance={APPEARANCE}
+        onOpenExternal={onOpenExternal}
+      />,
+    );
+    const video = screen.getByTestId("preview-video") as HTMLVideoElement;
+    await waitFor(() => expect(video.getAttribute("src")).toBeTruthy());
+    fireEvent.error(video);
+    expect(await screen.findByTestId("preview-error")).toHaveTextContent(
+      "پخش‌کنندهٔ بیرونی",
+    );
+    expect(screen.queryByTestId("preview-video-loading")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("preview-external-fallback"));
+    expect(onOpenExternal).toHaveBeenCalledTimes(1);
+    expect(mocks.instances).toHaveLength(0);
+  });
+
+  it("detaches the video source before releasing its preview token on unmount", async () => {
+    const order: string[] = [];
+    mocks.releasePreviewMedia.mockImplementationOnce(async () => {
+      const video = document.querySelector("video");
+      order.push(`release:src=${video?.getAttribute("src") ?? "none"}`);
+      return true;
+    });
+    const { unmount } = render(
+      <SubtitlePreviewPlayer
+        videoPath={"C:\\Media\\Show.S01E01.mkv"}
+        subtitlePath={null}
+        appearance={APPEARANCE}
+      />,
+    );
+    await waitFor(() =>
+      expect(
+        (screen.getByTestId("preview-video") as HTMLVideoElement).getAttribute("src"),
+      ).toBeTruthy(),
+    );
+    unmount();
+    await waitFor(() =>
+      expect(mocks.releasePreviewMedia).toHaveBeenCalledWith("m-token-1"),
+    );
+    expect(order[0]).toBe("release:src=none");
+  });
+
+  it("releases a token that arrives after the modal was already closed", async () => {
+    const deferred: { resolve?: (info: Record<string, unknown>) => void } = {};
+    mocks.preparePreviewMedia.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+    const { unmount } = render(
+      <SubtitlePreviewPlayer
+        videoPath={"C:\\Media\\Show.S01E01.mkv"}
+        subtitlePath={null}
+        appearance={APPEARANCE}
+      />,
+    );
+    expect(screen.getByTestId("preview-loading")).toBeInTheDocument();
+    unmount();
+    deferred.resolve?.({
+      playable: true,
+      token: "late-token",
+      videoFileName: "Show.S01E01.mkv",
+      remuxed: true,
+      audioInPreview: true,
+    });
+    await waitFor(() =>
+      expect(mocks.releasePreviewMedia).toHaveBeenCalledWith("late-token"),
+    );
+  });
+
   it("loads video and ASS, initializes one JASSUB, updates track on style changes and cleans everything on unmount", async () => {
     const onOpenExternal = vi.fn();
     const { rerender, unmount } = render(
@@ -151,9 +292,6 @@ describe("SubtitlePreviewPlayer", () => {
       />,
     );
 
-    expect(await screen.findByTestId("preview-loading")).toHaveTextContent(
-      "در حال آماده‌سازی",
-    );
     await waitFor(() =>
       expect(mocks.preparePreviewMedia).toHaveBeenCalledWith(
         "C:\\Media\\Show.S01E01.mkv",
@@ -166,6 +304,9 @@ describe("SubtitlePreviewPlayer", () => {
         APPEARANCE,
       ),
     );
+    await markVideoReady(
+      screen.getByTestId("preview-video") as HTMLVideoElement,
+    );
     await waitFor(() => expect(mocks.instances).toHaveLength(1));
     const instance = mocks.instances[0];
     expect(instance.options.queryFonts).toBe(false);
@@ -177,7 +318,7 @@ describe("SubtitlePreviewPlayer", () => {
     expect(instance.options.wasmUrl).toBe("/jassub/jassub-worker.wasm");
     await waitFor(() =>
       expect(screen.getByTestId("preview-notice")).toHaveTextContent(
-        "stream-copy",
+        "MP4",
       ),
     );
     await waitFor(() =>
@@ -215,15 +356,15 @@ describe("SubtitlePreviewPlayer", () => {
     expect(mocks.instances).toHaveLength(1);
 
     unmount();
-    await waitFor(() =>
-      expect(mocks.releasePreviewMedia).toHaveBeenCalledWith("m-token-1"),
-    );
-    await waitFor(() => expect(instance.destroy).toHaveBeenCalledTimes(1));
     expect(
       (document.querySelector("video") as HTMLVideoElement | null)?.getAttribute(
         "src",
       ) ?? null,
     ).toBeNull();
+    await waitFor(() =>
+      expect(mocks.releasePreviewMedia).toHaveBeenCalledWith("m-token-1"),
+    );
+    await waitFor(() => expect(instance.destroy).toHaveBeenCalledTimes(1));
   });
 
   it("supports play/pause, seek, time display and mute controls", async () => {
@@ -234,8 +375,11 @@ describe("SubtitlePreviewPlayer", () => {
         appearance={APPEARANCE}
       />,
     );
-    await waitFor(() => expect(mocks.instances).toHaveLength(1));
     const video = screen.getByTestId("preview-video") as HTMLVideoElement;
+    await markVideoReady(video);
+    await waitFor(() =>
+      expect(screen.queryByTestId("preview-video-loading")).not.toBeInTheDocument(),
+    );
     Object.defineProperty(video, "duration", {
       configurable: true,
       value: 120,
@@ -288,7 +432,7 @@ describe("SubtitlePreviewPlayer", () => {
       audioCodec: "aac",
       remuxed: false,
       audioInPreview: false,
-      reason: "کدک ویدیوی HEVC در پیش‌نمایش داخلی WebView2 پشتیبانی نمی‌شود.",
+      reason: "کدک ویدیوی HEVC در پخش‌کنندهٔ داخلی پشتیبانی نمی‌شود.",
     });
     const onOpenExternal = vi.fn();
     render(
@@ -316,6 +460,9 @@ describe("SubtitlePreviewPlayer", () => {
         subtitlePath={null}
         appearance={{ ...APPEARANCE, fontName: "Missing Font" }}
       />,
+    );
+    await markVideoReady(
+      screen.getByTestId("preview-video") as HTMLVideoElement,
     );
     await waitFor(() => expect(mocks.instances).toHaveLength(1));
     const instance = mocks.instances[0];

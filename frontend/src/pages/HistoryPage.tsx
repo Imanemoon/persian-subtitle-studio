@@ -239,6 +239,15 @@ export function HistoryPage({ onNavigate }: { onNavigate: (page: PageId) => void
                     {entry.reason && (
                       <DetailRow label="دلیل">{entry.reason}</DetailRow>
                     )}
+                    {entry.hardsubProvenance && (
+                      <DetailRow label="شاهد هاردساب">
+                        {entry.hardsubProvenance === "group"
+                          ? "تأیید گروهی سه نمونهٔ مستقل"
+                          : entry.hardsubProvenance === "filename"
+                            ? "نشانهٔ نام فایل"
+                            : "تشخیص مستقل همین ویدیو"}
+                      </DetailRow>
+                    )}
                     {entry.failureStage && (
                       <DetailRow label="مرحله">
                         {PIPELINE_STAGE_LABELS[entry.failureStage as PipelineStage] ??

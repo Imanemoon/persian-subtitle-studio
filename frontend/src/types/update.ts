@@ -1,21 +1,42 @@
 /**
- * انواع بررسی به‌روزرسانی — قرینهٔ بک‌اند `src-tauri/src/update.rs`.
- * فقط اطلاع‌رسانی: هیچ دانلود/نصب خودکاری وجود ندارد.
+ * انواع به‌روزرسانی برنامه — قرینهٔ `src-tauri/src/update.rs`.
+ * اعداد و وضعیت‌ها فقط از بک‌اند می‌آیند.
  */
 
 export type UpdateStatus = "upToDate" | "updateAvailable" | "noReleases" | "failed";
+
+export interface UpdateInstallerAsset {
+  assetName: string;
+  downloadUrl: string;
+  checksumUrl: string;
+  sizeBytes?: number;
+}
 
 export interface UpdateState {
   currentVersion: string;
   status: UpdateStatus;
   latestVersion?: string;
-  /** پیوند صفحهٔ انتشار — همیشه از allowlist رسمی بک‌اند */
   releasePageUrl?: string;
-  /** زمان انتشار ریلیز (epoch ms) */
   publishedAtMs?: number;
-  /** یادداشت انتشار به‌صورت متن سادهٔ سقف‌دار — هرگز HTML نیست */
   releaseNotes?: string;
-  /** آخرین بررسی موفق (epoch ms) — شکست‌ها cooldown نمی‌سازند */
+  installer?: UpdateInstallerAsset;
   lastCheckedMs?: number;
   error?: string;
+}
+
+export type UpdateInstallStatus =
+  | "idle"
+  | "downloading"
+  | "verifying"
+  | "launching"
+  | "launched"
+  | "failed"
+  | "cancelled";
+
+export interface UpdateInstallState {
+  status: UpdateInstallStatus;
+  downloadedBytes: number;
+  totalBytes?: number;
+  percent: number;
+  message?: string;
 }

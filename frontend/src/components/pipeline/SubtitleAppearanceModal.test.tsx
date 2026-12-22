@@ -216,7 +216,7 @@ describe("SubtitleAppearanceModal", () => {
     renderModal();
     const preview = await screen.findByTestId("mock-preview-player");
     expect(screen.getByTestId("appearance-preview-caption")).toHaveTextContent(
-      "رندر واقعی ASS",
+      "پیش‌نمایش همان ویدیو",
     );
     expect(screen.getByTestId("bundled-font-status")).toHaveTextContent(
       "وزیرمتن",

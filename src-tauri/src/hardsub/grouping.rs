@@ -107,6 +107,26 @@ fn release_parts(file_name: &str) -> ReleaseParts {
     // گروه انتشار معمولاً آخرین بخش پس از خط تیره است؛ فقط وقتی که
     // خودِ آخرین توکن یک برچسب فنی نباشد و بخش پس از خط تیره شبیه گروه باشد.
     // (خط تیرهٔ داخلی WEB-DL/Blu-Ray نباید «DL» را گروه جا بزند.)
+    // گروه انتشار معمولاً با خط تیره چسبیده به توکن آخر می‌آید؛ اما برخی
+    // رلیزها (مثل Film2Media) نام گروه را با نقطه جدا می‌کنند. فقط وقتی
+    // نشانهٔ فنی/کیفیت در نام دیده شود توکن آخرِ غیرفنی را گروه می‌پذیریم.
+    let has_technical_marker = quality.is_some() || source.is_some() || codec.is_some();
+    if release_group.is_none() && has_technical_marker {
+        if let Some(last) = tokens.last() {
+            let candidate = last.trim();
+            let dot_attached = lower.ends_with(&format!(".{candidate}"))
+                || lower.ends_with(&format!("_{candidate}"));
+            if dot_attached
+                && !is_quality(candidate)
+                && !is_source(candidate)
+                && !is_codec(candidate)
+                && !is_placeholder_release_label(candidate)
+                && is_release_group(candidate)
+            {
+                release_group = Some(candidate.to_string());
+            }
+        }
+    }
     if let Some(last) = tokens.last() {
         if let Some((prefix, tail)) = last.rsplit_once('-') {
             let prefix = prefix.trim();
@@ -237,6 +257,13 @@ fn normalize_codec(token: &str) -> String {
     }
 }
 
+fn is_placeholder_release_label(candidate: &str) -> bool {
+    matches!(
+        candidate,
+        "group" | "release" | "repack" | "proper" | "internal" | "sample" | "unknown"
+    )
+}
+
 fn is_release_group(candidate: &str) -> bool {
     let len = candidate.chars().count();
     if !(2..=32).contains(&len) {
@@ -246,10 +273,35 @@ fn is_release_group(candidate: &str) -> bool {
         return false;
     }
     // برچسب‌های فنی/زبان/قسمت را گروه انتشار حساب نمی‌کنیم.
+    // زبانی/زیرنویس/برچسب‌های عمومی هرگز نام گروه انتشار نیستند.
     if is_quality(candidate)
         || is_source(candidate)
         || is_codec(candidate)
-        || matches!(candidate, "fa" | "farsi" | "persian" | "eng" | "english")
+        || matches!(
+            candidate,
+            "fa" | "farsi"
+                | "persian"
+                | "eng"
+                | "english"
+                | "sub"
+                | "subs"
+                | "subtitle"
+                | "subtitles"
+                | "softsub"
+                | "hardsub"
+                | "hardsubs"
+                | "dual"
+                | "multi"
+                | "dl"
+                | "video"
+        )
+    {
+        return false;
+    }
+    // کاندیدی مثل «x264-h264» ترکیب برچسب‌های فنی است، نه نام گروه.
+    if candidate
+        .split(['-', '_'])
+        .any(|part| !part.is_empty() && (is_quality(part) || is_source(part) || is_codec(part)))
     {
         return false;
     }
@@ -258,6 +310,8 @@ fn is_release_group(candidate: &str) -> bool {
         .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
 }
 
+/// سه نمونهٔ مستقل مثبت برای تأیید «گروه دارای هاردساب».
+pub const POSITIVE_GROUP_SAMPLES: u32 = 3;
 /// تعداد نمونه‌های قطعیِ منفیِ مستقل برای تأیید «گروه بدون هاردساب».
 pub const NEGATIVE_GROUP_SAMPLES: u32 = 3;
 
@@ -275,7 +329,7 @@ struct GroupStats {
 /// شمارش شواهد هر گروه برای تصمیم سطح گروه.
 ///
 /// دو تصمیم مستقل و محافظه‌کارانه:
-/// - **مثبت:** پس از **دو** تأیید مستقل OCR در یک گروه و تا وقتی هیچ نتیجهٔ
+/// - **مثبت:** پس از **سه** تأیید مستقل OCR در یک گروه و تا وقتی هیچ نتیجهٔ
 ///   غیرمثبت/خطایی در همان گروه ثبت نشده باشد، آیتم‌های بعدی بدون OCR با
 ///   provenance گروهی هاردساب می‌شوند.
 /// - **منفی:** پس از **سه** نمونهٔ قطعی منفی در یک گروه و نبود هیچ شاهد
@@ -318,11 +372,11 @@ impl GroupDecisionTracker {
         entry.disqualified = true;
     }
 
-    /// آیا این گروه به آستانهٔ تصمیم مثبت گروهی رسیده و متناقض نشده است؟
+    /// آیا این گروه سه تأیید مستقل بدون هیچ شاهد مخالف/مشکوک دارد؟
     pub fn can_use_group(&self, key: &GroupKey) -> bool {
         self.stats
             .get(key.as_str())
-            .map(|stats| stats.confirmed >= 2 && !stats.disqualified)
+            .map(|stats| stats.confirmed >= POSITIVE_GROUP_SAMPLES && !stats.disqualified)
             .unwrap_or(false)
     }
 
@@ -522,10 +576,52 @@ mod tests {
         assert!(release_signature("Show.S01E01.2160p.WEBRip.HEVC-GROUP.mkv").is_some());
         assert!(release_signature("Show S01E01 1080p BluRay x265 Group.mkv").is_none()); // بدون خط تیرهٔ گروه
         assert!(release_signature("Show.S01E01.1080p.BluRay.x265-GROUP.mkv").is_some());
+        // نام گروه با نقطه جدا (Overlord/Film2Media) نیز باید بخشی از امضای رلیز باشد.
+        let dotted = release_signature("Overlord.II.S02E01.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv")
+            .expect("dotted release group");
+        assert!(dotted.contains("grp=film2media"), "{dotted}");
+        assert!(release_signature("Show.S01E01.1080p.WEB-DL.Farsi.Sub.mkv").is_none());
+        assert!(release_signature("Show.S01E01.Film2Media.mkv").is_none());
     }
 
     #[test]
-    fn group_decision_requires_two_independent_positives_and_rejects_conflicts() {
+    fn overlord_roman_season_episodes_share_exact_group_key_across_naming() {
+        let ff = fp(1920, 1080, "h264");
+        let a = group_key(
+            Some("Overlord II"),
+            Some(2),
+            "Overlord.II.S02E01.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+            &ff,
+        )
+        .unwrap();
+        let b = group_key(
+            Some("Overlord II"),
+            Some(2),
+            "Overlord.II.S02E13.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+            &ff,
+        )
+        .unwrap();
+        assert_eq!(a, b);
+        let other_release = group_key(
+            Some("Overlord II"),
+            Some(2),
+            "Overlord.II.S02E01.1080p.WEB-DL.Farsi.Sub.OtherGroup.mkv",
+            &ff,
+        )
+        .unwrap();
+        assert_ne!(a, other_release);
+        let other_season = group_key(
+            Some("Overlord III"),
+            Some(3),
+            "Overlord.III.S03E01.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+            &ff,
+        )
+        .unwrap();
+        assert_ne!(a, other_season);
+    }
+
+    #[test]
+    fn group_decision_requires_three_independent_positives_and_rejects_conflicts() {
         let ff = fp(1920, 1080, "h264");
         let key = group_key(
             Some("Show"),
@@ -546,7 +642,12 @@ mod tests {
         tracker.record_confirmed(&key);
         assert!(!tracker.can_use_group(&key), "یک نمونه کافی نیست");
         tracker.record_confirmed(&key);
-        assert!(tracker.can_use_group(&key), "دو نمونهٔ مستقل کافی است");
+        assert!(
+            !tracker.can_use_group(&key),
+            "دو نمونه برای تصمیم مثبت گروهی کافی نیست"
+        );
+        tracker.record_confirmed(&key);
+        assert!(tracker.can_use_group(&key), "سه نمونهٔ مستقل کافی است");
         assert!(!tracker.can_use_group(&other), "گروه دیگر مستقل است");
 
         tracker.record_non_confirmed(&key);
@@ -559,6 +660,14 @@ mod tests {
             !tracker.can_use_group(&key),
             "تأیید بعدی تضاد را پاک نمی‌کند"
         );
+
+        // دو تأیید مثبت + یک شاهد نامطمئن: هیچ انتشار گروهی مجاز نیست.
+        let mut mixed = GroupDecisionTracker::new();
+        mixed.record_confirmed(&key);
+        mixed.record_confirmed(&key);
+        mixed.record_uncertain(&key);
+        mixed.record_confirmed(&key);
+        assert!(!mixed.can_use_group(&key));
     }
 
     #[test]
@@ -605,7 +714,7 @@ mod tests {
         );
         assert!(
             !with_positive.can_use_group(&key),
-            "تصمیم مثبت هم به دو تأیید بدون شاهد منفی نیاز دارد"
+            "تصمیم مثبت فراتر از دو تأیید و بدون شاهد منفی نیازمند سه نمونه است"
         );
     }
 }

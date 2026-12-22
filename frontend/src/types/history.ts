@@ -26,6 +26,8 @@ export interface HistoryEntry {
   reason?: string;
   outputPath?: string;
   offsetSeconds?: number;
+  /** شاهد هاردساب: ocr / group / filename */
+  hardsubProvenance?: "ocr" | "group" | "filename" | string;
   syncStrategy?: string;
   /** برچسب مرحلهٔ pipeline هنگام ثبت نتیجه — با PIPELINE_STAGE_LABELS خوانا می‌شود */
   failureStage?: string;

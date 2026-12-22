@@ -175,12 +175,12 @@ pub fn plan_preview_transport(
         let include_audio = audio.as_deref().is_none_or(is_mp4_audio_codec);
         let notice = if audio.is_some() && !include_audio {
             Some(format!(
-                "صدای این فایل با کدک {} در پیش‌نمایش داخلی WebView2 پخش نمی‌شود؛ ویدیو بدون صدا پیش‌نمایش داده می‌شود.",
+                "صدای این فایل با کدک {} در پخش‌کنندهٔ داخلی پخش نمی‌شود؛ ویدیو بدون صدا پیش‌نمایش داده می‌شود.",
                 codec_label(audio.as_deref())
             ))
         } else {
             Some(String::from(
-                "این فایل برای پیش‌نمایش داخلی بدون تغییر فایل اصلی و فقط با stream-copy موقت به MP4 منتقل شد.",
+                "این فایل برای پیش‌نمایش داخلی بدون تغییر فایل اصلی موقتاً به MP4 منتقل شد.",
             ))
         };
         PreviewTransport::Remux {
@@ -192,12 +192,12 @@ pub fn plan_preview_transport(
         let include_audio = audio.as_deref().is_none_or(is_webm_audio_codec);
         let notice = if audio.is_some() && !include_audio {
             Some(format!(
-                "صدای این فایل با کدک {} در پیش‌نمایش داخلی WebView2 پخش نمی‌شود؛ ویدیو بدون صدا پیش‌نمایش داده می‌شود.",
+                "صدای این فایل با کدک {} در پخش‌کنندهٔ داخلی پخش نمی‌شود؛ ویدیو بدون صدا پیش‌نمایش داده می‌شود.",
                 codec_label(audio.as_deref())
             ))
         } else {
             Some(String::from(
-                "این فایل برای پیش‌نمایش داخلی بدون تغییر فایل اصلی و فقط با stream-copy موقت به WebM منتقل شد.",
+                "این فایل برای پیش‌نمایش داخلی بدون تغییر فایل اصلی موقتاً به WebM منتقل شد.",
             ))
         };
         PreviewTransport::Remux {
@@ -208,7 +208,7 @@ pub fn plan_preview_transport(
     } else {
         PreviewTransport::Unsupported {
             reason: format!(
-                "کدک ویدیوی {} در پیش‌نمایش داخلی WebView2 پشتیبانی نمی‌شود؛ فایل اصلی دست‌نخورده است — از پخش‌کنندهٔ بیرونی استفاده کنید.",
+                "کدک ویدیوی {} در پخش‌کنندهٔ داخلی پشتیبانی نمی‌شود؛ فایل اصلی دست‌نخورده است — از پخش‌کنندهٔ بیرونی استفاده کنید.",
                 codec_label(Some(video))
             ),
         }
@@ -357,9 +357,7 @@ fn run_remux(
         } else {
             detail.join(" | ")
         };
-        return Err(format!(
-            "ساخت فایل موقت پیش‌نمایش (stream-copy) ناموفق بود: {detail}"
-        ));
+        return Err(format!("ساخت فایل موقت پیش‌نمایش ناموفق بود: {detail}"));
     }
     if !candidate.is_file() || fs::metadata(candidate).map(|meta| meta.len()).unwrap_or(0) == 0 {
         return Err(String::from(
@@ -370,15 +368,25 @@ fn run_remux(
 }
 
 fn cleanup_temp_dir(dir: &Path) {
-    if let Err(error) = temp_workspace::remove_owned_dir(dir, PREVIEW_TEMP_PREFIX) {
-        logging::warn(
-            "preview",
-            &format!(
-                "پاک‌سازی پوشهٔ موقت پیش‌نمایش ناموفق بود ({}): {error}",
-                dir.display()
-            ),
-        );
+    let mut last_error = String::new();
+    for attempt in 0..6 {
+        match temp_workspace::remove_owned_dir(dir, PREVIEW_TEMP_PREFIX) {
+            Ok(()) => return,
+            Err(error) => {
+                last_error = error;
+                if attempt < 5 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
     }
+    logging::warn(
+        "preview",
+        &format!(
+            "پاک‌سازی پوشهٔ موقت پیش‌نمایش ناموفق بود ({}): {last_error}",
+            dir.display()
+        ),
+    );
 }
 
 fn unplayable_info(
@@ -472,7 +480,7 @@ pub fn prepare_preview_media(
                 streams.video_codec,
                 streams.audio_codec,
                 String::from(
-                    "این فایل برای WebView2 نیاز به remux موقت دارد، اما FFmpeg در دسترس نیست؛ از پخش‌کنندهٔ بیرونی استفاده کنید.",
+                    "این فایل برای پیش‌نمایش داخلی به آماده‌سازی موقت نیاز دارد، اما FFmpeg در دسترس نیست؛ از پخش‌کنندهٔ بیرونی استفاده کنید.",
                 ),
             ));
         };
@@ -674,16 +682,15 @@ pub fn serve_protocol_request(
         }
     }
 
-    let entry = {
-        let media = lock_media();
-        media
-            .get(path)
-            .map(|entry| (entry.served_path.clone(), entry.content_type))
-    };
-    let Some((served_path, content_type)) = entry else {
+    // قفل رسانه تا پایان خواندن Range نگه داشته می‌شود تا آزادسازی/حذف پوشهٔ
+    // موقت هم‌زمان با درخواست در حال اجرا، فایل را از زیر دستور خارج نکند.
+    let media = lock_media();
+    let Some(entry) = media.get(path) else {
         return empty_response(404, &[]);
     };
-    let Ok(meta) = fs::metadata(&served_path) else {
+    let served_path = &entry.served_path;
+    let content_type = entry.content_type;
+    let Ok(meta) = fs::metadata(served_path) else {
         return empty_response(404, &[]);
     };
     let total = meta.len();
@@ -725,6 +732,7 @@ pub fn serve_protocol_request(
             .header("Content-Length", len.to_string())
             .header("Accept-Ranges", "bytes")
             .header("Access-Control-Allow-Origin", "*")
+            .header("X-Content-Type-Options", "nosniff")
             .header(
                 "Access-Control-Expose-Headers",
                 "Content-Range, Accept-Ranges, Content-Length",
@@ -737,7 +745,7 @@ pub fn serve_protocol_request(
             .body(Vec::new())
             .unwrap_or_else(|_| empty_response(500, &[]));
     }
-    let Ok(mut file) = File::open(&served_path) else {
+    let Ok(mut file) = File::open(served_path) else {
         return empty_response(404, &[]);
     };
     if file.seek(SeekFrom::Start(start)).is_err() {
@@ -753,6 +761,7 @@ pub fn serve_protocol_request(
         .header("Content-Length", bytes.len().to_string())
         .header("Accept-Ranges", "bytes")
         .header("Access-Control-Allow-Origin", "*")
+        .header("X-Content-Type-Options", "nosniff")
         .header(
             "Access-Control-Expose-Headers",
             "Content-Range, Accept-Ranges, Content-Length",
@@ -797,7 +806,7 @@ mod tests {
         let mkv = plan_preview_transport("mkv", Some("h264"), Some("aac"));
         assert!(mkv.playable && mkv.remuxed && mkv.include_audio);
         assert_eq!(mkv.container, Some("mp4"));
-        assert!(mkv.notice.unwrap().contains("stream-copy"));
+        assert!(mkv.notice.unwrap().contains("MP4"));
 
         // صدای ناسازگار → ویدیوی بی‌صدا با هشدار روشن، نه transcoding.
         let silent = plan_preview_transport("mkv", Some("h264"), Some("ac3"));

@@ -187,6 +187,87 @@ pub fn launch_chrome_with_query(query: &str) -> Result<InternetSearchOutcome, St
 }
 
 /// پاک‌سازی صفحه‌های جست‌وجوی قدیمی‌تر از یک روز — فقط فایل‌های همین قابلیت.
+/// باز کردن یک جست‌وجوی گوگل در مرورگر پیش‌فرض — یک لانچ، بدون scrape.
+///
+/// برای E2E قطعی، اگر `SUBSYNC_BROWSER_CAPTURE_FILE` تنظیم شده باشد URL
+/// درخواستی در آن ثبت می‌شود و مرورگر واقعی باز نمی‌شود (همان الگوی fixture).
+pub fn open_google_search(query: Option<&str>) -> Result<InternetSearchOutcome, String> {
+    let query = query.map(str::trim).unwrap_or("");
+    if query.chars().count() > 300 {
+        return Err("عبارت جست‌وجو بیش از حد طولانی است.".into());
+    }
+    if query.chars().any(|c| c.is_control()) {
+        return Err("عبارت جست‌وجو کاراکتر نامعتبر دارد.".into());
+    }
+    let url = if query.is_empty() {
+        "https://www.google.com/".to_string()
+    } else {
+        format!(
+            "https://www.google.com/search?q={}",
+            percent_encode_query(query)
+        )
+    };
+    if let Some(capture) = std::env::var_os("SUBSYNC_BROWSER_CAPTURE_FILE") {
+        let path = PathBuf::from(capture);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|error| format!("ثبت لانچ مرورگر ناموفق بود: {error}"))?;
+        use std::io::Write;
+        writeln!(file, "{url}").map_err(|error| format!("نوشتن لانچ مرورگر ناموفق بود: {error}"))?;
+        return Ok(InternetSearchOutcome {
+            query: query.to_string(),
+            launched: true,
+            message: "جست‌وجو در مرورگر باز شد.".into(),
+        });
+    }
+    let mut command = Command::new("cmd");
+    command.args(["/C", "start", "", &url]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    match command.spawn() {
+        Ok(_) => Ok(InternetSearchOutcome {
+            query: query.to_string(),
+            launched: true,
+            message: "جست‌وجو در مرورگر باز شد.".into(),
+        }),
+        Err(error) => {
+            let copied = copy_to_clipboard(if query.is_empty() {
+                "زیرنویس فارسی"
+            } else {
+                query
+            });
+            Ok(InternetSearchOutcome {
+                query: query.to_string(),
+                launched: false,
+                message: if copied {
+                    "مرورگر باز نشد؛ عبارت جست‌وجو کپی شد.".into()
+                } else {
+                    format!("مرورگر باز نشد ({error})؛ عبارت را دستی جست‌وجو کنید.")
+                },
+            })
+        }
+    }
+}
+
+fn percent_encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() * 3);
+    for byte in value.as_bytes() {
+        let ch = *byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 fn cleanup_stale_search_pages(dir: &Path) {
     const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
     let Ok(entries) = std::fs::read_dir(dir) else {

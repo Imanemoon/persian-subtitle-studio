@@ -4,6 +4,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::models::{ToolInfo, ToolStatus};
@@ -115,32 +116,78 @@ pub fn resolve_tool_path(id: &str, overrides: &ToolPathOverrides) -> Option<Path
 /// تشخیص همه ابزارها؛ ابتدا مسیر Override تنظیمات، سپس مسیرهای پیش‌فرض.
 pub fn detect_all(overrides: &ToolPathOverrides) -> Vec<ToolInfo> {
     let pv = path_var();
-    let by_id = |id: &str, probe: &[&str], usage_tolerant: bool| {
-        let override_path = match id {
-            "ffmpeg" => overrides.ffmpeg.as_deref(),
-            "ffprobe" => overrides.ffprobe.as_deref(),
-            "subsource" => overrides.subsource.as_deref(),
-            "sevenZip" => overrides.seven_zip.as_deref(),
-            "ffsubsync" => overrides.ffsubsync.as_deref(),
-            "tesseract" => overrides.tesseract.as_deref(),
-            _ => None,
-        };
-        detect(
-            id,
-            override_path,
-            &candidate_paths(id, pv.as_deref()),
-            probe,
-            usage_tolerant,
-        )
-    };
+    let results: Mutex<Vec<Option<ToolInfo>>> = Mutex::new((0..5).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for index in 0..5 {
+            let overrides = overrides.clone();
+            let pv = pv.clone();
+            let results = &results;
+            scope.spawn(move || {
+                let by_id = |id: &str, probe: &[&str], usage_tolerant: bool| {
+                    let override_path = match id {
+                        "ffmpeg" => overrides.ffmpeg.as_deref(),
+                        "ffprobe" => overrides.ffprobe.as_deref(),
+                        "subsource" => overrides.subsource.as_deref(),
+                        "sevenZip" => overrides.seven_zip.as_deref(),
+                        "ffsubsync" => overrides.ffsubsync.as_deref(),
+                        "tesseract" => overrides.tesseract.as_deref(),
+                        _ => None,
+                    };
+                    detect(
+                        id,
+                        override_path,
+                        &candidate_paths(id, pv.as_deref()),
+                        probe,
+                        usage_tolerant,
+                    )
+                };
+                let info = match index {
+                    0 => by_id("ffmpeg", &["-version"], false),
+                    1 => by_id("ffprobe", &["-version"], false),
+                    2 => by_id("sevenZip", &["i"], false),
+                    3 => by_id("subsource", &["--help"], true),
+                    _ => by_id("ffsubsync", &["--help"], true),
+                };
+                results.lock().unwrap_or_else(PoisonError::into_inner)[index] = Some(info);
+            });
+        }
+    });
+    results
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .into_iter()
+        .flatten()
+        .collect()
+}
 
-    vec![
-        by_id("ffmpeg", &["-version"], false),
-        by_id("ffprobe", &["-version"], false),
-        by_id("sevenZip", &["i"], false),
-        by_id("subsource", &["--help"], true),
-        by_id("ffsubsync", &["--help"], true),
-    ]
+struct ToolCacheEntry {
+    overrides: ToolPathOverrides,
+    checked_at: Instant,
+    results: Vec<ToolInfo>,
+}
+
+/// نسخهٔ کش‌شدهٔ تشخیص ابزارها برای مسیر startup/UI — چند فراخوانی هم‌زمان
+/// (initial load و SetupPage) یک بار probe می‌کنند و event loop را بلاک نمی‌کنند.
+pub fn detect_all_cached(overrides: &ToolPathOverrides) -> Vec<ToolInfo> {
+    static CACHE: OnceLock<Mutex<Option<ToolCacheEntry>>> = OnceLock::new();
+    const TTL: Duration = Duration::from_secs(3);
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = guard.as_ref() {
+            if entry.overrides == *overrides && entry.checked_at.elapsed() < TTL {
+                return entry.results.clone();
+            }
+        }
+    }
+    let results = detect_all(overrides);
+    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = Some(ToolCacheEntry {
+        overrides: overrides.clone(),
+        checked_at: Instant::now(),
+        results: results.clone(),
+    });
+    results
 }
 
 fn detect(

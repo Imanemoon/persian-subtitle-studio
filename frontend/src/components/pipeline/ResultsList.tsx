@@ -56,6 +56,7 @@ interface ResultsListProps {
   onRetry: (videoPath: string) => void;
   retryBusy: Set<string>;
   onAppearance?: (videoPath: string) => void;
+  onPlayInternal?: (videoPath: string) => void;
 }
 
 const CHIP: Record<ProcessingTone, string> = {
@@ -93,6 +94,7 @@ export function ResultsList({
   onRetry,
   retryBusy,
   onAppearance,
+  onPlayInternal,
 }: ResultsListProps) {
   const groups = useMemo(() => groupResultItems(items), [items]);
   const [listExpanded, setListExpanded] = useState(false);
@@ -134,6 +136,7 @@ export function ResultsList({
               onRetry={onRetry}
               retryBusy={retryBusy.has(group.item.videoPath)}
               onAppearance={onAppearance}
+              onPlayInternal={onPlayInternal}
             />
           );
         }
@@ -177,6 +180,7 @@ export function ResultsList({
                   onRetry={onRetry}
                   retryBusy={retryBusy.has(entry.item.videoPath)}
                   onAppearance={onAppearance}
+                  onPlayInternal={onPlayInternal}
                 />
               ))}
             </div>
@@ -212,6 +216,7 @@ interface ResultRowProps {
   onRetry: (videoPath: string) => void;
   retryBusy: boolean;
   onAppearance?: (videoPath: string) => void;
+  onPlayInternal?: (videoPath: string) => void;
 }
 
 function ResultRowComponent({
@@ -228,6 +233,7 @@ function ResultRowComponent({
   onRetry,
   retryBusy,
   onAppearance,
+  onPlayInternal,
 }: ResultRowProps) {
   const [message, setMessage] = useState<RowMessage | null>(null);
   const [extractedPath, setExtractedPath] = useState<string | null>(null);
@@ -272,6 +278,10 @@ function ResultRowComponent({
   }, [message]);
 
   const play = async () => {
+    if (onPlayInternal) {
+      onPlayInternal(item.videoPath);
+      return;
+    }
     try {
       await api.playVideo(item.videoPath);
       setMessage(null);
@@ -395,7 +405,7 @@ function ResultRowComponent({
               void play();
             }}
             aria-label="پخش"
-            title="پخش ویدیو با پخش‌کنندهٔ پیش‌فرض ویندوز"
+            title="پخش در پخش‌کنندهٔ داخلی"
           >
             <Play className="size-3.5" aria-hidden />
           </Button>
@@ -416,7 +426,7 @@ function ResultRowComponent({
             }
             title={
               access.kind === "open"
-                ? "نمایش زیرنویس در Explorer"
+                ? "نمایش زیرنویس در پوشهٔ فایل"
                 : "استخراج زیرنویس از ویدیو و آماده‌سازی آن کنار فایل"
             }
           >
@@ -441,7 +451,7 @@ function ResultRowComponent({
                 event.stopPropagation();
                 void openInternetSearch();
               }}
-              title="صفحهٔ جست‌وجوی قابل‌ویرایش در Chrome — جست‌وجو فقط با تأیید شما ارسال می‌شود"
+              title="باز کردن صفحهٔ جست‌وجوی قابل‌ویرایش در مرورگر — جست‌وجو فقط با تأیید شما ارسال می‌شود"
             >
               <Search className="size-3.5" />
               جست‌وجو در اینترنت
@@ -488,7 +498,7 @@ function ResultRowComponent({
                   void revealLocation();
                 }}
                 aria-label="محل خروجی"
-                title="باز کردن محل خروجی در Explorer"
+                title="باز کردن پوشهٔ فایل در ویرایشگر فایل ویندوز"
               >
                 <FolderOpen className="size-3.5" aria-hidden />
               </Button>
@@ -565,8 +575,8 @@ function ResultRowComponent({
               data-testid="hardsub-group-provenance"
               className="text-[11px] leading-5 text-ink-3"
             >
-              این نتیجه از الگوی تأییدشدهٔ همان گروه انتشار به دست آمده است، نه OCR
-              مستقل همین ویدیو.
+              این قسمت بر پایهٔ تأیید سه نمونهٔ مستقل از همین گروه/نسخهٔ انتشار
+              هاردساب شناسایی شد؛ تشخیص تصویری جداگانه‌ای برای این فایل اجرا نشد.
             </p>
           )}
           {item.hardsubProvenance === "filename" && (
@@ -574,8 +584,8 @@ function ResultRowComponent({
               data-testid="hardsub-filename-provenance"
               className="text-[11px] leading-5 text-ink-3"
             >
-              این نتیجه از نشانهٔ قابل‌اعتماد نام فایل (HardSub/Hardsubbed) تأیید شده
-              است، نه OCR مستقل همین ویدیو.
+              این نتیجه از نشانهٔ صریح و قابل‌اعتماد نام فایل (HardSub/Hardsubbed)
+              تأیید شده است، نه از تشخیص تصویری جداگانهٔ همین ویدیو.
             </p>
           )}
           {reason && <p className="text-[11px] leading-5 text-ink-3">{reason}</p>}
@@ -618,7 +628,9 @@ const ResultRow = memo(
     previous.checked === next.checked &&
     previous.redoBusy === next.redoBusy &&
     previous.retryBusy === next.retryBusy &&
-    (previous.onAppearance !== undefined) === (next.onAppearance !== undefined),
+    (previous.onAppearance !== undefined) === (next.onAppearance !== undefined) &&
+    (previous.onPlayInternal !== undefined) ===
+      (next.onPlayInternal !== undefined),
 );
 
 function outcomeDetailText(item: PipelineItemSnapshot): string | null {

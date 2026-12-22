@@ -404,6 +404,160 @@ pub fn classify_targets(
     }
 }
 
+/// پیشنهاد جست‌وجوی یکجای گروهی — یک عبارت خوانا برای کل سریال/مجموعه.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupSearchPlan {
+    pub kind: BatchKind,
+    pub title: String,
+    pub total: usize,
+    pub seasons: Vec<u32>,
+    /// عبارت آماده برای جست‌وجوی گوگل؛ اگر شناسایی مطمئن نبود None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    pub confident: bool,
+}
+
+fn clean_group_title(raw: &str) -> String {
+    let cleaned = clean_show_name(raw);
+    let base = if cleaned.trim().is_empty() {
+        raw.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        cleaned
+    };
+    base.trim()
+        .trim_matches(|c: char| c == '.' || c == '-' || c == '_' || c == '|')
+        .trim()
+        .to_string()
+}
+
+fn title_is_confident(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.chars().count() < 2 {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    const GENERIC: &[&str] = &[
+        "ویدیو",
+        "ویدیوها",
+        "ویدیوهای انتخاب‌شده",
+        "فیلم",
+        "فیلم‌ها",
+        "سریال",
+        "دانلود",
+        "پوشه",
+        "مجموعه",
+        "مجموعه فیلم‌ها",
+        "video",
+        "videos",
+        "movie",
+        "movies",
+        "download",
+        "new folder",
+        "folder",
+        "unknown",
+        "untitled",
+    ];
+    if GENERIC.contains(&lower.as_str()) {
+        return false;
+    }
+    trimmed.chars().any(|c| c.is_alphabetic())
+}
+
+fn roman_season_number(token: &str) -> Option<u32> {
+    match token.to_ascii_lowercase().as_str() {
+        "i" => Some(1),
+        "ii" => Some(2),
+        "iii" => Some(3),
+        "iv" => Some(4),
+        "v" => Some(5),
+        "vi" => Some(6),
+        "vii" => Some(7),
+        "viii" => Some(8),
+        "ix" => Some(9),
+        "x" => Some(10),
+        _ => None,
+    }
+}
+
+fn title_already_mentions_season(title: &str, season: u32) -> bool {
+    let trimmed = title.trim();
+    let lower = trimmed.to_lowercase();
+    if lower.ends_with(&format!("season {season}"))
+        || lower.ends_with(&format!("season {season:02}"))
+        || lower.ends_with(&format!("s{season:02}"))
+        || lower.ends_with(&format!("s{season}"))
+    {
+        return true;
+    }
+    trimmed
+        .split_whitespace()
+        .last()
+        .and_then(roman_season_number)
+        .is_some_and(|value| value == season)
+}
+
+/// ساخت عبارت جست‌وجوی گروهی از پلان شناسایی‌شده.
+/// فقط برای سریال/مجموعهٔ مطمئن عبارت می‌سازد؛ در غیر این صورت None تا
+/// کاربر خودش عبارت را وارد کند و عنوان جعلی ساخته نشود.
+pub fn group_query_for_plan(plan: &BatchSearchPlan) -> Option<String> {
+    if !plan.can_batch_search || plan.targets.len() < 2 {
+        return None;
+    }
+    let title = clean_group_title(&plan.title);
+    if !title_is_confident(&title) {
+        return None;
+    }
+    match plan.kind {
+        BatchKind::Series => {
+            let mut parts = vec![title];
+            if plan.seasons.len() == 1 {
+                let season = plan.seasons[0];
+                if !title_already_mentions_season(&parts[0], season) {
+                    parts.push(format!("Season {season}"));
+                }
+                let mut episodes: Vec<u32> = plan
+                    .targets
+                    .iter()
+                    .filter_map(|target| target.episode)
+                    .collect();
+                episodes.sort_unstable();
+                episodes.dedup();
+                if episodes.len() >= 2 {
+                    let start = episodes[0];
+                    let end = *episodes.last().unwrap_or(&start);
+                    let contiguous = end.saturating_sub(start) as usize + 1 == episodes.len();
+                    if contiguous {
+                        parts.push(format!("Episodes {start:02}-{end:02}"));
+                    }
+                }
+            } else if plan.seasons.len() > 1 {
+                let start = *plan.seasons.first().unwrap_or(&1);
+                let end = *plan.seasons.last().unwrap_or(&start);
+                parts.push(format!("Seasons {start}-{end}"));
+            }
+            parts.push("Persian subtitles".into());
+            Some(parts.join(" "))
+        }
+        BatchKind::MovieCollection => Some(format!("{title} Persian subtitles")),
+        BatchKind::Unrelated => None,
+    }
+}
+
+/// پلان جست‌وجوی گروهی — بدون نیاز به هیچ Provider/کلید API.
+pub fn build_group_search_plan(entries: &[VideoEntry]) -> GroupSearchPlan {
+    let plan = build_plan(entries, Vec::new());
+    let query = group_query_for_plan(&plan);
+    GroupSearchPlan {
+        kind: plan.kind,
+        title: plan.title,
+        total: plan.total,
+        seasons: plan.seasons,
+        confident: query.is_some(),
+        query,
+    }
+}
+
 /// ساخت پلان از entryهای کتابخانه — مسیرها deduplicate می‌شوند.
 pub fn build_plan(entries: &[VideoEntry], available_providers: Vec<String>) -> BatchSearchPlan {
     let mut seen = HashSet::new();
@@ -2025,5 +2179,70 @@ mod tests {
         };
         assert!(fixture_response(&root, &missing).is_err());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn group_search_plan_builds_one_query_for_series_and_collection() {
+        let entries = series_entries(13);
+        let plan = build_group_search_plan(&entries);
+        assert_eq!(plan.kind, BatchKind::Series);
+        assert!(plan.confident);
+        assert_eq!(
+            plan.query.as_deref(),
+            Some("Show Season 1 Episodes 01-13 Persian subtitles")
+        );
+
+        let over = vec![
+            entry(
+                "Overlord.II.S02E01.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+                "Overlord II",
+                Some(2),
+                Some(1),
+            ),
+            entry(
+                "Overlord.II.S02E02.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+                "Overlord II",
+                Some(2),
+                Some(2),
+            ),
+        ];
+        let plan = build_group_search_plan(&over);
+        assert_eq!(
+            plan.query.as_deref(),
+            Some("Overlord II Episodes 01-02 Persian subtitles")
+        );
+
+        let movies = vec![
+            entry("Movie One (2020).mkv", "Movie One", None, None),
+            entry("Movie Two (2021).mkv", "Movie Two", None, None),
+        ];
+        let plan = build_group_search_plan(&movies);
+        assert_eq!(plan.kind, BatchKind::MovieCollection);
+        assert_eq!(plan.query.as_deref(), Some("Media Persian subtitles"));
+    }
+
+    #[test]
+    fn group_search_plan_never_invents_query_for_unrelated_or_generic() {
+        let mut a = entry("Alpha.mkv", "Alpha", None, None);
+        a.path = r"C:\Media\A\Alpha.mkv".into();
+        a.id = a.path.clone();
+        let mut b = entry("Beta.mkv", "Beta", None, None);
+        b.path = r"C:\Media\B\Beta.mkv".into();
+        b.id = b.path.clone();
+        let plan = build_group_search_plan(&[a, b]);
+        assert_eq!(plan.kind, BatchKind::Unrelated);
+        assert!(!plan.confident);
+        assert!(plan.query.is_none());
+
+        let mut generic_a = entry("Alpha.mkv", "Alpha", None, None);
+        generic_a.path = r"C:\Media\Movies\Alpha.mkv".into();
+        generic_a.id = generic_a.path.clone();
+        let mut generic_b = entry("Beta.mkv", "Beta", None, None);
+        generic_b.path = r"C:\Media\Movies\Beta.mkv".into();
+        generic_b.id = generic_b.path.clone();
+        let plan = build_group_search_plan(&[generic_a, generic_b]);
+        assert_eq!(plan.kind, BatchKind::MovieCollection);
+        assert!(!plan.confident);
+        assert!(plan.query.is_none());
     }
 }

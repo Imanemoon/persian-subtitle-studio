@@ -24,25 +24,34 @@ pub struct SetupToolStatus {
 }
 
 #[tauri::command]
-pub fn setup_status(state: State<'_, AppState>) -> Vec<SetupToolStatus> {
-    let overrides = state.settings.lock().unwrap().tool_paths.clone();
-    let detected = crate::tools::detect_all(&overrides);
-    let mut out = Vec::new();
-    for spec in &setup::SETUP_TOOLS {
-        let status = detected
-            .iter()
-            .find(|t| t.id == spec.id)
-            .map(|t| t.status)
-            .unwrap_or(ToolStatus::Missing);
-        out.push(SetupToolStatus {
-            id: spec.id.to_string(),
-            label: spec.label.to_string(),
-            required_for_entry: spec.required_for_entry,
-            size_hint: spec.size_hint.to_string(),
-            status,
-        });
-    }
-    out
+pub async fn setup_status(state: State<'_, AppState>) -> Result<Vec<SetupToolStatus>, String> {
+    let overrides = state
+        .settings
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .tool_paths
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let detected = crate::tools::detect_all_cached(&overrides);
+        let mut out = Vec::new();
+        for spec in &setup::SETUP_TOOLS {
+            let status = detected
+                .iter()
+                .find(|t| t.id == spec.id)
+                .map(|t| t.status)
+                .unwrap_or(ToolStatus::Missing);
+            out.push(SetupToolStatus {
+                id: spec.id.to_string(),
+                label: spec.label.to_string(),
+                required_for_entry: spec.required_for_entry,
+                size_hint: spec.size_hint.to_string(),
+                status,
+            });
+        }
+        out
+    })
+    .await
+    .map_err(|error| format!("بررسی وضعیت راه‌اندازی ناموفق بود: {error}"))
 }
 
 /// قفل تک‌نمونه‌ای نصب — هم‌زمان بیش از یک نصب جریان نمی‌گیرد (دانلودها سنگین‌اند).

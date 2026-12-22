@@ -51,6 +51,15 @@ function Shell() {
   const [settingsDirty, setSettingsDirty] = useState(false);
 
   useEffect(() => {
+    // صفحهٔ راه‌اندازی (inline در index.html) فقط تا اولین رنگ‌آمیزی رابط
+    // اصلی باقی می‌ماند؛ پنجره از همان ابتدا پس‌زمینهٔ تیره دارد.
+    requestAnimationFrame(() => {
+      document.getElementById("boot")?.remove();
+      document.documentElement.dataset.appReady = "true";
+    });
+  }, []);
+
+  useEffect(() => {
     if (decidedRef.current || toolsLoading) return;
     decidedRef.current = true;
     const setupDone = settings?.setupCompleted ?? false;

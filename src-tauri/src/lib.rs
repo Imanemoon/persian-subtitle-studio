@@ -38,6 +38,7 @@ use crate::state::{AppPaths, AppState};
 
 /// پاسخ به uninstaller: فقط فونت‌های نصب‌شده توسط SubSync را طبق manifest برمی‌دارد.
 pub fn run_uninstall_fonts_cli() -> i32 {
+    crate::notify::unregister_app_identity();
     crate::subtitle::fonts::run_uninstall_fonts_cli()
 }
 
@@ -48,7 +49,6 @@ pub fn run() {
             crate::media_preview::serve_protocol_request(&request)
         })
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // دادهٔ ماندگار در ProgramData — خارج از دسترسِ uninstaller per-user:
             // تیک «حذف اپ دیتا» در حذف برنامه، ابزارها و تنظیمات را نمی‌کشد.
@@ -74,20 +74,7 @@ pub fn run() {
             logging::init(Some(log_dir.join("subsync-studio.log")));
             logging::set_app_handle(app.handle().clone());
             logging::info("app", "SubSync Studio اجرا شد");
-
-            // پاک‌سازی امن workspaceهای کهنهٔ خودِ برنامه (فقط مسیرهای نشانه‌دار)
-            // — پوشه‌های موقت نسخه‌های قبلی کنار رسانه‌ها دست‌نخورده می‌مانند.
-            let temp_report =
-                temp_workspace::cleanup_stale(std::time::Duration::from_secs(12 * 3600));
-            for (path, error) in &temp_report.failed {
-                logging::warn(
-                    "temp",
-                    &format!(
-                        "پاک‌سازی پوشهٔ موقت کهنه ناموفق بود ({}): {error}",
-                        path.display()
-                    ),
-                );
-            }
+            crate::notify::register_app_identity(app.handle());
 
             let mut app_settings = settings::load(&config_dir);
             // مسیر ابزارهایی که به پوشه‌های قدیمی اشاره می‌کنند به ریشهٔ جدید
@@ -133,30 +120,6 @@ pub fn run() {
                 }
             }
 
-            // بررسی سلامت ابزارهای خارجی در شروع اجرا
-            let detected = tools::detect_all(&app_settings.tool_paths);
-            for t in &detected {
-                match t.status {
-                    models::ToolStatus::Found => logging::info(
-                        "tools",
-                        &format!(
-                            "{} آماده است — {} ({})",
-                            t.name,
-                            t.version.as_deref().unwrap_or("نسخه نامشخص"),
-                            t.path.as_deref().unwrap_or("-")
-                        ),
-                    ),
-                    _ => logging::warn(
-                        "tools",
-                        &format!(
-                            "{} در دسترس نیست ({})",
-                            t.name,
-                            t.detail.as_deref().unwrap_or("-")
-                        ),
-                    ),
-                }
-            }
-
             app.manage(AppState {
                 settings: Mutex::new(app_settings),
                 library: Mutex::new(Vec::new()),
@@ -178,15 +141,41 @@ pub fn run() {
                 data_dir,
             });
 
-            // فونت‌های فارسی همراه — نصب امن برای کاربر جاری و ثبت در manifest.
-            // خطاها مانع شروع برنامه نمی‌شوند و UI وضعیت واقعی را جداگانه می‌خواند.
-            let _font_report = crate::subtitle::fonts::install_bundled_fonts_startup(app.handle());
-
             // Watch Folder — فقط اگر کاربر صریحاً فعال کرده باشد (پیش‌فرض خاموش)
             commands::watch::sync_watcher(app.handle());
 
-            // ابزارهای باندل‌شده (sub-rs) — فقط اگر در هیچ‌جای سیستم نیستند
+            // ابزارهای باندل‌شده (sub-rs/tesseract) — فقط اگر در هیچ‌جای سیستم نیستند.
             commands::setup::seed_bundled_tools(app.handle());
+
+            // کارهای غیرضروری startup در background: نصب idempotent فونت‌ها،
+            // پاک‌سازی workspace کهنه، و گرم‌کردن تشخیص ابزارها. هیچ‌کدام پنجره را
+            // قبل از نمایش رابط کاربری معطل نمی‌کنند.
+            let bg_app = app.handle().clone();
+            let warm_overrides = app
+                .state::<AppState>()
+                .settings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tool_paths
+                .clone();
+            let _ = std::thread::Builder::new()
+                .name("subsync-startup-bg".into())
+                .spawn(move || {
+                    let temp_report =
+                        temp_workspace::cleanup_stale(std::time::Duration::from_secs(12 * 3600));
+                    for (path, error) in &temp_report.failed {
+                        logging::warn(
+                            "temp",
+                            &format!(
+                                "پاک‌سازی پوشهٔ موقت کهنه ناموفق بود ({}): {error}",
+                                path.display()
+                            ),
+                        );
+                    }
+                    let _font_report =
+                        crate::subtitle::fonts::install_bundled_fonts_startup(&bg_app);
+                    let _ = crate::tools::detect_all_cached(&warm_overrides);
+                });
 
             Ok(())
         })
@@ -220,6 +209,9 @@ pub fn run() {
             commands::update::get_update_state,
             commands::update::check_for_updates,
             commands::update::open_release_page,
+            commands::update::get_update_install_state,
+            commands::update::start_update_install,
+            commands::update::cancel_update_install,
             commands::watch::get_watch_folder_status,
             commands::watch::set_watch_folder_config,
             commands::hardsub::plan_hardsub,
@@ -273,6 +265,8 @@ pub fn run() {
             commands::media_preview::build_subtitle_preview_ass,
             commands::media_preview::bundled_subtitle_fonts,
             commands::media_preview::preview_font_token,
+            commands::batch_search::build_group_search_plan,
+            commands::batch_search::open_group_subtitle_search,
             commands::batch_search::classify_subtitle_search,
             commands::batch_search::start_batch_subtitle_search,
             commands::batch_search::cancel_batch_subtitle_search,
