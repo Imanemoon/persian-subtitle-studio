@@ -1,40 +1,48 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   AlertTriangle,
   Captions,
   CheckCircle2,
   Eye,
   Film,
+  Info,
   RotateCcw,
   Save,
+  Sparkles,
 } from "lucide-react";
 import { Button, Modal } from "../ui";
 import { useAppData } from "../../hooks/useAppData";
 import { api } from "../../lib/api";
 import {
   alignmentParts,
+  APPEARANCE_PRESETS,
   appearanceTargetLabel,
   combineAlignment,
   DEFAULT_SUBTITLE_APPEARANCE,
+  fontDisplayLabel,
   isAppearanceEditableItem,
   isHardSubItem,
   normalizeSubtitleAppearance,
-  previewBackgroundRgba,
-  previewFontFamily,
-  previewTextAlign,
-  previewVerticalJustify,
 } from "../../lib/appearance";
+import { existingSubtitlePath } from "../../lib/results";
 import { formatNumber } from "../../lib/format";
 import type {
   AppearanceApplyResult,
   AppearanceApplyStatus,
+  BundledFontStatus,
   SubtitleAppearance,
 } from "../../types";
 import type { PipelineItemSnapshot } from "../../types/pipeline";
 
-const FALLBACK_FONT_NAMES = ["Tahoma", "Vazirmatn", "Segoe UI", "Arial"];
-const SAMPLE_SUBTITLE =
-  "سلام! این یک پیش‌نمایش از ظاهر زیرنویس فارسی است.\nخط دوم برای خوانایی و جایگاه.";
+const LazyPreviewPlayer = lazy(() => import("./SubtitlePreviewPlayer"));
+
+const FALLBACK_FONT_NAMES = ["Tahoma", "Vazirmatn", "Estedad", "Sahel", "Segoe UI", "Arial"];
 
 const APPLY_STATUS_LABEL: Record<AppearanceApplyStatus, string> = {
   assSidecar: "ASS کنار ویدیو",
@@ -47,6 +55,21 @@ function appearanceError(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
   return String(error ?? "");
+}
+
+function previewSubtitleHint(item: PipelineItemSnapshot | null): string | null {
+  if (!item) return null;
+  switch (item.outcome?.kind) {
+    case "synced":
+    case "subtitleImported":
+      return item.outcome.outputPath;
+    case "alreadySynced":
+      return existingSubtitlePath(item) ?? item.placedPath ?? null;
+    case "softSubbed":
+      return null;
+    default:
+      return existingSubtitlePath(item);
+  }
 }
 
 export function SubtitleAppearanceModal({
@@ -73,6 +96,7 @@ export function SubtitleAppearanceModal({
     normalizeSubtitleAppearance(settings?.subtitleAppearance),
   );
   const [fonts, setFonts] = useState<string[]>([]);
+  const [bundledFonts, setBundledFonts] = useState<BundledFontStatus[]>([]);
   const [fontsLoading, setFontsLoading] = useState(false);
   const [fontsFailed, setFontsFailed] = useState(false);
   const [selectedTarget, setSelectedTarget] = useState("");
@@ -86,7 +110,7 @@ export function SubtitleAppearanceModal({
     null,
   );
 
-  // بازشدن ویرایشگر: پیش‌فرض ذخیره‌شده را بارگذاری کن و فونت‌های واقعی ویندوز را بخوان.
+  // بارگذاری فونت‌های نصب‌شده + وضعیت فونت‌های همراه هنگام بازشدن ویرایشگر.
   useEffect(() => {
     if (!open) return;
     setDraft(normalizeSubtitleAppearance(settings?.subtitleAppearance));
@@ -100,20 +124,28 @@ export function SubtitleAppearanceModal({
     let cancelled = false;
     setFontsLoading(true);
     setFontsFailed(false);
-    api
-      .listSubtitleFonts()
-      .then((list) => {
+    Promise.allSettled([
+      api.listSubtitleFonts(),
+      typeof api.listBundledSubtitleFonts === "function"
+        ? api.listBundledSubtitleFonts()
+        : Promise.resolve([] as BundledFontStatus[]),
+    ])
+      .then(([fontResult, bundledResult]) => {
         if (cancelled) return;
-        if (Array.isArray(list)) setFonts(list.filter((name) => typeof name === "string"));
-        else {
+        if (fontResult.status === "fulfilled" && Array.isArray(fontResult.value)) {
+          setFonts(fontResult.value.filter((name) => typeof name === "string"));
+        } else {
           setFonts([]);
           setFontsFailed(true);
         }
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setFonts([]);
-        setFontsFailed(true);
+        if (
+          bundledResult.status === "fulfilled" &&
+          Array.isArray(bundledResult.value)
+        ) {
+          setBundledFonts(bundledResult.value);
+        } else {
+          setBundledFonts([]);
+        }
       })
       .finally(() => {
         if (!cancelled) setFontsLoading(false);
@@ -121,7 +153,7 @@ export function SubtitleAppearanceModal({
     return () => {
       cancelled = true;
     };
-    // فقط با بازشدن/هدف اولیه؛ تغییر settings نباید ویرایش در حال انجام را پاک کند.
+    // تنظیمات فقط هنگام بازشدن خوانده می‌شود؛ تغییر mid-edit نباید draft را بازنویسی کند.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialTargetPath]);
 
@@ -130,6 +162,8 @@ export function SubtitleAppearanceModal({
   )
     ? selectedTarget
     : (styleableItems[0]?.videoPath ?? "");
+  const activeItem =
+    styleableItems.find((item) => item.videoPath === activeTarget) ?? null;
 
   const fontOptions = useMemo(() => {
     const names = new Set<string>();
@@ -138,9 +172,12 @@ export function SubtitleAppearanceModal({
     } else {
       fonts.forEach((name) => names.add(name));
     }
+    bundledFonts.forEach((font) => names.add(font.family));
     if (draft.fontName.trim()) names.add(draft.fontName.trim());
-    return [...names].sort((a, b) => a.localeCompare(b));
-  }, [fonts, draft.fontName]);
+    return [...names].sort((a, b) =>
+      fontDisplayLabel(a).localeCompare(fontDisplayLabel(b), "fa"),
+    );
+  }, [fonts, bundledFonts, draft.fontName]);
 
   const fontUnavailable =
     !fontsLoading &&
@@ -155,6 +192,12 @@ export function SubtitleAppearanceModal({
       normalizeSubtitleAppearance({ ...previous, ...partial }),
     );
     setMessage(null);
+  };
+
+  const applyPreset = (preset: SubtitleAppearance) => {
+    setDraft(normalizeSubtitleAppearance(preset));
+    setMessage(null);
+    setApplyResult(null);
   };
 
   const resetDefaults = () => {
@@ -205,7 +248,7 @@ export function SubtitleAppearanceModal({
       } else {
         setMessage({
           tone: "danger",
-          text: "هیچ خروجی جدیدی ساخته نشد؛ دلیل هر مورد را پایین ببینید.",
+          text: "هیچ خروجی استایل‌داری ساخته نشد؛ جزئیات هر مورد را ببینید.",
         });
       }
     } catch (error) {
@@ -220,283 +263,324 @@ export function SubtitleAppearanceModal({
 
   const horizontal = alignmentParts(draft.alignment).horizontal;
   const vertical = alignmentParts(draft.alignment).vertical;
-  const previewFontSize = Math.max(
-    11,
-    Math.min(30, Math.round(draft.fontSize * 0.34)),
-  );
-  const previewOutline = Math.max(0, draft.outline * 0.65);
-  const previewVerticalPadding =
-    vertical === "bottom"
-      ? { paddingBottom: `${Math.min(26, 7 + draft.marginV / 18)}%` }
-      : vertical === "top"
-        ? { paddingTop: `${Math.min(26, 7 + draft.marginV / 18)}%` }
-        : {};
+  const previewSubtitle = previewSubtitleHint(activeItem);
+  const draftKey = JSON.stringify(draft);
 
   return (
-    <Modal open={open} title="ظاهر زیرنویس" wide onClose={onClose}>
-      <div data-testid="subtitle-appearance-modal" className="space-y-4">
-        <div className="grid gap-4 md:grid-cols-2">
-          {/* پیش‌نمایش زنده — یک صحنهٔ شبیه‌سازی‌شده، نه پخش واقعی ویدیو */}
-          <section className="space-y-2" aria-label="پیش‌نمایش ظاهر زیرنویس">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+    <Modal open={open} title="ظاهر زیرنویس" wide extraWide onClose={onClose}>
+      <div data-testid="subtitle-appearance-modal" className="space-y-5">
+        {/* ۱) پیش‌نمایش واقعی ویدیو + رندر ASS — تمام‌عرض و اول صفحه */}
+        <section className="space-y-2" aria-label="پیش‌نمایش واقعی زیرنویس">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
               <h3 className="text-xs font-semibold text-ink-2">
-                پیش‌نمایش زنده
+                پیش‌نمایش ویدیو و زیرنویس
               </h3>
-              <span className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-2/70 px-2 py-0.5 text-[10px] text-ink-3">
-                <Eye className="size-3" aria-hidden />
-                پیش‌نمایش — پخش واقعی نیست
-              </span>
-            </div>
-            <div
-              dir="rtl"
-              data-testid="appearance-preview"
-              className="relative flex aspect-video w-full flex-col overflow-hidden rounded-xl border border-line bg-[radial-gradient(120%_120%_at_80%_0%,rgba(16,185,129,0.18),transparent_55%),linear-gradient(155deg,#1b2430_0%,#0b0d11_70%)] p-4"
-              style={{
-                justifyContent: previewVerticalJustify(draft.alignment),
-                ...previewVerticalPadding,
-              }}
-            >
-              <div
-                aria-hidden
-                className="pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/45 to-transparent"
-              />
-              <div
-                aria-hidden
-                className="pointer-events-none absolute inset-x-6 bottom-0 h-20 bg-gradient-to-t from-black/55 to-transparent"
-              />
-              <div
-                className="relative z-10 w-full"
-                style={{ textAlign: previewTextAlign(draft.alignment) }}
+              <p
+                data-testid="appearance-preview-caption"
+                className="mt-0.5 text-[11px] leading-5 text-ink-3"
               >
-                <span
-                  data-testid="appearance-preview-text"
-                  style={{
-                    fontFamily: previewFontFamily(draft.fontName),
-                    fontSize: `${previewFontSize}px`,
-                    color: draft.primaryColor,
-                    backgroundColor: previewBackgroundRgba(
-                      draft.backgroundColor,
-                      draft.backgroundOpacity,
-                    ),
-                    WebkitTextStroke:
-                      previewOutline > 0
-                        ? `${previewOutline}px ${draft.outlineColor}`
-                        : undefined,
-                    paintOrder: "stroke fill",
-                    textShadow:
-                      draft.shadow > 0
-                        ? `0 ${1 + draft.shadow * 0.35}px ${draft.shadow}px rgba(0,0,0,0.8)`
-                        : undefined,
-                    padding: "0.18em 0.55em",
-                    borderRadius: 6,
-                    lineHeight: 1.65,
-                    whiteSpace: "pre-line",
-                    display: "inline-block",
-                    maxWidth: "100%",
-                    boxSizing: "border-box",
-                  }}
+                رندر واقعی ASS روی همین ویدیو با همان تنظیمات و فونت خروجی — تغییر
+                هر کنترل بلافاصله روی پخش اعمال می‌شود.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-2/70 px-2 py-0.5 text-[10px] text-ink-3">
+              <Eye className="size-3" aria-hidden />
+              پخش واقعی + libass
+            </span>
+          </div>
+
+          {activeItem ? (
+            <Suspense
+              fallback={
+                <div
+                  data-testid="preview-player-loading"
+                  className="mx-auto flex aspect-video w-full max-w-3xl items-center justify-center rounded-xl border border-line bg-black/50 text-xs text-ink-3"
                 >
-                  {SAMPLE_SUBTITLE}
+                  در حال بارگذاری پخش‌کنندهٔ داخلی…
+                </div>
+              }
+            >
+              <LazyPreviewPlayer
+                key={activeItem.videoPath}
+                videoPath={activeItem.videoPath}
+                subtitlePath={previewSubtitle}
+                appearance={draft}
+                onOpenExternal={() => {
+                  void api.playVideo(activeItem.videoPath).catch((error) => {
+                    setMessage({
+                      tone: "danger",
+                      text: `باز کردن پخش‌کنندهٔ بیرونی ناموفق بود: ${appearanceError(error)}`,
+                    });
+                  });
+                }}
+              />
+            </Suspense>
+          ) : (
+            <div
+              data-testid="appearance-preview-no-target"
+              className="mx-auto flex aspect-video max-h-[280px] w-full max-w-3xl flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-amber-500/30 bg-surface-2/20 p-5 text-center text-xs leading-6 text-amber-200/90"
+            >
+              <Film className="size-6 text-amber-300/80" aria-hidden />
+              {hardSubCount > 0
+                ? "در این نتیجه فقط ویدیوی هاردساب وجود دارد؛ زیرنویس داخل تصویر حک شده و قابل استایل‌دهی یا پیش‌نمایش ویرایشی نیست."
+                : "ویدیوی دارای زیرنویس قابل‌استایل‌دهی در این نتیجه نیست."}
+            </div>
+          )}
+
+          {bundledFonts.length > 0 && (
+            <p
+              data-testid="bundled-font-status"
+              className="mx-auto w-full max-w-4xl text-[10px] leading-5 text-ink-3"
+            >
+              فونت‌های همراه:{" "}
+              {bundledFonts
+                .map(
+                  (font) =>
+                    `${font.displayNameFa}${
+                      font.windowsAvailable ? " ✓" : " (نصب‌نشده)"
+                    }`,
+                )
+                .join("، ")}
+              {bundledFonts.some((font) => !font.windowsAvailable) && (
+                <span className="text-amber-300/90">
+                  {" "}
+                  — نصب کاربری فونت‌ها کامل نشد؛ پیش‌نمایش از فایل‌های همراه
+                  استفاده می‌کند.
                 </span>
+              )}
+            </p>
+          )}
+        </section>
+
+        {/* ۲) پرست‌ها — فقط مقداردهی کنترل‌های قابل‌ویرایش */}
+        <section
+          className="flex flex-wrap items-center gap-2 border-y border-line/60 py-3"
+          aria-label="پیش‌تنظیم‌های ظاهر"
+        >
+          <span className="flex items-center gap-1.5 text-[11px] font-medium text-ink-2">
+            <Sparkles className="size-3.5 text-accent" aria-hidden />
+            تنظیم سریع:
+          </span>
+          {APPEARANCE_PRESETS.map((preset) => {
+            const presetKey = JSON.stringify(
+              normalizeSubtitleAppearance(preset.appearance),
+            );
+            const active = presetKey === draftKey;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                data-testid={`appearance-preset-${preset.id}`}
+                aria-pressed={active}
+                onClick={() => applyPreset(preset.appearance)}
+                className={`h-8 rounded-lg border px-3 text-[11px] transition-colors ${
+                  active
+                    ? "border-accent/60 bg-accent/15 text-accent-strong"
+                    : "border-line bg-surface-2/50 text-ink-2 hover:border-line hover:bg-surface-2 hover:text-ink-1"
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </section>
+
+        {/* ۳) کنترل‌های ظاهر — زیر پخش‌کننده، با فضای کافی */}
+        <section className="space-y-4" aria-label="تنظیمات ظاهر زیرنویس">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            <div className="space-y-3 rounded-xl border border-line bg-surface-2/25 p-3.5">
+              <h4 className="text-xs font-semibold text-ink-1">فونت و اندازه</h4>
+              <div className="space-y-1.5">
+                <label htmlFor="appearance-font" className="block text-[11px] text-ink-2">
+                  فونت زیرنویس
+                </label>
+                <select
+                  id="appearance-font"
+                  data-testid="appearance-font"
+                  value={draft.fontName}
+                  onChange={(event) => patch({ fontName: event.target.value })}
+                  className="h-9 w-full rounded-lg border border-line bg-surface-2 px-3 text-xs text-ink-1 outline-none focus:border-accent"
+                >
+                  {fontOptions.map((name) => (
+                    <option key={name} value={name}>
+                      {fontDisplayLabel(name)}
+                      {fonts.length > 0 &&
+                      !fonts.some(
+                        (installed) =>
+                          installed.toLowerCase() === name.toLowerCase(),
+                      )
+                        ? " (نصب‌نشده)"
+                        : ""}
+                    </option>
+                  ))}
+                </select>
+                {fontsLoading && (
+                  <p className="text-[10px] text-ink-3">
+                    در حال خواندن فونت‌های ویندوز…
+                  </p>
+                )}
+                {fontsFailed && (
+                  <p
+                    data-testid="appearance-fonts-failed"
+                    className="text-[10px] leading-5 text-amber-300/90"
+                  >
+                    خواندن فونت‌های نصب‌شده ناموفق بود؛ فونت‌های همراه برنامه و
+                    جایگزین‌های محلی نمایش داده می‌شوند.
+                  </p>
+                )}
+                {fontUnavailable && (
+                  <p
+                    data-testid="appearance-font-fallback-warning"
+                    className="text-[10px] leading-5 text-amber-300/90"
+                  >
+                    فونت «{draft.fontName}» روی این سیستم پیدا نشد؛ رندر از
+                    Vazirmatn به‌عنوان جایگزین استفاده می‌کند.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="appearance-font-size"
+                  className="flex items-center justify-between text-[11px] text-ink-2"
+                >
+                  <span>اندازهٔ فونت</span>
+                  <span className="tabular-nums text-ink-3">
+                    {formatNumber(draft.fontSize)}
+                  </span>
+                </label>
+                <input
+                  id="appearance-font-size"
+                  data-testid="appearance-font-size"
+                  type="range"
+                  min={16}
+                  max={160}
+                  step={2}
+                  value={draft.fontSize}
+                  onChange={(event) =>
+                    patch({ fontSize: Number(event.target.value) })
+                  }
+                  className="w-full accent-emerald-500"
+                />
               </div>
             </div>
-            <p className="text-[11px] leading-5 text-ink-3">
-              این کادر فقط ظاهر تقریبی را نشان می‌دهد؛ متن واقعی زیرنویس و زمان‌بندی
-              هنگام اعمال دست‌نخورده می‌مانند.
-            </p>
-          </section>
 
-          {/* کنترل‌های اصلی — سادهٔ اول، پیشرفته داخل بخش بازشدنی */}
-          <section className="space-y-3" aria-label="تنظیمات ظاهر زیرنویس">
-            <div className="space-y-1.5">
-              <label htmlFor="appearance-font" className="block text-xs text-ink-2">
-                فونت زیرنویس
-              </label>
-              <select
-                id="appearance-font"
-                data-testid="appearance-font"
-                value={draft.fontName}
-                onChange={(event) => patch({ fontName: event.target.value })}
-                className="h-9 w-full rounded-lg border border-line bg-surface-2 px-3 text-sm text-ink-1 outline-none focus:border-accent"
-              >
-                {fontOptions.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                    {fonts.length > 0 &&
-                    !fonts.some(
-                      (installed) =>
-                        installed.toLowerCase() === name.toLowerCase(),
-                    )
-                      ? " (نصب نیست)"
-                      : ""}
-                  </option>
-                ))}
-              </select>
-              {fontsLoading && (
-                <p className="text-[11px] text-ink-3">
-                  در حال خواندن فونت‌های نصب‌شدهٔ ویندوز…
-                </p>
-              )}
-              {fontsFailed && (
-                <p data-testid="appearance-fonts-failed" className="text-[11px] text-amber-300/90">
-                  فهرست فونت‌های ویندوز خوانده نشد؛ فونت‌های رایج پیشنهادی نمایش داده
-                  می‌شوند و پخش‌کننده در نبود فونت از fallback استفاده می‌کند.
-                </p>
-              )}
-              {fontUnavailable && (
-                <p
-                  data-testid="appearance-font-fallback-warning"
-                  className="text-[11px] leading-5 text-amber-300/90"
-                >
-                  فونت «{draft.fontName}» روی این سیستم نصب نیست؛ پیش‌نمایش و
-                  پخش‌کننده از فونت جایگزین استفاده می‌کنند.
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor="appearance-font-size"
-                className="flex items-center justify-between text-xs text-ink-2"
-              >
-                <span>اندازهٔ فونت</span>
-                <span className="tabular-nums text-ink-3">
-                  {formatNumber(draft.fontSize)}
-                </span>
-              </label>
-              <input
-                id="appearance-font-size"
-                data-testid="appearance-font-size"
-                type="range"
-                min={16}
-                max={160}
-                step={2}
-                value={draft.fontSize}
-                onChange={(event) =>
-                  patch({ fontSize: Number(event.target.value) })
-                }
-                className="w-full accent-emerald-500"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <label className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-2/40 px-3 py-2 text-xs text-ink-2">
-                <span>رنگ متن</span>
-                <span className="flex items-center gap-2">
-                  <span dir="ltr" className="font-mono text-[10px] text-ink-3">
-                    {draft.primaryColor}
-                  </span>
-                  <input
-                    type="color"
-                    data-testid="appearance-primary-color"
-                    aria-label="رنگ متن"
-                    value={draft.primaryColor}
-                    onChange={(event) =>
-                      patch({ primaryColor: event.target.value.toUpperCase() })
-                    }
-                    className="h-7 w-9 cursor-pointer rounded border border-line bg-surface-2 p-0.5"
-                  />
-                </span>
-              </label>
-              <label className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-2/40 px-3 py-2 text-xs text-ink-2">
-                <span>رنگ پس‌زمینه</span>
-                <span className="flex items-center gap-2">
-                  <span dir="ltr" className="font-mono text-[10px] text-ink-3">
-                    {draft.backgroundColor}
-                  </span>
-                  <input
-                    type="color"
-                    data-testid="appearance-background-color"
-                    aria-label="رنگ پس‌زمینه"
-                    value={draft.backgroundColor}
-                    onChange={(event) =>
-                      patch({ backgroundColor: event.target.value.toUpperCase() })
-                    }
-                    className="h-7 w-9 cursor-pointer rounded border border-line bg-surface-2 p-0.5"
-                  />
-                </span>
-              </label>
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor="appearance-background-opacity"
-                className="flex items-center justify-between text-xs text-ink-2"
-              >
-                <span>پوشش پس‌زمینه</span>
-                <span className="tabular-nums text-ink-3">
-                  {formatNumber(draft.backgroundOpacity)}٪
-                </span>
-              </label>
-              <input
-                id="appearance-background-opacity"
-                data-testid="appearance-background-opacity"
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={draft.backgroundOpacity}
-                onChange={(event) =>
-                  patch({ backgroundOpacity: Number(event.target.value) })
-                }
-                className="w-full accent-emerald-500"
-              />
-            </div>
-
-            <details
-              data-testid="appearance-advanced"
-              className="rounded-lg border border-line bg-surface-2/25 p-3"
-            >
-              <summary className="cursor-pointer text-xs font-medium text-ink-2 hover:text-ink-1">
-                تنظیمات پیشرفته — خط دور، سایه و جایگاه
-              </summary>
-              <div className="mt-3 space-y-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-2/40 px-3 py-2 text-xs text-ink-2">
-                    <span>رنگ خط دور</span>
+            <div className="space-y-3 rounded-xl border border-line bg-surface-2/25 p-3.5">
+              <h4 className="text-xs font-semibold text-ink-1">رنگ‌ها و پس‌زمینه</h4>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-2/45 px-3 py-2 text-[11px] text-ink-2">
+                  <span>رنگ متن</span>
+                  <span className="flex items-center gap-2">
+                    <span dir="ltr" className="font-mono text-[10px] text-ink-3">
+                      {draft.primaryColor}
+                    </span>
                     <input
                       type="color"
-                      data-testid="appearance-outline-color"
-                      aria-label="رنگ خط دور"
-                      value={draft.outlineColor}
+                      data-testid="appearance-primary-color"
+                      aria-label="رنگ متن"
+                      value={draft.primaryColor}
                       onChange={(event) =>
-                        patch({ outlineColor: event.target.value.toUpperCase() })
+                        patch({ primaryColor: event.target.value.toUpperCase() })
                       }
                       className="h-7 w-9 cursor-pointer rounded border border-line bg-surface-2 p-0.5"
                     />
-                  </label>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="appearance-outline"
-                      className="flex items-center justify-between text-xs text-ink-2"
-                    >
-                      <span>ضخامت خط دور</span>
-                      <span className="tabular-nums text-ink-3">
-                        {formatNumber(draft.outline)}
-                      </span>
-                    </label>
+                  </span>
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-2/45 px-3 py-2 text-[11px] text-ink-2">
+                  <span>رنگ پس‌زمینه</span>
+                  <span className="flex items-center gap-2">
+                    <span dir="ltr" className="font-mono text-[10px] text-ink-3">
+                      {draft.backgroundColor}
+                    </span>
                     <input
-                      id="appearance-outline"
-                      data-testid="appearance-outline"
-                      type="range"
-                      min={0}
-                      max={10}
-                      step={0.5}
-                      value={draft.outline}
+                      type="color"
+                      data-testid="appearance-background-color"
+                      aria-label="رنگ پس‌زمینه"
+                      value={draft.backgroundColor}
                       onChange={(event) =>
-                        patch({ outline: Number(event.target.value) })
+                        patch({ backgroundColor: event.target.value.toUpperCase() })
                       }
-                      className="w-full accent-emerald-500"
+                      className="h-7 w-9 cursor-pointer rounded border border-line bg-surface-2 p-0.5"
                     />
-                  </div>
-                </div>
+                  </span>
+                </label>
+              </div>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="appearance-background-opacity"
+                  className="flex items-center justify-between text-[11px] text-ink-2"
+                >
+                  <span>پوشش پس‌زمینه</span>
+                  <span className="tabular-nums text-ink-3">
+                    {formatNumber(draft.backgroundOpacity)}%
+                  </span>
+                </label>
+                <input
+                  id="appearance-background-opacity"
+                  data-testid="appearance-background-opacity"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={draft.backgroundOpacity}
+                  onChange={(event) =>
+                    patch({ backgroundOpacity: Number(event.target.value) })
+                  }
+                  className="w-full accent-emerald-500"
+                />
+              </div>
+            </div>
 
+            <div className="space-y-3 rounded-xl border border-line bg-surface-2/25 p-3.5 md:col-span-2 xl:col-span-1">
+              <h4 className="text-xs font-semibold text-ink-1">خط دور، سایه و جایگاه</h4>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-2/45 px-3 py-2 text-[11px] text-ink-2">
+                  <span>رنگ خط دور</span>
+                  <input
+                    type="color"
+                    data-testid="appearance-outline-color"
+                    aria-label="رنگ خط دور"
+                    value={draft.outlineColor}
+                    onChange={(event) =>
+                      patch({ outlineColor: event.target.value.toUpperCase() })
+                    }
+                    className="h-7 w-9 cursor-pointer rounded border border-line bg-surface-2 p-0.5"
+                  />
+                </label>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="appearance-outline"
+                    className="flex items-center justify-between text-[11px] text-ink-2"
+                  >
+                    <span>ضخامت خط دور</span>
+                    <span className="tabular-nums text-ink-3">
+                      {formatNumber(draft.outline)}
+                    </span>
+                  </label>
+                  <input
+                    id="appearance-outline"
+                    data-testid="appearance-outline"
+                    type="range"
+                    min={0}
+                    max={10}
+                    step={0.5}
+                    value={draft.outline}
+                    onChange={(event) =>
+                      patch({ outline: Number(event.target.value) })
+                    }
+                    className="w-full accent-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label
                     htmlFor="appearance-shadow"
-                    className="flex items-center justify-between text-xs text-ink-2"
+                    className="flex items-center justify-between text-[11px] text-ink-2"
                   >
-                    <span>شدت سایه</span>
+                    <span>سایه</span>
                     <span className="tabular-nums text-ink-3">
                       {formatNumber(draft.shadow)}
                     </span>
@@ -515,68 +599,67 @@ export function SubtitleAppearanceModal({
                     className="w-full accent-emerald-500"
                   />
                 </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="appearance-horizontal"
-                      className="block text-xs text-ink-2"
-                    >
-                      تراز افقی
-                    </label>
-                    <select
-                      id="appearance-horizontal"
-                      data-testid="appearance-horizontal"
-                      value={horizontal}
-                      onChange={(event) =>
-                        patch({
-                          alignment: combineAlignment(
-                            event.target.value as "left" | "center" | "right",
-                            vertical,
-                          ),
-                        })
-                      }
-                      className="h-9 w-full rounded-lg border border-line bg-surface-2 px-2 text-xs text-ink-1 outline-none focus:border-accent"
-                    >
-                      <option value="right">راست</option>
-                      <option value="center">وسط</option>
-                      <option value="left">چپ</option>
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="appearance-vertical"
-                      className="block text-xs text-ink-2"
-                    >
-                      جایگاه عمودی
-                    </label>
-                    <select
-                      id="appearance-vertical"
-                      data-testid="appearance-vertical"
-                      value={vertical}
-                      onChange={(event) =>
-                        patch({
-                          alignment: combineAlignment(
-                            horizontal,
-                            event.target.value as "bottom" | "middle" | "top",
-                          ),
-                        })
-                      }
-                      className="h-9 w-full rounded-lg border border-line bg-surface-2 px-2 text-xs text-ink-1 outline-none focus:border-accent"
-                    >
-                      <option value="bottom">پایین</option>
-                      <option value="middle">وسط</option>
-                      <option value="top">بالا</option>
-                    </select>
-                  </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="appearance-horizontal"
+                    className="block text-[11px] text-ink-2"
+                  >
+                    چینش افقی
+                  </label>
+                  <select
+                    id="appearance-horizontal"
+                    data-testid="appearance-horizontal"
+                    value={horizontal}
+                    onChange={(event) =>
+                      patch({
+                        alignment: combineAlignment(
+                          event.target.value as "left" | "center" | "right",
+                          vertical,
+                        ),
+                      })
+                    }
+                    className="h-8 w-full rounded-lg border border-line bg-surface-2 px-2 text-[11px] text-ink-1 outline-none focus:border-accent"
+                  >
+                    <option value="right">راست</option>
+                    <option value="center">وسط</option>
+                    <option value="left">چپ</option>
+                  </select>
                 </div>
+              </div>
 
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label
+                    htmlFor="appearance-vertical"
+                    className="block text-[11px] text-ink-2"
+                  >
+                    جایگاه عمودی
+                  </label>
+                  <select
+                    id="appearance-vertical"
+                    data-testid="appearance-vertical"
+                    value={vertical}
+                    onChange={(event) =>
+                      patch({
+                        alignment: combineAlignment(
+                          horizontal,
+                          event.target.value as "bottom" | "middle" | "top",
+                        ),
+                      })
+                    }
+                    className="h-8 w-full rounded-lg border border-line bg-surface-2 px-2 text-[11px] text-ink-1 outline-none focus:border-accent"
+                  >
+                    <option value="bottom">پایین</option>
+                    <option value="middle">وسط</option>
+                    <option value="top">بالا</option>
+                  </select>
+                </div>
                 <div className="space-y-1">
                   <label
                     htmlFor="appearance-margin-v"
-                    className="flex items-center justify-between text-xs text-ink-2"
+                    className="flex items-center justify-between text-[11px] text-ink-2"
                   >
-                    <span>فاصلهٔ عمودی از لبه</span>
+                    <span>فاصلهٔ عمودی</span>
                     <span className="tabular-nums text-ink-3">
                       {formatNumber(draft.marginV)}
                     </span>
@@ -596,19 +679,20 @@ export function SubtitleAppearanceModal({
                   />
                 </div>
               </div>
-            </details>
-          </section>
-        </div>
+            </div>
+          </div>
+        </section>
 
-        {/* توضیح سازگاری و محدودیت‌ها */}
+        {/* ۴) راهنما و محدودیت‌ها */}
         <div className="space-y-2 rounded-xl border border-line bg-surface-2/25 p-3.5 text-[11px] leading-5 text-ink-3">
           <p data-testid="appearance-compatibility-note">
             <span className="font-medium text-ink-2">نحوهٔ ذخیرهٔ استایل:</span>{" "}
             SRT نمی‌تواند فونت/رنگ/خط دور را حفظ کند؛ بنابراین فایل SRT فعلی و
-            ویدیوی اصلی هرگز بازنویسی نمی‌شوند. برای خروجی‌های کناری یا SoftSub
-            در کانتینرهایی مثل MP4، فایل ASS استایل‌دار کنار ویدیو ساخته می‌شود. در
-            SoftSub با کانتینر MKV، نسخهٔ جدید <span dir="ltr">.styled.mkv</span> با
-            Track از نوع ASS و بدون انکود دوبارهٔ ویدیو ساخته می‌شود.
+            ویدیوی اصلی هرگز بازنویسی نمی‌شوند. خروجی ASS جدید کنار ویدیو ساخته
+            می‌شود و در SoftSub برای کانتینر MKV، نسخهٔ جدید{" "}
+            <span dir="ltr">.styled.mkv</span> با Track واقعی ASS و stream-copy
+            ساخته می‌شود. برای MP4/MOV/WebM همان ASS صریح کنار ویدیو ذخیره
+            می‌شود.
           </p>
           {hardSubCount > 0 && (
             <p
@@ -617,8 +701,8 @@ export function SubtitleAppearanceModal({
             >
               <Film className="mt-0.5 size-3.5 shrink-0" aria-hidden />
               <span>
-                {formatNumber(hardSubCount)} ویدیو هاردساب دارد؛ زیرنویس داخل تصویر
-                حک شده و ظاهر آن از این ویرایشگر قابل تغییر نیست.
+                {formatNumber(hardSubCount)} ویدیو هاردساب دارد؛ زیرنویس داخل
+                تصویر حک شده و ظاهر آن از این ویرایشگر قابل تغییر نیست.
               </span>
             </p>
           )}
@@ -631,9 +715,15 @@ export function SubtitleAppearanceModal({
               حک‌شدن در تصویر قابل ویرایش نیست.
             </p>
           )}
+          <p className="flex items-start gap-1.5 text-[10px] text-ink-3">
+            <Info className="mt-0.5 size-3 shrink-0" aria-hidden />
+            پیش‌نمایش کاملاً محلی است و محتوای ویدیو/زیرنویس به هیچ سرویس بیرونی
+            فرستاده نمی‌شود؛ در صورت ناسازگاری فرمت یا فونت، پیام روشن و گزینهٔ
+            پخش‌کنندهٔ بیرونی نمایش داده می‌شود.
+          </p>
         </div>
 
-        {/* اعمال روی یک ویدیو یا کل دسته */}
+        {/* ۵) اعمال روی یک مورد/همه + ذخیره/بازنشانی */}
         <div className="space-y-3 rounded-xl border border-line bg-surface-2/25 p-3.5">
           <div className="flex flex-wrap items-end gap-2">
             <div className="min-w-0 flex-1 basis-64 space-y-1">
@@ -652,7 +742,7 @@ export function SubtitleAppearanceModal({
                 className="h-9 w-full rounded-lg border border-line bg-surface-2 px-3 text-xs text-ink-1 outline-none focus:border-accent disabled:opacity-50"
               >
                 {styleableItems.length === 0 ? (
-                  <option value="">ویدیوی واجد شرایطی وجود ندارد</option>
+                  <option value="">هیچ مورد قابل استایل‌دهی نیست</option>
                 ) : (
                   styleableItems.map((item) => (
                     <option key={item.videoPath} value={item.videoPath}>
@@ -671,7 +761,7 @@ export function SubtitleAppearanceModal({
               data-testid="appearance-apply-one"
             >
               <Captions className="size-3.5" aria-hidden />
-              اعمال به این ویدیو
+              اعمال روی همین ویدیو
             </Button>
             <Button
               type="button"
@@ -685,13 +775,14 @@ export function SubtitleAppearanceModal({
               data-testid="appearance-apply-all"
             >
               <Film className="size-3.5" aria-hidden />
-              اعمال به همه ({formatNumber(styleableItems.length)})
+              اعمال روی همه ({formatNumber(styleableItems.length)})
             </Button>
           </div>
           <p className="text-[11px] leading-5 text-ink-3">
-            «اعمال به این ویدیو» فقط خروجی همان ویدیو را می‌سازد؛ «اعمال به همه»
-            یک ظاهر یکسان را روی همهٔ خروجی‌های قابل استایل‌دهی این دسته اعمال
-            می‌کند. هیچ فایل موجودی بازنویسی نمی‌شود.
+            «اعمال روی همین ویدیو» فقط آیتم انتخاب‌شده را خروجی می‌گیرد؛ «اعمال روی
+            همه» برای همهٔ ویدیوهای دارای زیرنویس متنی اجرا می‌شود. در هر دو حالت
+            فایل‌های اصلی و خروجی‌های قبلی دست‌نخورده می‌مانند و خروجی جدید با نام
+            شماره‌دار ساخته می‌شود.
           </p>
         </div>
 
@@ -810,7 +901,7 @@ export function SubtitleAppearanceModal({
             data-testid="appearance-save"
           >
             <Save className="size-3.5" aria-hidden />
-            ذخیره به‌عنوان ظاهر پیش‌فرض
+            ذخیره به‌عنوان پیش‌فرض
           </Button>
         </div>
       </div>

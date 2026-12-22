@@ -11,10 +11,15 @@ use crate::subtitle::appearance::{self, AppearanceApplyResult, AppearanceTools};
 
 /// فهرست خانواده‌های فونت نصب‌شده روی ویندوز — برای انتخابگر فونت ویرایشگر.
 #[tauri::command]
-pub async fn list_subtitle_fonts() -> Vec<String> {
-    tauri::async_runtime::spawn_blocking(appearance::installed_font_families)
-        .await
-        .unwrap_or_default()
+pub async fn list_subtitle_fonts(app: AppHandle) -> Vec<String> {
+    use tauri::Manager;
+    let resource_dir = app.path().resource_dir().ok();
+    let source_dir = crate::subtitle::fonts::find_bundled_fonts_dir(resource_dir.as_deref());
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::subtitle::fonts::available_font_families_with_bundled(source_dir.as_deref())
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// ذخیرهٔ ظاهر پیش‌فرض در همان settings.json (یا override کاربر) بدون دست‌زدن

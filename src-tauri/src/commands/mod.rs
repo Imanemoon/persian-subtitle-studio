@@ -5,6 +5,7 @@ pub mod history;
 pub mod internet_search;
 pub mod logs;
 pub mod media;
+pub mod media_preview;
 pub mod metadata;
 pub mod pipeline;
 pub mod scan;
@@ -21,6 +22,8 @@ pub mod update;
 pub mod watch;
 
 pub mod archive;
+
+pub mod batch_search;
 
 #[cfg(test)]
 mod tests;

@@ -223,6 +223,7 @@ export function Modal({
   children,
   footer,
   wide = false,
+  extraWide = false,
 }: {
   open: boolean;
   title: string;
@@ -230,6 +231,7 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   wide?: boolean;
+  extraWide?: boolean;
 }) {
   // بستن با Escape — هم‌سو با کلیک روی پس‌زمینه؛ hook پیش از early return
   useEffect(() => {
@@ -250,7 +252,7 @@ export function Modal({
         aria-modal="true"
         aria-label={title}
         className={`flex max-h-[85vh] w-full flex-col rounded-xl border border-line bg-surface-1 shadow-2xl ${
-          wide ? "max-w-3xl" : "max-w-xl"
+          extraWide ? "max-w-5xl" : wide ? "max-w-3xl" : "max-w-xl"
         }`}
         onClick={(e) => e.stopPropagation()}
       >

@@ -116,6 +116,7 @@ export function PipelinePanel({
   // ---- ویرایشگر ظاهر زیرنویس پس از پایان موفق اجرا ----
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [appearanceTargetPath, setAppearanceTargetPath] = useState<string | null>(null);
+  const [batchSearchActive, setBatchSearchActive] = useState(false);
   // ---- استخراج زیرنویس سینک‌شده (تکی و گروهی) ----
   const [extractBusy, setExtractBusy] = useState(false);
   const [extractMessage, setExtractMessage] = useState<string | null>(null);
@@ -204,6 +205,7 @@ export function PipelinePanel({
     setRedoError(null);
     setRetryBusy(new Set());
     setExtractMessage(null);
+    setBatchSearchActive(false);
   }, [snapshot?.runId, summary?.runId]);
 
   if (!snapshot && !summary) return null;
@@ -786,11 +788,15 @@ export function PipelinePanel({
       )}
 
       {/* ---- بازیابی سراسری وقتی هیچ ویدیویی زیرنویس قابل‌استفاده ندارد ---- */}
-      {!runActive && shouldShowGlobalRecovery(items) && (
+      {!runActive &&
+        (shouldShowGlobalRecovery(items) || batchSearchActive) && (
         <GlobalRecoveryPanel
           items={items}
           onOpenBatchImport={openBatchImport}
           onOpenSingleImport={openSingleImport}
+          onSubtitleImported={applyImportedSubtitle}
+          onOpenSettings={() => onNavigate("settings")}
+          onSearchSessionChange={setBatchSearchActive}
         />
       )}
 

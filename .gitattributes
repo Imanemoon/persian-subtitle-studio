@@ -21,3 +21,7 @@
 src-tauri/resources/tools/*.exe binary
 src-tauri/resources/tools/tesseract/*.exe binary
 src-tauri/resources/tools/tesseract/tessdata/*.traineddata binary
+
+*.ttf binary
+*.otf binary
+*.wasm binary
