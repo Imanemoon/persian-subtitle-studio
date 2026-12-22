@@ -7,6 +7,7 @@ pub mod internet_search;
 pub mod logging;
 pub mod media;
 pub mod media_metadata;
+pub mod media_preview;
 pub mod models;
 pub mod notify;
 pub mod output_naming;
@@ -26,6 +27,7 @@ pub mod update;
 pub mod watch;
 
 pub mod archive;
+pub mod batch_search;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -34,9 +36,17 @@ use tauri::Manager;
 
 use crate::state::{AppPaths, AppState};
 
+/// پاسخ به uninstaller: فقط فونت‌های نصب‌شده توسط SubSync را طبق manifest برمی‌دارد.
+pub fn run_uninstall_fonts_cli() -> i32 {
+    crate::subtitle::fonts::run_uninstall_fonts_cli()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .register_uri_scheme_protocol("subsyncmedia", |_ctx, request| {
+            crate::media_preview::serve_protocol_request(&request)
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
@@ -168,6 +178,10 @@ pub fn run() {
                 data_dir,
             });
 
+            // فونت‌های فارسی همراه — نصب امن برای کاربر جاری و ثبت در manifest.
+            // خطاها مانع شروع برنامه نمی‌شوند و UI وضعیت واقعی را جداگانه می‌خواند.
+            let _font_report = crate::subtitle::fonts::install_bundled_fonts_startup(app.handle());
+
             // Watch Folder — فقط اگر کاربر صریحاً فعال کرده باشد (پیش‌فرض خاموش)
             commands::watch::sync_watcher(app.handle());
 
@@ -254,14 +268,30 @@ pub fn run() {
             commands::subtitle_appearance::list_subtitle_fonts,
             commands::subtitle_appearance::save_subtitle_appearance,
             commands::subtitle_appearance::apply_subtitle_appearance,
+            commands::media_preview::prepare_preview_media,
+            commands::media_preview::release_preview_media,
+            commands::media_preview::build_subtitle_preview_ass,
+            commands::media_preview::bundled_subtitle_fonts,
+            commands::media_preview::preview_font_token,
+            commands::batch_search::classify_subtitle_search,
+            commands::batch_search::start_batch_subtitle_search,
+            commands::batch_search::cancel_batch_subtitle_search,
+            commands::batch_search::get_batch_subtitle_search,
+            commands::batch_search::clear_batch_subtitle_search,
+            commands::batch_search::apply_batch_search_candidate,
             commands::subtitle_local::analyze_subtitle_encoding,
             commands::subtitle_local::convert_subtitle_to_utf8,
             commands::subtitle_local::load_subtitle_for_edit,
             commands::subtitle_local::validate_subtitle_cues,
             commands::subtitle_local::save_subtitle_edited,
         ])
-        .run(tauri::generate_context!())
-        .expect("خطا در اجرای SubSync Studio");
+        .build(tauri::generate_context!())
+        .expect("خطا در ساخت SubSync Studio")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                crate::media_preview::release_all_preview_sessions();
+            }
+        });
 }
 
 /// ریشهٔ دادهٔ ماندگار — `%ProgramData%\SubSync Studio`.
@@ -269,7 +299,7 @@ pub fn run() {
 /// پوشه‌های identifier-محور (Roaming/Local) توسط uninstaller per-user با تیک
 /// «حذف اپ دیتا» پاک می‌شوند؛ ProgramData هرگز با حذف برنامه per-user پاک
 /// نمی‌شود، پس ابزارها و تنظیمات از uninstall جان سالم می‌برند.
-fn persistent_data_root() -> std::path::PathBuf {
+pub(crate) fn persistent_data_root() -> std::path::PathBuf {
     match std::env::var_os("ProgramData") {
         Some(pd) if !pd.is_empty() => std::path::PathBuf::from(pd).join("SubSync Studio"),
         // خارج از ویندوز/بدون ProgramData — رفتار قبلی

@@ -512,7 +512,7 @@ fn parse_name_table(data: &[u8]) -> Option<String> {
     best.map(|(_, name)| name)
 }
 
-fn read_font_family(path: &Path) -> Option<String> {
+pub(crate) fn read_font_family(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let mut header = [0u8; 12];
     file.read_exact(&mut header).ok()?;
@@ -589,7 +589,7 @@ fn fallback_font_name(path: &Path) -> Option<String> {
     clean_font_name(&cleaned).or_else(|| clean_font_name(&stem))
 }
 
-fn font_dirs_for_scan() -> Vec<PathBuf> {
+pub(crate) fn font_dirs_for_scan() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(windir) = std::env::var_os("WINDIR") {
         dirs.push(PathBuf::from(windir).join("Fonts"));
@@ -1204,6 +1204,159 @@ fn apply_one(
     )
 }
 
+/// خروجی پیش‌نمایش ASS — دقیقاً همان ASS ای که مسیر خروجی استایل‌دار می‌سازد.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitlePreviewAss {
+    pub ass: String,
+    pub cue_count: usize,
+    pub source_kind: String,
+    pub source_label: String,
+}
+
+fn valid_preview_hint(video: &Path, hint: &Path) -> Option<PathBuf> {
+    let meta = fs::symlink_metadata(hint).ok()?;
+    if !meta.is_file() || is_link_or_reparse(&meta) {
+        return None;
+    }
+    let ext = hint
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "srt" | "ass" | "ssa") {
+        return None;
+    }
+    let video_parent = video.parent()?;
+    let hint_parent = hint.parent()?;
+    let same_parent = video_parent
+        .canonicalize()
+        .ok()
+        .zip(hint_parent.canonicalize().ok())
+        .is_some_and(|(a, b)| {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        });
+    same_parent.then(|| hint.to_path_buf())
+}
+
+/// ساخت ASS پیش‌نمایش از همان مسیر منبع استایل‌دهی (sidecar/internal) — خروجی
+/// SRT/ASS اصلی دست‌نخورده می‌ماند و متن/زمان‌ها با همان مولد خروجی واقعی
+/// (`build_styled_ass`) به ASS تبدیل می‌شوند.
+pub fn build_preview_ass(
+    video: &Path,
+    subtitle_hint: Option<&Path>,
+    appearance: &SubtitleAppearance,
+    tools: &AppearanceTools,
+    cancel: &AtomicBool,
+) -> Result<SubtitlePreviewAss, String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("ساخت پیش‌نمایش لغو شد.".into());
+    }
+    let meta = fs::symlink_metadata(video)
+        .map_err(|error| format!("فایل ویدیو در دسترس نیست: {error}"))?;
+    if !meta.is_file() || is_link_or_reparse(&meta) {
+        return Err("ویدیو باید فایل معمولی و بدون symlink/reparse باشد.".into());
+    }
+
+    let make = |cues: &[crate::models::SubtitleCue],
+                source_kind: &str,
+                source_label: String|
+     -> SubtitlePreviewAss {
+        SubtitlePreviewAss {
+            ass: build_styled_ass(appearance, cues),
+            cue_count: cues.len(),
+            source_kind: source_kind.to_string(),
+            source_label,
+        }
+    };
+
+    if let Some(hint) = subtitle_hint.and_then(|hint| valid_preview_hint(video, hint)) {
+        let cues = parse_source_cues(&hint)?;
+        let ext = hint
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let label = hint
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| hint.to_string_lossy().into_owned());
+        return Ok(make(&cues, &ext, label));
+    }
+
+    let probe = tools
+        .ffprobe
+        .as_ref()
+        .map(|ffprobe| crate::media::ffprobe::probe_subtitle_streams(ffprobe, video, cancel));
+    let streams: &[SubtitleStream] = match probe.as_ref() {
+        Some(Ok(streams)) => streams.as_slice(),
+        _ => &[],
+    };
+    let sidecar = find_sidecar_source(video);
+    let embedded = select_embedded_persian_text_stream(streams);
+    let embedded_is_synced = embedded
+        .and_then(|stream| stream.title.as_deref())
+        .map(|title| title.to_lowercase().contains("synced"))
+        .unwrap_or(false);
+    let prefer_embedded = embedded.is_some() && (embedded_is_synced || sidecar.is_none());
+
+    if prefer_embedded {
+        let stream = embedded.expect("checked above");
+        let ffmpeg = tools.ffmpeg.as_ref().ok_or_else(|| {
+            String::from("ابزار FFmpeg برای استخراج زیرنویس داخلی در دسترس نیست.")
+        })?;
+        let workspace = TempWorkspace::create(&std::env::temp_dir(), "subsync-preview-sub-")?;
+        let srt_path = crate::subtitle::extraction::extract_track_to_temp(
+            ffmpeg,
+            video,
+            stream.stream_index,
+            workspace.path(),
+            cancel,
+        )
+        .map_err(|error| {
+            format!(
+                "استخراج زیرنویس داخلی برای پیش‌نمایش ناموفق بود: {}",
+                error.message()
+            )
+        })?
+        .0;
+        let cues = fs::read(&srt_path)
+            .map_err(|error| format!("خواندن زیرنویس استخراج‌شده ناموفق بود: {error}"))
+            .and_then(|bytes| parse_srt_cues(&bytes))?;
+        let label = stream
+            .title
+            .clone()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| format!("embedded stream {}", stream.stream_index));
+        return Ok(make(&cues, "embedded", label));
+    }
+
+    if let Some(sidecar) = sidecar {
+        let cues = parse_source_cues(&sidecar.path)?;
+        let ext = sidecar
+            .path
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let label = sidecar
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| sidecar.path.to_string_lossy().into_owned());
+        return Ok(make(&cues, &ext, label));
+    }
+
+    if streams
+        .iter()
+        .any(|stream| stream.kind == SubtitleKind::Image)
+    {
+        return Err(String::from(
+            "این ویدیو زیرنویس تصویری/هاردساب دارد؛ زیرنویس قابل پیش‌نمایش یا استایل‌دهی پیدا نشد.",
+        ));
+    }
+    Err(String::from(
+        "زیرنویس متنی قابل پیش‌نمایش برای این ویدیو پیدا نشد.",
+    ))
+}
+
 /// اعمال امن ظاهر روی ویدیوهای داده‌شده. هیچ فایل موجودی بازنویسی نمی‌شود؛
 /// خطای هر ویدیو در همان آیتم گزارش می‌شود تا بقیه ادامه یابند.
 pub fn apply_to_videos(
@@ -1334,6 +1487,74 @@ mod tests {
         assert_eq!(loaded.outline, 10);
         assert_eq!(loaded.background_opacity, 100);
         assert_eq!(loaded.alignment, 9);
+    }
+
+    #[test]
+    fn preview_ass_uses_same_generator_and_leaves_srt_and_video_untouched() {
+        let dir = temp_dir("preview-ass");
+        let video = dir.join("Show.S01E01.mkv");
+        fs::write(&video, b"video-bytes").unwrap();
+        let srt_path = dir.join("Show.S01E01.fa.srt");
+        let srt_before = SRT_FA.as_bytes().to_vec();
+        fs::write(&srt_path, &srt_before).unwrap();
+        let appearance = SubtitleAppearance {
+            font_name: "Vazirmatn".into(),
+            font_size: 66,
+            primary_color: "#FFCC00".into(),
+            outline_color: "#112233".into(),
+            outline: 4,
+            shadow: 1,
+            background_color: "#000000".into(),
+            background_opacity: 55,
+            alignment: 2,
+            margin_v: 70,
+        };
+        let tools = AppearanceTools::default();
+        let cancel = AtomicBool::new(false);
+        let preview =
+            build_preview_ass(&video, Some(&srt_path), &appearance, &tools, &cancel).unwrap();
+        let expected = build_styled_ass(&appearance, &parse_srt_cues(&srt_before).unwrap());
+        assert_eq!(preview.ass, expected);
+        assert_eq!(preview.cue_count, 2);
+        assert_eq!(preview.source_kind, "srt");
+        assert_eq!(preview.source_label, "Show.S01E01.fa.srt");
+        assert_eq!(fs::read(&srt_path).unwrap(), srt_before);
+        assert_eq!(fs::read(&video).unwrap(), b"video-bytes");
+
+        // بدون hint هم از همین sidecar کنار ویدیو استفاده می‌شود.
+        let from_sidecar = build_preview_ass(&video, None, &appearance, &tools, &cancel).unwrap();
+        assert_eq!(from_sidecar.ass, expected);
+        assert_eq!(from_sidecar.cue_count, 2);
+
+        // ASS واقعی: محتوای همان فایل ASS مبنای ساخت خروجی با ظاهر جاری است.
+        let ass_path = dir.join("Show.S01E01.fa.ass");
+        fs::write(&ass_path, &expected).unwrap();
+        let ass_preview =
+            build_preview_ass(&video, Some(&ass_path), &appearance, &tools, &cancel).unwrap();
+        assert_eq!(ass_preview.source_kind, "ass");
+        assert_eq!(ass_preview.cue_count, 2);
+        assert!(ass_preview.ass.contains("Style: Default,Vazirmatn,66,"));
+        assert!(ass_preview.ass.contains("سلام دنیا"));
+        // لغو صریح پیش از کار
+        let cancelled = AtomicBool::new(true);
+        assert!(
+            build_preview_ass(&video, Some(&srt_path), &appearance, &tools, &cancelled).is_err()
+        );
+        // هاردساب/بدون منبع → خطای روشن، بدون خواندن مسیر دلخواه
+        let outside = std::env::temp_dir().join("outside-preview-hint.srt");
+        fs::write(&outside, &srt_before).unwrap();
+        let no_source_video = dir.join("Empty.mkv");
+        fs::write(&no_source_video, b"x").unwrap();
+        assert!(build_preview_ass(
+            &no_source_video,
+            Some(&outside),
+            &appearance,
+            &tools,
+            &cancel
+        )
+        .is_err());
+        let _ = fs::remove_file(&outside);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -284,6 +284,38 @@ export interface AppearanceApplyResult {
   items: AppearanceApplyItem[];
 }
 
+/** وضعیت واقعی فونت‌های همراه برنامه روی ویندوز — قرینهٔ fonts::BundledFontStatus */
+export interface BundledFontStatus {
+  family: string;
+  displayNameFa: string;
+  bundledReady: boolean;
+  windowsAvailable: boolean;
+  owned: boolean;
+  detail?: string | null;
+}
+
+/** خروجی ASS پیش‌نمایش — همان مولد خروجی استایل‌دار */
+export interface SubtitlePreviewAss {
+  ass: string;
+  cueCount: number;
+  sourceKind: string;
+  sourceLabel: string;
+}
+
+/** نتیجهٔ آماده‌سازی ویدیوی پیش‌نمایش داخلی */
+export interface PreviewMediaInfo {
+  playable: boolean;
+  token?: string | null;
+  videoFileName: string;
+  videoCodec?: string | null;
+  audioCodec?: string | null;
+  previewContainer?: string | null;
+  remuxed: boolean;
+  audioInPreview: boolean;
+  reason?: string | null;
+  notice?: string | null;
+}
+
 /** تنظیمات — فقط کنترل‌های واقعاً کاربر-محور؛ بقیه داخلی مدیریت می‌شود.
  * فیلدهای حذف‌شدهٔ settings.json قدیمی (rootFolder، excludedFolders،
  * automation، naming، profiles، activeProfileId، logsDir) در بک‌اند

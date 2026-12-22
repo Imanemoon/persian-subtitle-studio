@@ -2,17 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AppearanceApplyResult,
+  BundledFontStatus,
   EditorLoadResult,
   EditorSaveOutcome,
   EncodingConvertOutcome,
   ExtractionPlan,
   ExtractionPlanItem,
   LogEntry,
+  PreviewMediaInfo,
   ScanSummary,
   Settings,
   SubtitleAppearance,
   SubtitleCue,
   SubtitleEncodingReport,
+  SubtitlePreviewAss,
   SubtitleValidation,
   ToolInfo,
   ToolStatus,
@@ -20,6 +23,12 @@ import type {
   VideoEntry,
 } from "../types";
 import type { PipelineItemSnapshot, PipelineSnapshot } from "../types/pipeline";
+import type {
+  BatchSearchApplyResult,
+  BatchSearchCandidate,
+  BatchSearchPlan,
+  BatchSearchResult,
+} from "../types/batchSearch";
 import type { HardsubPlan, HardsubSnapshot } from "../types/hardsub";
 import type { HistoryEntry, HistoryPrecheckMatch, HistoryRetryValidation } from "../types/history";
 import type { MediaIdentity, MediaPoster } from "../types/metadata";
@@ -111,6 +120,49 @@ export const api = {
     invoke<AppearanceApplyResult>("apply_subtitle_appearance", {
       videoPaths,
       appearance,
+    }),
+  listBundledSubtitleFonts: () =>
+    invoke<BundledFontStatus[]>("bundled_subtitle_fonts"),
+  previewFontToken: (family: string) =>
+    invoke<string | null>("preview_font_token", { family }),
+
+  // ---- پیش‌نمایش ویدیوی داخلی: دسترسی محدود با توکن + ASS واقعی ----
+  preparePreviewMedia: (videoPath: string) =>
+    invoke<PreviewMediaInfo>("prepare_preview_media", { videoPath }),
+  releasePreviewMedia: (token: string) =>
+    invoke<boolean>("release_preview_media", { token }),
+  buildSubtitlePreviewAss: (
+    videoPath: string,
+    subtitlePath: string | null,
+    appearance: SubtitleAppearance,
+  ) =>
+    invoke<SubtitlePreviewAss>("build_subtitle_preview_ass", {
+      videoPath,
+      subtitlePath,
+      appearance,
+    }),
+
+  // ---- جست‌وجوی گروهی زیرنویس (سریال/مجموعه) ----
+  classifySubtitleSearch: (videoPaths: string[]) =>
+    invoke<BatchSearchPlan>("classify_subtitle_search", { videoPaths }),
+  startBatchSubtitleSearch: (searchId: string, videoPaths: string[]) =>
+    invoke<BatchSearchResult>("start_batch_subtitle_search", {
+      searchId,
+      videoPaths,
+    }),
+  cancelBatchSubtitleSearch: (searchId: string) =>
+    invoke<boolean>("cancel_batch_subtitle_search", { searchId }),
+  getBatchSubtitleSearch: (searchId: string) =>
+    invoke<BatchSearchResult | null>("get_batch_subtitle_search", { searchId }),
+  clearBatchSubtitleSearch: (searchId: string) =>
+    invoke<boolean>("clear_batch_subtitle_search", { searchId }),
+  applyBatchSearchCandidate: (
+    videoPath: string,
+    candidate: BatchSearchCandidate,
+  ) =>
+    invoke<BatchSearchApplyResult>("apply_batch_search_candidate", {
+      videoPath,
+      candidate,
     }),
 
   /** بازکردن صفحهٔ رسمی دریافت کلید API — URL در بک‌اند از allowlist ثابت

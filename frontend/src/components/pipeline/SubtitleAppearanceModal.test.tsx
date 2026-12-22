@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { SubtitleAppearance } from "../../types";
+import type { BundledFontStatus, SubtitleAppearance } from "../../types";
 import type { PipelineItemSnapshot } from "../../types/pipeline";
 import { SubtitleAppearanceModal } from "./SubtitleAppearanceModal";
 
@@ -9,13 +9,39 @@ const mocks = vi.hoisted(() => ({
     subtitleAppearance: null as SubtitleAppearance | null,
   } as { subtitleAppearance: SubtitleAppearance | null } | null,
   reloadSettings: vi.fn(async () => {}),
-  listSubtitleFonts: vi.fn(async () => ["Tahoma", "Vazirmatn", "Segoe UI"] as string[]),
+  listSubtitleFonts: vi.fn(
+    async () =>
+      ["Tahoma", "Vazirmatn", "Estedad", "Sahel", "Segoe UI"] as string[],
+  ),
+  listBundledSubtitleFonts: vi.fn(
+    async (): Promise<BundledFontStatus[]> => [
+      {
+        family: "Vazirmatn",
+        displayNameFa: "وزیرمتن",
+        bundledReady: true,
+        windowsAvailable: true,
+        owned: true,
+      },
+      {
+        family: "Estedad",
+        displayNameFa: "استعداد",
+        bundledReady: true,
+        windowsAvailable: true,
+        owned: false,
+        detail: "از قبل نصب بود",
+      },
+      {
+        family: "Sahel",
+        displayNameFa: "ساحل",
+        bundledReady: true,
+        windowsAvailable: true,
+        owned: true,
+      },
+    ],
+  ),
   saveSubtitleAppearance: vi.fn(async (appearance: SubtitleAppearance) => appearance),
   applySubtitleAppearance: vi.fn(
-    async (
-      paths: string[],
-      _appearance: SubtitleAppearance,
-    ) => ({
+    async (paths: string[], _appearance: SubtitleAppearance) => ({
       items: paths.map((path) => ({
         videoPath: path,
         videoFileName: path.split("\\").pop()!,
@@ -26,6 +52,7 @@ const mocks = vi.hoisted(() => ({
       })),
     }),
   ),
+  playVideo: vi.fn(async () => {}),
   onClose: vi.fn(),
 }));
 
@@ -39,9 +66,39 @@ vi.mock("../../hooks/useAppData", () => ({
 vi.mock("../../lib/api", () => ({
   api: {
     listSubtitleFonts: mocks.listSubtitleFonts,
+    listBundledSubtitleFonts: mocks.listBundledSubtitleFonts,
     saveSubtitleAppearance: mocks.saveSubtitleAppearance,
     applySubtitleAppearance: mocks.applySubtitleAppearance,
+    playVideo: mocks.playVideo,
   },
+}));
+
+vi.mock("./SubtitlePreviewPlayer", () => ({
+  default: ({
+    videoPath,
+    subtitlePath,
+    appearance,
+  }: {
+    videoPath: string;
+    subtitlePath: string | null;
+    appearance: SubtitleAppearance;
+  }) => (
+    <div
+      data-testid="mock-preview-player"
+      data-video={videoPath}
+      data-subtitle={subtitlePath ?? ""}
+      data-font={appearance.fontName}
+      data-size={String(appearance.fontSize)}
+      data-primary={appearance.primaryColor}
+      data-background={appearance.backgroundColor}
+      data-opacity={String(appearance.backgroundOpacity)}
+      data-outline-color={appearance.outlineColor}
+      data-outline={String(appearance.outline)}
+      data-shadow={String(appearance.shadow)}
+      data-alignment={String(appearance.alignment)}
+      data-margin={String(appearance.marginV)}
+    />
+  ),
 }));
 
 const PRESET: SubtitleAppearance = {
@@ -111,7 +168,36 @@ function renderModal(
 describe("SubtitleAppearanceModal", () => {
   beforeEach(() => {
     mocks.settings = { subtitleAppearance: { ...PRESET } };
-    mocks.listSubtitleFonts.mockResolvedValue(["Tahoma", "Vazirmatn", "Segoe UI"]);
+    mocks.listSubtitleFonts.mockResolvedValue([
+      "Tahoma",
+      "Vazirmatn",
+      "Estedad",
+      "Sahel",
+      "Segoe UI",
+    ]);
+    mocks.listBundledSubtitleFonts.mockResolvedValue([
+      {
+        family: "Vazirmatn",
+        displayNameFa: "وزیرمتن",
+        bundledReady: true,
+        windowsAvailable: true,
+        owned: true,
+      },
+      {
+        family: "Estedad",
+        displayNameFa: "استعداد",
+        bundledReady: true,
+        windowsAvailable: true,
+        owned: false,
+      },
+      {
+        family: "Sahel",
+        displayNameFa: "ساحل",
+        bundledReady: true,
+        windowsAvailable: true,
+        owned: true,
+      },
+    ]);
     mocks.saveSubtitleAppearance.mockImplementation(async (appearance) => appearance);
     mocks.applySubtitleAppearance.mockImplementation(async (paths) => ({
       items: paths.map((path) => ({
@@ -126,66 +212,115 @@ describe("SubtitleAppearanceModal", () => {
     vi.clearAllMocks();
   });
 
-  it("renders a clearly labeled live preview that updates immediately for every style control", async () => {
-    const { container } = renderModal();
-    await waitFor(() =>
-      expect(screen.getByTestId("appearance-font")).toHaveValue("Vazirmatn"),
+  it("renders a preview-first editor with real player props, Persian font labels and immediate control updates", async () => {
+    renderModal();
+    const preview = await screen.findByTestId("mock-preview-player");
+    expect(screen.getByTestId("appearance-preview-caption")).toHaveTextContent(
+      "رندر واقعی ASS",
     );
+    expect(screen.getByTestId("bundled-font-status")).toHaveTextContent(
+      "وزیرمتن",
+    );
+    expect(screen.getByTestId("bundled-font-status")).toHaveTextContent(
+      "استعداد",
+    );
+    expect(screen.getByTestId("bundled-font-status")).toHaveTextContent("ساحل");
 
-    expect(container.querySelector("video")).toBeNull();
+    // پیش‌نمایش/پخش‌کننده قبل از کنترل‌های ظاهر در DOM قرار دارد.
+    const fontControl = screen.getByTestId("appearance-font");
     expect(
-      screen.getByText(/پیش‌نمایش — پخش واقعی نیست/),
-    ).toBeVisible();
-    const preview = screen.getByTestId("appearance-preview-text");
-    expect(preview).toHaveTextContent("سلام! این یک پیش‌نمایش");
-    expect(preview.style.fontFamily).toContain("Vazirmatn");
-    expect(preview.style.fontSize).toBe("20px");
+      preview.compareDocumentPosition(fontControl) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
 
-    fireEvent.change(screen.getByTestId("appearance-font"), {
-      target: { value: "Tahoma" },
-    });
-    expect(preview.style.fontFamily).toContain("Tahoma");
+    const fontLabels = [...(fontControl as HTMLSelectElement).options].map(
+      (option) => option.textContent ?? "",
+    );
+    expect(fontLabels.some((label) => label.includes("Vazirmatn — وزیرمتن"))).toBe(
+      true,
+    );
+    expect(fontLabels.some((label) => label.includes("Estedad — استعداد"))).toBe(
+      true,
+    );
+    expect(fontLabels.some((label) => label.includes("Sahel — ساحل"))).toBe(true);
 
+    expect(preview).toHaveAttribute(
+      "data-video",
+      "C:\\Media\\Show.S01E01.mkv",
+    );
+    expect(preview).toHaveAttribute(
+      "data-subtitle",
+      "C:\\Media\\Show.S01E01.srt",
+    );
+    expect(preview).toHaveAttribute("data-font", "Vazirmatn");
+    expect(preview).toHaveAttribute("data-size", "60");
+
+    fireEvent.change(fontControl, { target: { value: "Estedad" } });
+    expect(preview).toHaveAttribute("data-font", "Estedad");
     fireEvent.change(screen.getByTestId("appearance-font-size"), {
       target: { value: "80" },
     });
-    expect(preview.style.fontSize).toBe("27px");
-
+    expect(preview).toHaveAttribute("data-size", "80");
     fireEvent.change(screen.getByTestId("appearance-primary-color"), {
       target: { value: "#ff0000" },
     });
-    expect(preview.style.color).toBe("rgb(255, 0, 0)");
-
+    expect(preview).toHaveAttribute("data-primary", "#FF0000");
     fireEvent.change(screen.getByTestId("appearance-background-color"), {
       target: { value: "#0000ff" },
     });
     fireEvent.change(screen.getByTestId("appearance-background-opacity"), {
       target: { value: "100" },
     });
-    expect(preview.style.backgroundColor).toBe("rgb(0, 0, 255)");
-
+    expect(preview).toHaveAttribute("data-background", "#0000FF");
+    expect(preview).toHaveAttribute("data-opacity", "100");
     fireEvent.change(screen.getByTestId("appearance-outline-color"), {
       target: { value: "#00ff00" },
     });
     fireEvent.change(screen.getByTestId("appearance-outline"), {
       target: { value: "8" },
     });
-    const styleText = preview.getAttribute("style") ?? "";
-    expect(styleText).toContain("-webkit-text-stroke");
-    expect(styleText).toContain("rgb(0, 255, 0)");
-
+    fireEvent.change(screen.getByTestId("appearance-shadow"), {
+      target: { value: "3" },
+    });
+    expect(preview).toHaveAttribute("data-outline-color", "#00FF00");
+    expect(preview).toHaveAttribute("data-outline", "8");
+    expect(preview).toHaveAttribute("data-shadow", "3");
     fireEvent.change(screen.getByTestId("appearance-horizontal"), {
-      target: { value: "right" },
+      target: { value: "left" },
     });
     fireEvent.change(screen.getByTestId("appearance-vertical"), {
       target: { value: "top" },
     });
-    expect(screen.getByTestId("appearance-preview-text").parentElement).toHaveStyle({
-      textAlign: "right",
+    expect(preview).toHaveAttribute("data-alignment", "7");
+    fireEvent.change(screen.getByTestId("appearance-margin-v"), {
+      target: { value: "96" },
     });
-    expect(screen.getByTestId("appearance-preview")).toHaveStyle({
-      justifyContent: "flex-start",
-    });
+    expect(preview).toHaveAttribute("data-margin", "96");
+  });
+
+  it("populates editable settings from appearance presets", async () => {
+    renderModal();
+    const preview = await screen.findByTestId("mock-preview-player");
+    fireEvent.click(screen.getByTestId("appearance-preset-cinematic"));
+    expect(screen.getByTestId("appearance-font")).toHaveValue("Estedad");
+    expect(preview).toHaveAttribute("data-font", "Estedad");
+    expect(preview).toHaveAttribute("data-primary", "#FFE7A3");
+    expect(preview).toHaveAttribute("data-opacity", "45");
+    expect(screen.getByTestId("appearance-preset-cinematic")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByTestId("appearance-preset-noBackground"));
+    expect(preview).toHaveAttribute("data-opacity", "0");
+    expect(screen.getByTestId("appearance-preset-noBackground")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByTestId("appearance-preset-classic"));
+    expect(screen.getByTestId("appearance-font")).toHaveValue("Tahoma");
+    expect(screen.getByTestId("appearance-font-size")).toHaveValue("56");
   });
 
   it("handles unavailable fonts gracefully and resets defaults locally", async () => {
@@ -193,17 +328,18 @@ describe("SubtitleAppearanceModal", () => {
       subtitleAppearance: { ...PRESET, fontName: "Missing Font" },
     };
     renderModal();
-    expect(
-      await screen.findByTestId("appearance-font-fallback-warning"),
-    ).toBeVisible();
-    const preview = screen.getByTestId("appearance-preview-text");
-    expect(preview.style.fontFamily).toContain("Missing Font");
-    expect(preview.style.fontFamily).toContain("Tahoma");
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("appearance-font-fallback-warning"),
+      ).toBeVisible(),
+    );
+    const preview = screen.getByTestId("mock-preview-player");
+    expect(preview).toHaveAttribute("data-font", "Missing Font");
 
     fireEvent.click(screen.getByTestId("appearance-reset"));
     expect(screen.getByTestId("appearance-font")).toHaveValue("Tahoma");
     expect(screen.getByTestId("appearance-font-size")).toHaveValue("56");
-    expect(preview.style.fontFamily).toContain("Tahoma");
+    expect(preview).toHaveAttribute("data-font", "Tahoma");
     expect(
       screen.queryByTestId("appearance-font-fallback-warning"),
     ).not.toBeInTheDocument();
@@ -226,8 +362,9 @@ describe("SubtitleAppearanceModal", () => {
     );
     expect(screen.getByTestId("appearance-font-size")).toHaveValue("160");
     expect(screen.getByTestId("appearance-primary-color")).toHaveValue("#ffffff");
-    expect(screen.getByTestId("appearance-preview-text").style.color).toBe(
-      "rgb(255, 255, 255)",
+    expect(screen.getByTestId("mock-preview-player")).toHaveAttribute(
+      "data-primary",
+      "#FFFFFF",
     );
   });
 
@@ -246,25 +383,47 @@ describe("SubtitleAppearanceModal", () => {
       ),
     );
     await waitFor(() => expect(mocks.reloadSettings).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText("ظاهر پیش‌فرض زیرنویس ذخیره شد.")).toBeVisible();
+    expect(
+      await screen.findByText("ظاهر پیش‌فرض زیرنویس ذخیره شد."),
+    ).toBeVisible();
   });
 
-  it("applies to one selected episode or all styleable episodes and excludes hardsub", async () => {
-    renderModal();
+  it("applies to one selected episode or all styleable episodes, maps subtitle hints and excludes hardsub", async () => {
+    renderModal(
+      [
+        synced("C:\\Media\\Show.S01E01.mkv"),
+        softsubbed("C:\\Media\\Show.S01E02.mkv"),
+        hardsubbed("C:\\Media\\Show.S01E03.mkv"),
+      ],
+      "C:\\Media\\Show.S01E02.mkv",
+    );
+    const preview = await screen.findByTestId("mock-preview-player");
     await waitFor(() =>
       expect(screen.getByTestId("appearance-font")).toHaveValue("Vazirmatn"),
     );
-    const options = [...screen.getByTestId("appearance-target").querySelectorAll("option")].map(
-      (option) => option.value,
-    );
+    // softSubbed درخواست زیرنویس خارجی ندارد؛ بک‌اند از Track داخلی استخراج می‌کند.
+    expect(preview).toHaveAttribute("data-video", "C:\\Media\\Show.S01E02.mkv");
+    expect(preview).toHaveAttribute("data-subtitle", "");
+
+    const options = [
+      ...(screen.getByTestId("appearance-target") as HTMLSelectElement).options,
+    ].map((option) => option.value);
     expect(options).toEqual([
       "C:\\Media\\Show.S01E01.mkv",
       "C:\\Media\\Show.S01E02.mkv",
     ]);
-    expect(
-      screen.getByTestId("appearance-hardsub-note"),
-    ).toHaveTextContent("هاردساب");
+    expect(screen.getByTestId("appearance-hardsub-note")).toBeVisible();
     expect(screen.queryByTestId("appearance-no-targets")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("appearance-target"), {
+      target: { value: "C:\\Media\\Show.S01E01.mkv" },
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("mock-preview-player")).toHaveAttribute(
+        "data-subtitle",
+        "C:\\Media\\Show.S01E01.srt",
+      ),
+    );
 
     fireEvent.click(screen.getByTestId("appearance-apply-one"));
     await waitFor(() =>
@@ -305,9 +464,11 @@ describe("SubtitleAppearanceModal", () => {
         onClose={mocks.onClose}
       />,
     );
-    await waitFor(() =>
-      expect(screen.getByTestId("appearance-no-targets")).toBeVisible(),
-    );
+    expect(screen.queryByTestId("mock-preview-player")).not.toBeInTheDocument();
+    expect(
+      await screen.findByTestId("appearance-preview-no-target"),
+    ).toHaveTextContent("هاردساب");
+    expect(screen.getByTestId("appearance-no-targets")).toBeVisible();
     expect(screen.getByTestId("appearance-hardsub-note")).toBeVisible();
     expect(screen.getByTestId("appearance-apply-one")).toBeDisabled();
     expect(screen.getByTestId("appearance-apply-all")).toBeDisabled();
@@ -319,6 +480,7 @@ describe("SubtitleAppearanceModal", () => {
         onClose={mocks.onClose}
       />,
     );
+    await screen.findByTestId("mock-preview-player");
     mocks.applySubtitleAppearance.mockRejectedValueOnce("disk full");
     fireEvent.click(screen.getByTestId("appearance-apply-one"));
     expect(await screen.findByRole("alert")).toHaveTextContent(

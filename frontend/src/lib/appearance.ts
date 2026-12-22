@@ -17,6 +17,114 @@ export const DEFAULT_SUBTITLE_APPEARANCE: SubtitleAppearance = {
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/;
 
+/** خانواده‌های همراه برنامه — نام‌های خوانای فارسی و فایل‌های TTF محلی. */
+export const BUNDLED_FONT_LABELS: Record<string, string> = {
+  Vazirmatn: "وزیرمتن",
+  Estedad: "استعداد",
+  Sahel: "ساحل",
+};
+
+export const BUNDLED_FONT_FILES: Record<
+  string,
+  { regular: string; bold: string }
+> = {
+  Vazirmatn: {
+    regular: "/fonts/Vazirmatn-Regular.ttf",
+    bold: "/fonts/Vazirmatn-Bold.ttf",
+  },
+  Estedad: {
+    regular: "/fonts/Estedad-Regular.ttf",
+    bold: "/fonts/Estedad-Bold.ttf",
+  },
+  Sahel: {
+    regular: "/fonts/Sahel.ttf",
+    bold: "/fonts/Sahel-Bold.ttf",
+  },
+};
+
+export function bundledFontKey(family: string): string | null {
+  const lower = family.trim().toLowerCase();
+  return (
+    Object.keys(BUNDLED_FONT_FILES).find(
+      (name) => name.toLowerCase() === lower,
+    ) ?? null
+  );
+}
+
+export function bundledFontFiles(
+  family: string,
+): { regular: string; bold: string } | null {
+  const key = bundledFontKey(family);
+  return key ? BUNDLED_FONT_FILES[key] : null;
+}
+
+export function fontDisplayLabel(family: string): string {
+  const key = bundledFontKey(family);
+  const persian = key ? BUNDLED_FONT_LABELS[key] : null;
+  return persian ? `${family} — ${persian}` : family;
+}
+
+/** پرست‌های آماده فقط مقادیر قابل‌ویرایش را پر می‌کنند؛ رندر جداگانه‌ای ندارند. */
+export const APPEARANCE_PRESETS: {
+  id: "classic" | "readable" | "noBackground" | "cinematic";
+  label: string;
+  appearance: SubtitleAppearance;
+}[] = [
+  {
+    id: "classic",
+    label: "کلاسیک",
+    appearance: { ...DEFAULT_SUBTITLE_APPEARANCE },
+  },
+  {
+    id: "readable",
+    label: "خوانا",
+    appearance: {
+      fontName: "Vazirmatn",
+      fontSize: 64,
+      primaryColor: "#FFFFFF",
+      outlineColor: "#000000",
+      outline: 4,
+      shadow: 1,
+      backgroundColor: "#000000",
+      backgroundOpacity: 85,
+      alignment: 2,
+      marginV: 64,
+    },
+  },
+  {
+    id: "noBackground",
+    label: "بدون پس‌زمینه",
+    appearance: {
+      fontName: "Vazirmatn",
+      fontSize: 60,
+      primaryColor: "#FFFFFF",
+      outlineColor: "#000000",
+      outline: 4,
+      shadow: 1,
+      backgroundColor: "#000000",
+      backgroundOpacity: 0,
+      alignment: 2,
+      marginV: 56,
+    },
+  },
+  {
+    id: "cinematic",
+    label: "سینمایی",
+    appearance: {
+      fontName: "Estedad",
+      fontSize: 58,
+      primaryColor: "#FFE7A3",
+      outlineColor: "#000000",
+      outline: 3,
+      shadow: 2,
+      backgroundColor: "#000000",
+      backgroundOpacity: 45,
+      alignment: 2,
+      marginV: 52,
+    },
+  },
+];
+
 export function normalizeHexColor(
   value: unknown,
   fallback: string,
