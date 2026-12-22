@@ -57,7 +57,7 @@ export const HISTORY_STATUS_LABELS: Record<HistoryStatus, string> = {
   needsReview: "نیازمند بررسی",
   failed: "ناموفق",
   conflict: "تعارض حفظ‌شده",
-  unchanged: "بدون تغییر (کیفیت پایین)",
+  unchanged: "بدون تغییر (همگام‌سازی نامطمئن)",
   cancelled: "لغو‌شده",
   skipped: "پرش‌شده",
 };

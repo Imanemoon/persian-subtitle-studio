@@ -19,14 +19,47 @@ fn main() {
         .unwrap_or_else(|_| "persian".into())
         .trim()
         .to_string();
-    if mode == "mixed-group" {
-        // First two detected videos positive, third uncertain/negative, later positive.
+    if mode == "mixed-group"
+        || mode == "mixed-group-uncertain"
+        || mode == "mixed-group-error"
+        || mode == "first-only"
+    {
+        // First videos in the same group: deterministic per-video sample.
         let workspace_index = workspace_index(&image, &exe_dir());
-        mode = if workspace_index == 2 {
-            "none".into()
-        } else {
-            "persian".into()
+        mode = match mode.as_str() {
+            "mixed-group" => {
+                if workspace_index == 2 {
+                    "none".into()
+                } else {
+                    "persian".into()
+                }
+            }
+            "mixed-group-uncertain" => {
+                if workspace_index == 2 {
+                    "low".into()
+                } else {
+                    "persian".into()
+                }
+            }
+            "mixed-group-error" => {
+                if workspace_index == 2 {
+                    "fail".into()
+                } else {
+                    "persian".into()
+                }
+            }
+            "first-only" => {
+                if workspace_index == 0 {
+                    "persian".into()
+                } else {
+                    "none".into()
+                }
+            }
+            _ => "persian".into(),
         };
+        if mode == "fail" {
+            std::process::exit(3);
+        }
     }
 
     if mode == "fail" {

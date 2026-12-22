@@ -37,6 +37,9 @@ struct FfprobeFormat {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreviewMediaStreams {
     pub video_codec: Option<String>,
+    /// قالب پیکسل ویدیو (مثلاً `yuv420p` یا `yuv420p10le`) — برای رد کردن
+    /// نسخه‌های ۱۰/۱۲بیتی که WebView2/Media Foundation تصویرشان را پخش نمی‌کند.
+    pub video_pix_fmt: Option<String>,
     pub audio_codec: Option<String>,
     pub duration_seconds: Option<f64>,
 }
@@ -47,6 +50,8 @@ struct FfprobeStream {
     index: Option<u32>,
     #[serde(default)]
     codec_name: Option<String>,
+    #[serde(default)]
+    pix_fmt: Option<String>,
     #[serde(default)]
     codec_type: Option<String>,
     #[serde(default)]
@@ -198,7 +203,7 @@ pub fn probe_preview_streams(
             "-v",
             "error",
             "-show_entries",
-            "stream=codec_type,codec_name:format=duration",
+            "stream=codec_type,codec_name,pix_fmt:format=duration",
             "-of",
             "json",
         ],
@@ -213,13 +218,20 @@ pub fn parse_preview_streams(json: &str) -> Result<PreviewMediaStreams, String> 
     let parsed: FfprobeOutput =
         serde_json::from_str(json).map_err(|error| format!("پاسخ FFprobe نامعتبر بود: {error}"))?;
     let mut video_codec = None;
+    let mut video_pix_fmt = None;
     let mut audio_codec = None;
     for stream in parsed.streams {
         let Some(codec) = stream.codec_name.filter(|codec| !codec.trim().is_empty()) else {
             continue;
         };
         match stream.codec_type.as_deref() {
-            Some("video") if video_codec.is_none() => video_codec = Some(codec.to_lowercase()),
+            Some("video") if video_codec.is_none() => {
+                video_codec = Some(codec.to_lowercase());
+                video_pix_fmt = stream
+                    .pix_fmt
+                    .map(|value| value.trim().to_lowercase())
+                    .filter(|value| !value.is_empty());
+            }
             Some("audio") if audio_codec.is_none() => audio_codec = Some(codec.to_lowercase()),
             _ => {}
         }
@@ -231,6 +243,7 @@ pub fn parse_preview_streams(json: &str) -> Result<PreviewMediaStreams, String> 
         .filter(|value| value.is_finite() && *value > 0.0);
     Ok(PreviewMediaStreams {
         video_codec,
+        video_pix_fmt,
         audio_codec,
         duration_seconds,
     })
@@ -244,7 +257,7 @@ mod preview_probe_tests {
     fn parses_preview_streams_from_ffprobe_json() {
         let json = r#"{
             "streams": [
-                {"codec_name": "h264", "codec_type": "video"},
+                {"codec_name": "h264", "codec_type": "video", "pix_fmt": "yuv420p"},
                 {"codec_name": "aac", "codec_type": "audio"},
                 {"codec_name": "ass", "codec_type": "subtitle"}
             ],
@@ -252,6 +265,7 @@ mod preview_probe_tests {
         }"#;
         let parsed = parse_preview_streams(json).unwrap();
         assert_eq!(parsed.video_codec.as_deref(), Some("h264"));
+        assert_eq!(parsed.video_pix_fmt.as_deref(), Some("yuv420p"));
         assert_eq!(parsed.audio_codec.as_deref(), Some("aac"));
         assert_eq!(parsed.duration_seconds, Some(24.5));
     }
@@ -261,6 +275,7 @@ mod preview_probe_tests {
         let json = r#"{"streams":[{"codec_name":"HEVC","codec_type":"video"}],"format":{"duration":"N/A"}}"#;
         let parsed = parse_preview_streams(json).unwrap();
         assert_eq!(parsed.video_codec.as_deref(), Some("hevc"));
+        assert_eq!(parsed.video_pix_fmt, None);
         assert_eq!(parsed.audio_codec, None);
         assert_eq!(parsed.duration_seconds, None);
         assert!(parse_preview_streams("not json").is_err());

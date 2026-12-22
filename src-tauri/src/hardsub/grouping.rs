@@ -312,29 +312,21 @@ fn is_release_group(candidate: &str) -> bool {
 
 /// سه نمونهٔ مستقل مثبت برای تأیید «گروه دارای هاردساب».
 pub const POSITIVE_GROUP_SAMPLES: u32 = 3;
-/// تعداد نمونه‌های قطعیِ منفیِ مستقل برای تأیید «گروه بدون هاردساب».
-pub const NEGATIVE_GROUP_SAMPLES: u32 = 3;
 
 #[derive(Debug, Default, Clone, Copy)]
 struct GroupStats {
     confirmed: u32,
-    /// هر شاهد غیرمثبت/خطا گروه را برای تصمیم مثبت گروهی رد می‌کند.
+    /// هر شاهد غیرمثبت/نامطمئن/خطا گروه را برای تصمیم مثبت گروهی رد می‌کند.
     disqualified: bool,
-    /// تعداد نمونه‌های قطعی منفی (پوشش کامل، بدون خطا، بدون متن فارسی).
-    confident_negatives: u32,
-    /// هر ابهام/خطا/شاهد ناکافی تصمیم منفی گروهی را غیرفعال می‌کند.
-    uncertain: bool,
 }
 
 /// شمارش شواهد هر گروه برای تصمیم سطح گروه.
 ///
-/// دو تصمیم مستقل و محافظه‌کارانه:
-/// - **مثبت:** پس از **سه** تأیید مستقل OCR در یک گروه و تا وقتی هیچ نتیجهٔ
-///   غیرمثبت/خطایی در همان گروه ثبت نشده باشد، آیتم‌های بعدی بدون OCR با
-///   provenance گروهی هاردساب می‌شوند.
-/// - **منفی:** پس از **سه** نمونهٔ قطعی منفی در یک گروه و نبود هیچ شاهد
-///   مثبت/نامطمئنی، OCR قسمت‌های باقی‌ماندهٔ همان گروه رد می‌شود و مسیر عادی
-///   پردازش ادامه می‌یابد.
+/// تنها تصمیم مجاز: پس از **سه** تأیید مستقل OCR از سه ویدیوی متفاوت یک گروه
+/// و تا وقتی هیچ نتیجهٔ غیرمثبت/نامطمئن/خطایی در همان گروه ثبت نشده باشد،
+/// آیتم‌های بعدی همان گروه بدون OCR با provenance گروهی هاردساب می‌شوند.
+/// هیچ میان‌بر منفی‌ای وجود ندارد؛ نمونهٔ منفی یا مشکوک فقط انتشار مثبت را
+/// متوقف می‌کند و بقیهٔ قسمت‌ها مسیر تشخیص مستقل را ادامه می‌دهند.
 #[derive(Debug, Default)]
 pub struct GroupDecisionTracker {
     stats: std::collections::HashMap<String, GroupStats>,
@@ -350,26 +342,16 @@ impl GroupDecisionTracker {
         entry.confirmed += 1;
     }
 
-    /// سازگاری با فراخوان‌های قبلی: شاهد غیرمثبت بدون طبقه‌بندی دقیق، هم
-    /// تصمیم مثبت را رد می‌کند و هم تصمیم منفی را غیرفعال نگه می‌دارد.
+    /// ثبت هر شاهد غیرمثبت/نامطمئن/خطا — انتشار مثبت گروهی را برای همیشه
+    /// غیرفعال می‌کند؛ تأییدهای بعدی این تناقض را پاک نمی‌کنند.
     pub fn record_non_confirmed(&mut self, key: &GroupKey) {
         let entry = self.stats.entry(key.as_str().to_string()).or_default();
         entry.disqualified = true;
-        entry.uncertain = true;
     }
 
-    /// یک نمونهٔ قطعاً منفی (پوشش کامل، بدون خطا و بدون متن فارسی).
-    pub fn record_confident_negative(&mut self, key: &GroupKey) {
-        let entry = self.stats.entry(key.as_str().to_string()).or_default();
-        entry.confident_negatives += 1;
-        entry.disqualified = true;
-    }
-
-    /// نتیجهٔ نامطمئن/ناقص/خطا — تصمیم منفی گروهی دیگر مجاز نیست.
+    /// نتیجهٔ نامطمئن/ناقص/خطا — همان اثر ابطال انتشار مثبت گروهی.
     pub fn record_uncertain(&mut self, key: &GroupKey) {
-        let entry = self.stats.entry(key.as_str().to_string()).or_default();
-        entry.uncertain = true;
-        entry.disqualified = true;
+        self.record_non_confirmed(key);
     }
 
     /// آیا این گروه سه تأیید مستقل بدون هیچ شاهد مخالف/مشکوک دارد؟
@@ -380,32 +362,11 @@ impl GroupDecisionTracker {
             .unwrap_or(false)
     }
 
-    /// آیا سه نمونهٔ مستقل و قطعاً منفی این گروه را برای رد OCR بقیه تأیید
-    /// می‌کند؟ هر شاهد مثبت یا نامطمئن این تصمیم را باطل می‌کند.
-    pub fn can_skip_as_negative(&self, key: &GroupKey) -> bool {
-        self.stats
-            .get(key.as_str())
-            .map(|stats| {
-                stats.confirmed == 0
-                    && stats.confident_negatives >= NEGATIVE_GROUP_SAMPLES
-                    && !stats.uncertain
-            })
-            .unwrap_or(false)
-    }
-
     #[cfg(test)]
     pub fn confirmed_count(&self, key: &GroupKey) -> u32 {
         self.stats
             .get(key.as_str())
             .map(|stats| stats.confirmed)
-            .unwrap_or(0)
-    }
-
-    #[cfg(test)]
-    pub fn negative_count(&self, key: &GroupKey) -> u32 {
-        self.stats
-            .get(key.as_str())
-            .map(|stats| stats.confident_negatives)
             .unwrap_or(0)
     }
 }
@@ -671,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn negative_group_requires_three_confident_negatives_and_rejects_mixed_evidence() {
+    fn negative_or_uncertain_sample_blocks_group_use_without_recovering() {
         let ff = fp(1920, 1080, "h264");
         let key = group_key(Some("Show"), Some(1), "Show.S01E01.mkv", &ff).unwrap();
         let other_group = group_key(
@@ -682,39 +643,30 @@ mod tests {
         )
         .unwrap();
 
-        let mut tracker = GroupDecisionTracker::new();
-        tracker.record_confident_negative(&key);
-        tracker.record_confident_negative(&key);
-        assert!(!tracker.can_skip_as_negative(&key), "دو نمونه کافی نیست");
-        tracker.record_confident_negative(&key);
-        assert!(tracker.can_skip_as_negative(&key));
-        assert_eq!(tracker.negative_count(&key), 3);
-        assert!(!tracker.can_use_group(&key), "گروه منفی نباید مثبت شود");
-        assert!(
-            !tracker.can_skip_as_negative(&other_group),
-            "تصمیم منفی نباید به گروه/رلیز دیگر سرایت کند"
-        );
+        // دو مثبت + یک منفی: هرگز منتشر نمی‌شود؛ تأییدهای بعدی هم آن را برنمی‌گردانند.
+        let mut neg = GroupDecisionTracker::new();
+        neg.record_confirmed(&key);
+        neg.record_confirmed(&key);
+        neg.record_non_confirmed(&key);
+        assert!(!neg.can_use_group(&key));
+        neg.record_confirmed(&key);
+        assert!(!neg.can_use_group(&key));
 
-        // شاهد نامطمئن یا شاهد مثبت تصمیم منفی را باطل می‌کند.
-        let mut mixed = GroupDecisionTracker::new();
-        mixed.record_confident_negative(&key);
-        mixed.record_confident_negative(&key);
-        mixed.record_uncertain(&key);
-        mixed.record_confident_negative(&key);
-        assert!(!mixed.can_skip_as_negative(&key));
+        // دو مثبت + یک نامطمئن/خطا: همان محافظه‌کاری.
+        let mut uncertain = GroupDecisionTracker::new();
+        uncertain.record_confirmed(&key);
+        uncertain.record_confirmed(&key);
+        uncertain.record_uncertain(&key);
+        assert!(!uncertain.can_use_group(&key));
+        uncertain.record_confirmed(&key);
+        assert!(!uncertain.can_use_group(&key));
 
-        let mut with_positive = GroupDecisionTracker::new();
-        with_positive.record_confident_negative(&key);
-        with_positive.record_confident_negative(&key);
-        with_positive.record_confirmed(&key);
-        with_positive.record_confident_negative(&key);
-        assert!(
-            !with_positive.can_skip_as_negative(&key),
-            "شاهد مثبت در نمونه‌ها تصمیم منفی گروهی را ممنوع می‌کند"
-        );
-        assert!(
-            !with_positive.can_use_group(&key),
-            "تصمیم مثبت فراتر از دو تأیید و بدون شاهد منفی نیازمند سه نمونه است"
-        );
+        // انتشار مثبت فقط در همان گروه است.
+        let mut clean = GroupDecisionTracker::new();
+        for _ in 0..3 {
+            clean.record_confirmed(&key);
+        }
+        assert!(clean.can_use_group(&key));
+        assert!(!clean.can_use_group(&other_group));
     }
 }

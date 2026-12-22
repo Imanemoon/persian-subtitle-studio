@@ -524,6 +524,24 @@ describe("ResultsList", () => {
     );
   });
 
+  it("explains uncertain automatic sync without calling the video quality low", () => {
+    const technicalReason =
+      "اطمینان همگام‌سازی خودکار کم بود — زیرنویس بدون تغییر زمانی ماند (آفست یافت‌شده: 36.110s)";
+    renderList([
+      item("C:\\Media\\Show.S01E05.mkv", {
+        outcome: { kind: "unchangedLowQuality", reason: technicalReason },
+      }),
+    ]);
+
+    expect(screen.getByText("همگام‌سازی نامطمئن")).toBeInTheDocument();
+    const detail = screen.getByTestId("result-outcome-detail");
+    expect(detail).toHaveTextContent("اطمینان همگام‌سازی خودکار کافی نبود");
+    expect(detail).toHaveTextContent("زمان‌بندی زیرنویس تغییر نکرد");
+    expect(detail).toHaveTextContent("ویدیو دست‌نخورده ماند");
+    expect(detail).toHaveAttribute("title", technicalReason);
+    expect(detail).not.toHaveTextContent("کیفیت پایین");
+  });
+
   it("makes an extracted subtitle available after SoftSub extraction", async () => {
     renderList([
       item("C:\\Media\\Movie.mkv", {

@@ -142,6 +142,7 @@ pub struct PreviewTransportDecision {
 pub fn plan_preview_transport(
     source_ext: &str,
     video_codec: Option<&str>,
+    video_pix_fmt: Option<&str>,
     audio_codec: Option<&str>,
 ) -> PreviewTransportDecision {
     let ext = source_ext.trim_start_matches('.').to_ascii_lowercase();
@@ -155,6 +156,37 @@ pub fn plan_preview_transport(
             notice: None,
         };
     };
+    // WebView2/Media Foundation زیرنویس تصویریِ ۱۰/۱۲بیتی H.264/VP9 را پخش
+    // نمی‌کند؛ این فایل‌ها اغلب فقط صدایشان شنیده می‌شود و تصویر سیاه می‌ماند.
+    // به‌جای صفحهٔ سیاه، صریحاً مسیر پخش‌کنندهٔ بیرونی پیشنهاد می‌شود.
+    let pix_fmt = video_pix_fmt
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let high_bit_depth = !pix_fmt.is_empty()
+        && (pix_fmt.contains("10le")
+            || pix_fmt.contains("10be")
+            || pix_fmt.contains("12le")
+            || pix_fmt.contains("12be")
+            || pix_fmt.contains("14le")
+            || pix_fmt.contains("16le")
+            || pix_fmt.starts_with("p0")
+            || pix_fmt.starts_with("y2")
+            || pix_fmt.starts_with("y4"));
+    if high_bit_depth
+        && (is_mp4_video_codec(&video.to_ascii_lowercase())
+            || is_webm_video_codec(&video.to_ascii_lowercase()))
+    {
+        return PreviewTransportDecision {
+            playable: false,
+            container: None,
+            remuxed: false,
+            include_audio: false,
+            reason: Some(
+                "این ویدیو ۱۰/۱۲بیتی است و پخش‌کنندهٔ داخلی از آن پشتیبانی نمی‌کند؛ فایل اصلی دست‌نخورده است — از پخش‌کنندهٔ بیرونی استفاده کنید.".into(),
+            ),
+            notice: None,
+        };
+    }
     let audio = audio_codec
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -455,6 +487,7 @@ pub fn prepare_preview_media(
     let decision = plan_preview_transport(
         &ext,
         streams.video_codec.as_deref(),
+        streams.video_pix_fmt.as_deref(),
         streams.audio_codec.as_deref(),
     );
     let audio_present = streams.audio_codec.is_some();
@@ -798,34 +831,39 @@ mod tests {
 
     #[test]
     fn transport_plan_covers_mp4_mkv_webm_and_unsupported_codecs() {
-        let direct = plan_preview_transport("mp4", Some("h264"), Some("aac"));
+        let direct = plan_preview_transport("mp4", Some("h264"), Some("yuv420p"), Some("aac"));
         assert!(direct.playable && !direct.remuxed && direct.include_audio);
         assert_eq!(direct.container, Some("mp4"));
         assert!(direct.reason.is_none() && direct.notice.is_none());
 
-        let mkv = plan_preview_transport("mkv", Some("h264"), Some("aac"));
+        let mkv = plan_preview_transport("mkv", Some("h264"), Some("yuv420p"), Some("aac"));
         assert!(mkv.playable && mkv.remuxed && mkv.include_audio);
         assert_eq!(mkv.container, Some("mp4"));
         assert!(mkv.notice.unwrap().contains("MP4"));
 
         // صدای ناسازگار → ویدیوی بی‌صدا با هشدار روشن، نه transcoding.
-        let silent = plan_preview_transport("mkv", Some("h264"), Some("ac3"));
+        let silent = plan_preview_transport("mkv", Some("h264"), Some("yuv420p"), Some("ac3"));
         assert!(silent.playable && silent.remuxed && !silent.include_audio);
         assert_eq!(silent.container, Some("mp4"));
         assert!(silent.notice.unwrap().contains("بدون صدا"));
 
         // WebM سازگار مستقیم.
-        let webm = plan_preview_transport("webm", Some("vp9"), Some("opus"));
+        let webm = plan_preview_transport("webm", Some("vp9"), Some("yuv420p"), Some("opus"));
         assert!(webm.playable && !webm.remuxed && webm.include_audio);
         assert_eq!(webm.container, Some("webm"));
         assert!(webm.reason.is_none() && webm.notice.is_none());
 
         // کدک پشتیبانی‌نشده صریحاً رد می‌شود.
-        let unsupported = plan_preview_transport("mkv", Some("hevc"), Some("aac"));
+        let unsupported = plan_preview_transport("mkv", Some("hevc"), Some("yuv420p"), Some("aac"));
         assert!(!unsupported.playable && unsupported.container.is_none() && !unsupported.remuxed);
         assert!(unsupported.reason.unwrap().contains("HEVC"));
-        let missing = plan_preview_transport("mp4", None, None);
+        let missing = plan_preview_transport("mp4", None, None, None);
         assert!(!missing.playable && missing.reason.unwrap().contains("تشخیص"));
+
+        // H.264 ده‌بیتی با وجود codec سازگار نباید به صفحهٔ سیاه با صدا برسد.
+        let ten_bit = plan_preview_transport("mkv", Some("h264"), Some("yuv420p10le"), Some("aac"));
+        assert!(!ten_bit.playable && ten_bit.container.is_none() && !ten_bit.remuxed);
+        assert!(ten_bit.reason.unwrap().contains("پخش‌کنندهٔ بیرونی"));
     }
 
     #[test]

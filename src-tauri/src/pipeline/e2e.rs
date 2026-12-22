@@ -385,10 +385,14 @@ impl Harness {
 
     /// sidecar کنار یک ویدیو با محتوای دلخواه
     fn sidecar(&self, video: &Path, suffix: &str, content: &str) -> PathBuf {
-        let stem = video.file_stem().unwrap().to_string_lossy();
-        let path = video.parent().unwrap().join(format!("{stem}{suffix}"));
+        let path = self.sidecar_path(video, suffix);
         fs::write(&path, content).unwrap();
         path
+    }
+
+    fn sidecar_path(&self, video: &Path, suffix: &str) -> PathBuf {
+        let stem = video.file_stem().unwrap().to_string_lossy();
+        video.parent().unwrap().join(format!("{stem}{suffix}"))
     }
 
     /// sidecar با بایت‌های خراب
@@ -680,6 +684,35 @@ fn extracted_path(video: &Path) -> PathBuf {
         "{}.fa.srt",
         video.file_stem().unwrap().to_string_lossy()
     ))
+}
+
+/// عکس‌برداری کامل از فایل‌های یک پوشه (نام نسبی → بایت‌ها) برای اثبات
+/// دست‌نخورده ماندن فایل‌ها و نبود خروجی تکراری.
+fn file_tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn visit(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                visit(root, &path, out);
+            } else if file_type.is_file() {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned();
+                out.insert(rel, fs::read(&path).unwrap_or_default());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    visit(root, root, &mut out);
+    out
 }
 
 fn assert_no_softsub_workspace(video: &Path) {
@@ -1568,7 +1601,7 @@ fn hardsub_confirmed_skips_download_and_preserves_source() {
     assert_eq!(h.video_bytes(&video), before);
 }
 
-/// بهینه‌سازی گروهی: پس از دو تأیید مستقل در یک گروه انتشارِ قطعی،
+/// بهینه‌سازی گروهی: پس از سه تأیید مستقل در یک گروه انتشارِ قطعی،
 /// آیتم‌های بعدی همان گروه از تصمیم گروهی استفاده می‌کنند و provenance آن‌ها
 /// `group` است — نه ادعای OCR مستقل.
 #[test]
@@ -1699,7 +1732,7 @@ fn hardsub_group_decision_does_not_cross_release_groups() {
 }
 
 /// سریال با هویت مطمئن (نام سریال + فصل + اثر انگشت فنی) حتی بدون برچسب
-/// گروه انتشار، پس از دو تأیید مستقل بقیهٔ قسمت‌های همان گروه را بدون OCR
+/// گروه انتشار، پس از سه تأیید مستقل بقیهٔ قسمت‌های همان گروه را بدون OCR
 /// گروهی می‌کند؛ ویدیوهای سریال دیگر هرگز از این تصمیم ارث نمی‌برند.
 #[test]
 fn hardsub_confident_show_group_propagates_without_release_tags() {
@@ -1838,6 +1871,286 @@ fn hardsub_mixed_group_evidence_never_propagates_positive() {
     );
 }
 
+/// عدم انتشار مثبت گروهی در برابر دو مثبت + یک نامطمئن یا خطای OCR:
+/// نتیجهٔ غیرمثبت گروه را برای همیشه رد می‌کند و قسمت چهارم باید OCR مستقل
+/// داشته باشد (provenance=`ocr`، نه group).
+#[test]
+fn hardsub_group_with_uncertain_or_ocr_error_never_propagates() {
+    for mode in ["mixed-group-uncertain", "mixed-group-error"] {
+        let h = Harness::new(&format!("hardsub-group-{mode}"));
+        h.set_ffs("success");
+        h.set_hardsub_detection(mode);
+        let names = [
+            "Show.S01E01.1080p.WEB-DL.x264-GalaxyRG.mkv",
+            "Show.S01E02.1080p.WEB-DL.x264-GalaxyRG.mkv",
+            "Show.S01E03.1080p.WEB-DL.x264-GalaxyRG.mkv",
+            "Show.S01E04.1080p.WEB-DL.x264-GalaxyRG.mkv",
+        ];
+        let mut videos = Vec::new();
+        for name in names {
+            let video = h.video(name);
+            h.probe_json(&video, JSON_NONE);
+            h.probe_duration(&video, 40.0);
+            videos.push(video);
+        }
+        let run = run_pipeline(
+            Arc::clone(&h.state),
+            videos
+                .iter()
+                .map(|v| v.to_string_lossy().into_owned())
+                .collect(),
+            None,
+            KeyChoice::Missing,
+            None,
+        );
+        assert_eq!(run.summary.status, PipelineStatus::Completed, "{mode}");
+        assert!(
+            matches!(run.outcome(&videos[0]), ItemOutcome::Hardsubbed),
+            "{mode}: {0:?}",
+            run.outcome(&videos[0])
+        );
+        assert!(
+            matches!(run.outcome(&videos[1]), ItemOutcome::Hardsubbed),
+            "{mode}: {0:?}",
+            run.outcome(&videos[1])
+        );
+        assert!(
+            !matches!(run.outcome(&videos[2]), ItemOutcome::Hardsubbed),
+            "{mode}: نتیجهٔ غیرمثبت/خطا نباید هاردساب شود"
+        );
+        assert_eq!(
+            run.artifacts(&videos[0]).hardsub_provenance.as_deref(),
+            Some("ocr"),
+            "{mode}"
+        );
+        assert_eq!(
+            run.artifacts(&videos[1]).hardsub_provenance.as_deref(),
+            Some("ocr"),
+            "{mode}"
+        );
+        assert!(
+            run.artifacts(&videos[2]).hardsub_provenance.is_none(),
+            "{mode}"
+        );
+        assert!(
+            matches!(run.outcome(&videos[3]), ItemOutcome::Hardsubbed),
+            "{mode}"
+        );
+        assert_eq!(
+            run.artifacts(&videos[3]).hardsub_provenance.as_deref(),
+            Some("ocr"),
+            "{mode}: پس از شاهد نامطمئن/خطا قسمت چهارم باید OCR مستقل داشته باشد"
+        );
+        assert_eq!(run.summary.counts.hardsubbed, 3, "{mode}");
+    }
+}
+
+/// وجود sidecarهای فارسی (fa.srt / srt آماده) یا خروجی قبلی نباید مانع
+/// تشخیص تصویری هاردساب شود؛ اگر تصویر حک‌شده باشد آیتم Hardsubbed می‌شود و
+/// همهٔ SRTها دست‌نخورده می‌مانند و هیچ فایل/خروجی تازه‌ای ساخته نمی‌شود.
+/// اجرای دوباره روی همان پوشه هم نباید فایل تکراری بسازد یا چیزی را بازنویسی کند.
+#[test]
+fn hardsub_existing_sidecars_and_outputs_do_not_hide_burned_picture() {
+    let h = Harness::sidecar_mode("hardsub-existing-sidecars");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("persian");
+    let names = [
+        "Overlord.II.S02E01.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+        "Overlord.II.S02E02.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+        "Overlord.II.S02E03.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+        "Overlord.II.S02E04.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+    ];
+    let mut videos = Vec::new();
+    for name in names {
+        let video = h.video(name);
+        h.probe_json(&video, JSON_NONE);
+        h.probe_duration(&video, 40.0);
+        videos.push(video);
+    }
+    // E01: فقط sidecar خام fa.srt (بدون سینک)؛ E02/E03: خروجی نهایی .srt
+    // (AlreadySynced)؛ E04: fa.srt برای گروه‌شدهٔ بعد از سه نمونه.
+    h.sidecar(&videos[0], ".fa.srt", SRT_FA_A);
+    h.sidecar(&videos[1], ".srt", SRT_FA_B);
+    h.sidecar(&videos[2], ".fa.srt", SRT_FA_A);
+    h.sidecar(&videos[2], ".srt", SRT_FA_B);
+    h.sidecar(&videos[3], ".fa.srt", SRT_FA_B);
+    let lib = h.dir.join("lib");
+    let before = file_tree(&lib);
+    assert_eq!(before.len(), 9, "چهار MKV + پنج sidecar");
+    let paths: Vec<String> = videos
+        .iter()
+        .map(|v| v.to_string_lossy().into_owned())
+        .collect();
+
+    for pass in 1..=2 {
+        let run = run_pipeline(
+            Arc::clone(&h.state),
+            paths.clone(),
+            None,
+            KeyChoice::Present("k-test"),
+            Some(h.dir.clone()),
+        );
+        assert_eq!(run.summary.status, PipelineStatus::Completed, "pass {pass}");
+        assert_eq!(run.summary.counts.hardsubbed, 4, "pass {pass}");
+        assert_eq!(
+            run.summary.counts.already_synced, 0,
+            "pass {pass}: شمارندهٔ AlreadySynced باید به Hardsubbed منتقل شود"
+        );
+        assert_eq!(run.summary.counts.downloaded, 0, "pass {pass}");
+        assert_eq!(run.summary.counts.extracted, 0, "pass {pass}");
+        assert_eq!(run.summary.counts.synced, 0, "pass {pass}");
+        assert_eq!(run.summary.counts.conflicts, 0, "pass {pass}");
+        for (index, video) in videos.iter().enumerate() {
+            assert!(
+                matches!(run.outcome(video), ItemOutcome::Hardsubbed),
+                "pass {pass} video {index}: {:?}",
+                run.outcome(video)
+            );
+            let provenance = run.artifacts(video).hardsub_provenance.as_deref();
+            assert_eq!(
+                provenance,
+                Some(if index < 3 { "ocr" } else { "group" }),
+                "pass {pass} video {index}"
+            );
+        }
+        assert_eq!(
+            file_tree(&lib),
+            before,
+            "pass {pass}: sidecar/ویدیوها باید بایت‌به‌بایت دست‌نخورده بمانند و فایل تازه‌ای ساخته نشود"
+        );
+    }
+}
+
+/// وجود Track زیرنویس داخلی فارسی + تصویر هاردساب: تصمیم بر اساس تصویر است،
+/// آیتم Hardsubbed می‌شود و هیچ استخراج/خروجی زیرنویس تازه‌ای رخ نمی‌دهد.
+#[test]
+fn hardsub_with_embedded_subtitle_stream_never_extracts_when_burned() {
+    let h = Harness::sidecar_mode("hardsub-with-embedded-stream");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("persian");
+    let names = [
+        "Show.S01E01.1080p.WEB-DL.x264-GalaxyRG.mkv",
+        "Show.S01E02.1080p.WEB-DL.x264-GalaxyRG.mkv",
+        "Show.S01E03.1080p.WEB-DL.x264-GalaxyRG.mkv",
+        "Show.S01E04.1080p.WEB-DL.x264-GalaxyRG.mkv",
+    ];
+    let mut videos = Vec::new();
+    for name in names {
+        let video = h.video(name);
+        h.probe_json(&video, JSON_ONE_FA);
+        h.probe_duration(&video, 40.0);
+        videos.push(video);
+    }
+    let lib = h.dir.join("lib");
+    let before = file_tree(&lib);
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert_eq!(run.summary.counts.hardsubbed, 4);
+    assert_eq!(
+        run.summary.counts.extracted, 0,
+        "هیچ Track داخلی نباید استخراج شود"
+    );
+    assert_eq!(run.summary.counts.downloaded, 0);
+    for (index, video) in videos.iter().enumerate() {
+        assert!(matches!(run.outcome(video), ItemOutcome::Hardsubbed));
+        assert_eq!(
+            run.artifacts(video).hardsub_provenance.as_deref(),
+            Some(if index < 3 { "ocr" } else { "group" })
+        );
+        assert!(!extracted_path(video).exists(), "video {index}");
+        assert!(!placed_path(video).exists(), "video {index}");
+    }
+    assert_eq!(
+        file_tree(&lib),
+        before,
+        "فقط چهار MKV اصلی باید بمانند؛ نه استخراجی و نه خروجی تازه‌ای"
+    );
+}
+
+/// Force Hardsub میان‌بر گروهی سه‌نمونه‌ای را هم دور می‌زند و برای همهٔ قسمت‌ها
+/// OCR مستقل اجرا می‌کند (provenance همه `ocr` است).
+#[test]
+fn force_hardsub_bypasses_three_sample_group_shortcut() {
+    let h = Harness::new("force-hardsub-group");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("persian");
+    h.state.settings.lock().unwrap().hardsub.force_hardsub = true;
+    let names = [
+        "Overlord.II.S02E01.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+        "Overlord.II.S02E02.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+        "Overlord.II.S02E03.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+        "Overlord.II.S02E04.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+    ];
+    let mut videos = Vec::new();
+    for name in names {
+        let video = h.video(name);
+        h.probe_json(&video, JSON_NONE);
+        h.probe_duration(&video, 40.0);
+        videos.push(video);
+    }
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert_eq!(run.summary.counts.hardsubbed, 4);
+    for video in &videos {
+        assert!(matches!(run.outcome(video), ItemOutcome::Hardsubbed));
+        assert_eq!(
+            run.artifacts(video).hardsub_provenance.as_deref(),
+            Some("ocr"),
+            "Force Hardsub نباید برای هیچ قسمتی از تصمیم گروهی استفاده کند"
+        );
+    }
+
+    // هر چهار ویدیو باید کامل OCR شوند؛ مبنا: یک ویدیوی تنها با همان موتور.
+    let baseline = Harness::new("force-hardsub-group-baseline");
+    baseline.set_ffs("success");
+    baseline.set_subsource_tool("write-manifest-archives");
+    baseline.set_seven_zip_tool();
+    baseline.set_hardsub_detection("persian");
+    let single = baseline.video("Overlord.II.S02E01.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv");
+    baseline.probe_json(&single, JSON_NONE);
+    baseline.probe_duration(&single, 40.0);
+    let baseline_run = run_pipeline(
+        Arc::clone(&baseline.state),
+        vec![single.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert_eq!(baseline_run.summary.counts.hardsubbed, 1);
+    let per_video = baseline.ocr_calls();
+    assert!(per_video > 0);
+    assert_eq!(
+        h.ocr_calls(),
+        per_video * 4,
+        "Force Hardsub باید برای هر چهار قسمت OCR مستقل اجرا کند"
+    );
+}
+
 #[test]
 fn hardsub_static_scene_text_does_not_skip_video() {
     let h = Harness::new("hardsub-static");
@@ -1914,18 +2227,24 @@ fn hardsub_batch_mixes_hardsub_and_clean_sidecars() {
     h.set_ffs("success");
     h.set_subsource_tool("write-manifest-archives");
     h.set_seven_zip_tool();
-    h.set_hardsub_detection("persian");
+    // فقط ویدیوی اول پیکسل هاردساب دارد؛ دو ویدیوی دیگر با وجود sidecar
+    // واقعاً پاک‌اند و باید AlreadySynced بمانند.
+    h.set_hardsub_detection("first-only");
 
     let burned = h.video("Show.S01E20.mkv");
     h.probe_json(&burned, JSON_NONE);
     h.probe_duration(&burned, 40.0);
     let clean_a = h.video("Show.S01E21.mkv");
     h.probe_json(&clean_a, JSON_NONE);
+    h.probe_duration(&clean_a, 40.0);
     h.sidecar(&clean_a, ".fa.synced.srt", SRT_FA_A);
     let clean_b = h.video("Show.S01E22.mkv");
     h.probe_json(&clean_b, JSON_NONE);
+    h.probe_duration(&clean_b, 40.0);
     h.sidecar(&clean_b, ".fa.synced.srt", SRT_FA_A);
     let before_burned = h.video_bytes(&burned);
+    let before_clean_a = fs::read(h.sidecar_path(&clean_a, ".fa.synced.srt")).unwrap();
+    let before_clean_b = fs::read(h.sidecar_path(&clean_b, ".fa.synced.srt")).unwrap();
 
     let run = run_pipeline(
         Arc::clone(&h.state),
@@ -1947,6 +2266,43 @@ fn hardsub_batch_mixes_hardsub_and_clean_sidecars() {
     assert!(matches!(run.outcome(&clean_a), ItemOutcome::AlreadySynced));
     assert!(matches!(run.outcome(&clean_b), ItemOutcome::AlreadySynced));
     assert_eq!(h.video_bytes(&burned), before_burned);
+    assert_eq!(
+        fs::read(h.sidecar_path(&clean_a, ".fa.synced.srt")).unwrap(),
+        before_clean_a
+    );
+    assert_eq!(
+        fs::read(h.sidecar_path(&clean_b, ".fa.synced.srt")).unwrap(),
+        before_clean_b
+    );
+    assert!(
+        h.ocr_calls() > 0,
+        "sidecar موجود نباید تشخیص تصویری را رد کند"
+    );
+
+    // ویدیوی تنها (مبنا): تعداد فراخوانی OCR ویدیوی پاک+سایدکار صفر نیست؛
+    // یعنی ویدیوهای AlreadySynced هم واقعاً برای تشخیص هاردساب بررسی شدند.
+    let baseline = Harness::sidecar_mode("hardsub-batch-baseline");
+    baseline.set_ffs("success");
+    baseline.set_subsource_tool("write-manifest-archives");
+    baseline.set_seven_zip_tool();
+    baseline.set_hardsub_detection("first-only");
+    let only = baseline.video("Show.S01E20.mkv");
+    baseline.probe_json(&only, JSON_NONE);
+    baseline.probe_duration(&only, 40.0);
+    let baseline_run = run_pipeline(
+        Arc::clone(&baseline.state),
+        vec![only.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        Some(baseline.dir.clone()),
+    );
+    assert_eq!(baseline_run.summary.counts.hardsubbed, 1);
+    assert!(
+        h.ocr_calls() > baseline.ocr_calls(),
+        "OCR ویدیوهای دارای sidecar باید انجام شده باشد ({} > {})",
+        h.ocr_calls(),
+        baseline.ocr_calls()
+    );
 }
 #[test]
 fn hardsub_ocr_failure_continues_normal_pipeline() {
@@ -4328,12 +4684,11 @@ fn local_zip_discovery_never_guesses_ambiguous_episode() {
     );
 }
 
-/// سه نمونهٔ قطعی منفی در یک گروه باعث رد OCR قسمت‌های بعدی همان گروه می‌شود؛
-/// اما فصل دیگر و گروه انتشار دیگر هرگز از این تصمیم ارث نمی‌برند. شمارش OCR
-/// با پنج قسمت مورد انتظار (سه نمونهٔ گروه A + قسمت فصل ۲ + گروه B) برابر است
-/// و قسمت چهارم گروه A هیچ فراخوانی OCR اضافه‌ای ندارد.
+/// چند نمونهٔ قطعی منفی در یک گروه هرگز باعث رد OCR قسمت‌های بعدی همان گروه
+/// نمی‌شوند (هیچ میان‌بر منفی وجود ندارد)؛ فصل/گروه دیگر هم مستقل است. هر
+/// شش قسمت باید مسیر OCR مستقل را طی کنند و نتیجهٔ گروهی منفی منتشر نشود.
 #[test]
-fn hardsub_negative_group_skips_only_same_group_episodes() {
+fn hardsub_negative_samples_never_skip_ocr_for_same_group() {
     let h = Harness::new("hardsub-negative-cross");
     h.set_ffs("success");
     h.set_ffmpeg_mode("success");
@@ -4396,7 +4751,7 @@ fn hardsub_negative_group_skips_only_same_group_episodes() {
     );
 }
 
-/// هر ابهام/خطای OCR (گروه نامطمئن) تصمیم منفی گروهی را غیرفعال می‌کند؛
+/// هر ابهام/خطای OCR در نمونه‌های گروه، انتشار مثبت گروهی را غیرفعال می‌کند؛
 /// همهٔ قسمت‌ها مستقل امتحان می‌شوند (محافظه‌کارانه).
 #[test]
 fn hardsub_uncertain_group_keeps_individual_ocr_for_all_episodes() {
@@ -4453,10 +4808,10 @@ fn hardsub_uncertain_group_keeps_individual_ocr_for_all_episodes() {
     );
 }
 
-/// Force Hardsub تصمیم منفی گروهی را دور می‌زند و برای هر چهار قسمت OCR
-/// واقعی اجرا می‌کند (برخلاف حالت عادی که قسمت چهارم را رد می‌کند).
+/// Force Hardsub همهٔ میان‌برها را دور می‌زند و برای همهٔ چهار قسمت OCR
+/// واقعی اجرا می‌کند (بدون تصمیم گروهی یا میان‌بر نام فایل).
 #[test]
-fn force_hardsub_overrides_negative_group_skip() {
+fn force_hardsub_runs_independent_ocr_for_every_group_episode() {
     let forced = Harness::new("force-negative-forced");
     forced.set_ffs("success");
     forced.set_ffmpeg_mode("success");

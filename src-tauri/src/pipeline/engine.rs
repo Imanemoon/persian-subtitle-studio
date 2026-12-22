@@ -922,7 +922,283 @@ pub(crate) fn run_pipeline_body(
     set_counts_snapshot(control, &mut counts);
     ensure_running()?;
 
-    // ---- S4: Extracting ----
+    // ---- S4: DetectingHardsub (پیش از استخراج/دانلود) ----
+    // وجود sidecar، خروجی قبلی یا Track داخلی به‌تنهایی نبود هاردساب را ثابت
+    // نمی‌کند؛ همهٔ آیتم‌های آزاد یا AlreadySynced برای تشخیص تصویری بررسی
+    // می‌شوند. اگر تصویر تأیید شود، هیچ استخراج/دانلود/سینک/خروجی تازه‌ای
+    // ساخته نمی‌شود و همهٔ SRTهای موجود دست‌نخورده می‌مانند. فقط زیرنویس
+    // صریحاً واردشده/کشف‌شده از ZIP کاربر (has_sidecar) مقدم می‌ماند.
+    let mut needer_idxs: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, rt)| {
+            (rt.outcome.is_none() || matches!(rt.outcome, Some(ItemOutcome::AlreadySynced)))
+                && !rt.has_sidecar
+                && !rt.inspection_failed
+                && !has_matched_import(rt)
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    if !needer_idxs.is_empty() {
+        control.set_stage(PipelineStage::DetectingHardsub);
+        control.set_stage_progress(0, needer_idxs.len() as u32);
+        push_state!("بررسی هاردساب فارسی در تصویر…");
+        let mut group_ffprobe: Option<PathBuf> = None;
+        let detector = match (
+            crate::commands::media::resolve_tool(state, "ffmpeg"),
+            crate::commands::media::resolve_tool(state, "ffprobe"),
+            crate::commands::media::resolve_tool(state, "tesseract"),
+        ) {
+            (Ok(ffmpeg), Ok(ffprobe), Ok(tesseract)) => {
+                let detector =
+                    crate::hardsub::detect::Detector::new(ffmpeg, ffprobe.clone(), tesseract).ok();
+                if detector.is_some() {
+                    group_ffprobe = Some(ffprobe);
+                }
+                detector
+            }
+            _ => None,
+        };
+        if detector.is_none() {
+            crate::logging::warn(
+                "pipeline",
+                "تشخیص خودکار HardSub در دسترس نیست؛ مسیر عادی ادامه می‌یابد",
+            );
+            warnings.push("تشخیص خودکار هاردساب در دسترس نیست؛ پردازش عادی ادامه یافت.".into());
+        }
+
+        // هویت گروه فقط با شواهد چندگانه: نام سریال/فصل + امضای فنی نام فایل
+        // (حداقل سه دسته و برچسب گروه) + اثر انگشت واقعی FFprobe. اگر هر بخش
+        // مبهم باشد، آیتم به‌صورت مستقل OCR می‌شود.
+        let mut group_keys: HashMap<usize, Option<crate::hardsub::grouping::GroupKey>> =
+            HashMap::new();
+        if let (Some(_), Some(ffprobe)) = (detector.as_ref(), group_ffprobe.as_ref()) {
+            for &i in &needer_idxs {
+                let video = PathBuf::from(&items[i].video_path);
+                let fingerprint = match crate::media::ffprobe::probe_video_fingerprint(
+                    ffprobe, &video, &cancel,
+                ) {
+                    Ok(value) => value,
+                    Err(crate::media::ffprobe::ProbeError::Cancelled) => {
+                        mark_all_cancelled(control);
+                        return Err(PipelineError::Cancelled);
+                    }
+                    Err(_) => None,
+                };
+                let key = fingerprint.and_then(|fingerprint| {
+                    crate::hardsub::grouping::group_key(
+                        items[i].show_name.as_deref(),
+                        items[i].season,
+                        &items[i].video_file_name,
+                        &fingerprint,
+                    )
+                });
+                group_keys.insert(i, key);
+            }
+        }
+        // ترتیب نمونه‌گیری: اعضای هر گروه به‌ترتیب شمارهٔ قسمت پردازش می‌شوند
+        // تا «سه نمونهٔ اول» معرف اولین قسمت‌های همان گروه باشند، حتی اگر
+        // ورودی‌ها نامرتب باشند. ترتیب خود گروه‌ها بر اساس اولین ظهور حفظ می‌شود.
+        let ordered_needer_idxs: Vec<usize> = {
+            let mut order = Vec::with_capacity(needer_idxs.len());
+            let mut added: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            for &i in &needer_idxs {
+                if added.contains(&i) {
+                    continue;
+                }
+                if let Some(Some(key)) = group_keys.get(&i) {
+                    let mut members: Vec<usize> = needer_idxs
+                        .iter()
+                        .copied()
+                        .filter(
+                            |&j| matches!(group_keys.get(&j), Some(Some(other)) if other == key),
+                        )
+                        .collect();
+                    members.sort_by(|&a, &b| {
+                        episode_order_key(&items[a])
+                            .cmp(&episode_order_key(&items[b]))
+                            .then_with(|| {
+                                items[a]
+                                    .video_file_name
+                                    .to_lowercase()
+                                    .cmp(&items[b].video_file_name.to_lowercase())
+                            })
+                            .then_with(|| items[a].video_path.cmp(&items[b].video_path))
+                    });
+                    for member in members {
+                        if added.insert(member) {
+                            order.push(member);
+                        }
+                    }
+                } else {
+                    added.insert(i);
+                    order.push(i);
+                }
+            }
+            order
+        };
+        let mut group_tracker = crate::hardsub::grouping::GroupDecisionTracker::new();
+        let total = needer_idxs.len() as u32;
+        let mut done = 0u32;
+        for &i in &ordered_needer_idxs {
+            ensure_running()?;
+            if !matches!(items[i].outcome, None | Some(ItemOutcome::AlreadySynced)) {
+                continue;
+            }
+            items[i].stage = PipelineStage::DetectingHardsub;
+            items[i].stage_status = StageStatus::InProgress;
+            let stage_started = std::time::Instant::now();
+            control.set_current_file(Some(items[i].video_file_name.clone()));
+            control.set_message(format!("تشخیص هاردساب: {}", items[i].video_file_name));
+            emit_state(control, sink);
+            emit_item(control, sink, &items[i]);
+            let group_key = group_keys.get(&i).and_then(|key| key.clone());
+            let video = PathBuf::from(&items[i].video_path);
+            // نام فایل‌های قابل‌اعتماد مانند HardSub/Hardsubbed می‌توانند
+            // بدون OCR هاردساب را تشخیص دهند؛ مگر کاربر Force Hardsub را
+            // روشن کرده باشد که در آن صورت مسیر عادی تشخیص اجرا می‌شود.
+            if !force_hardsub
+                && crate::hardsub::detect::filename_indicates_hardsub(&items[i].video_file_name)
+            {
+                crate::logging::info(
+                    "pipeline",
+                    &format!(
+                        "هاردساب از روی نام فایل تأیید شد ({}ms، 0 فراخوانی OCR) و OCR رد شد — {}",
+                        stage_started.elapsed().as_millis(),
+                        items[i].video_file_name
+                    ),
+                );
+                mark_hardsub_outcome(&mut items[i], "filename", &mut counts);
+                emit_item(control, sink, &items[i]);
+                done += 1;
+                control.set_stage_progress(done, total);
+                emit_state(control, sink);
+                continue;
+            }
+            let Some(detector) = detector.as_ref() else {
+                items[i].stage_status = StageStatus::Done;
+                emit_item(control, sink, &items[i]);
+                done += 1;
+                control.set_stage_progress(done, total);
+                emit_state(control, sink);
+                continue;
+            };
+
+            // سیاست گروهی مثبت: فقط پس از سه تشخیص مستقلِ تأییدشده در همین
+            // گروه (بدون هیچ شاهد غیرمثبت/نامطمئن/خطا)، قسمت‌های بعدی همان
+            // گروه بدون OCR مجدد با provenance گروهی هاردساب می‌شوند. اگر سه
+            // نمونهٔ مثبت به دست نیاید، بقیهٔ قسمت‌ها مسیر عادی تشخیص را طی
+            // می‌کنند (هیچ میان‌بر منفی/مثبت زودهنگامی وجود ندارد).
+            if !force_hardsub {
+                if let Some(key) = group_key.as_ref() {
+                    if group_tracker.can_use_group(key) {
+                        crate::logging::info(
+                            "pipeline",
+                            &format!(
+                                "هاردساب از تصمیم گروهیِ سه‌نمونه‌ای تأییدشده استفاده کرد ({}ms، 0 فراخوانی OCR) — {}: {}",
+                                stage_started.elapsed().as_millis(),
+                                items[i].video_file_name,
+                                key.as_str()
+                            ),
+                        );
+                        mark_hardsub_outcome(&mut items[i], "group", &mut counts);
+                        emit_item(control, sink, &items[i]);
+                        done += 1;
+                        control.set_stage_progress(done, total);
+                        emit_state(control, sink);
+                        continue;
+                    }
+                }
+            }
+
+            match detector.detect(&video, &cancel) {
+                Ok(evidence) if evidence.confirmed => {
+                    crate::logging::info(
+                        "pipeline",
+                        &format!(
+                            "هاردساب فارسی تأیید شد — {}: {} ({}ms، {} فراخوانی OCR، {} خوشه، {} فریم)",
+                            items[i].video_file_name,
+                            evidence.reason,
+                            evidence.duration_ms,
+                            evidence.ocr_invocations,
+                            evidence.clusters_sampled,
+                            evidence.frames_sampled
+                        ),
+                    );
+                    mark_hardsub_outcome(&mut items[i], "ocr", &mut counts);
+                    if let Some(key) = group_key.as_ref() {
+                        group_tracker.record_confirmed(key);
+                    }
+                }
+                Ok(evidence) => {
+                    let confident_negative = evidence.is_confident_negative();
+                    if evidence.frames_with_persian == 0
+                        && evidence.samples.iter().any(|sample| sample.error.is_some())
+                    {
+                        crate::logging::warn(
+                            "pipeline",
+                            &format!(
+                                "تشخیص HardSub برای {} ناتمام ماند؛ ادامهٔ مسیر عادی: {} ({}ms، {} فراخوانی OCR)",
+                                items[i].video_file_name,
+                                evidence.reason,
+                                evidence.duration_ms,
+                                evidence.ocr_invocations
+                            ),
+                        );
+                    } else {
+                        crate::logging::info(
+                            "pipeline",
+                            &format!(
+                                "HardSub تأیید نشد — {}: {} ({}ms، {} فراخوانی OCR، {} خوشه)",
+                                items[i].video_file_name,
+                                evidence.reason,
+                                evidence.duration_ms,
+                                evidence.ocr_invocations,
+                                evidence.clusters_sampled
+                            ),
+                        );
+                    }
+                    if let Some(key) = group_key.as_ref() {
+                        if confident_negative {
+                            group_tracker.record_non_confirmed(key);
+                        } else {
+                            group_tracker.record_uncertain(key);
+                        }
+                    }
+                    items[i].stage_status = StageStatus::Done;
+                }
+                Err(crate::hardsub::detect::DetectError::Cancelled) => {
+                    mark_all_cancelled(control);
+                    return Err(PipelineError::Cancelled);
+                }
+                Err(err) => {
+                    crate::logging::warn(
+                        "pipeline",
+                        &format!(
+                            "تشخیص HardSub برای {} ناموفق بود؛ ادامهٔ مسیر عادی: {err:?}",
+                            items[i].video_file_name
+                        ),
+                    );
+                    if let Some(key) = group_key.as_ref() {
+                        group_tracker.record_uncertain(key);
+                    }
+                    items[i].stage_status = StageStatus::Done;
+                }
+            }
+            emit_item(control, sink, &items[i]);
+            done += 1;
+            control.set_stage_progress(done, total);
+            emit_state(control, sink);
+        }
+        control.clear_stage_progress();
+        needer_idxs.retain(|&i| items[i].outcome.is_none());
+        set_counts_snapshot(control, &mut counts);
+        sync_all(control, sink, &items);
+        ensure_running()?;
+    }
+
+    // ---- S5: Extracting ----
     control.set_stage(PipelineStage::Extracting);
     push_state!("استخراج زیرنویس‌های داخلی…");
     let library: Vec<VideoEntry> = state.library.lock().unwrap().clone();
@@ -930,6 +1206,11 @@ pub(crate) fn run_pipeline_body(
         .iter()
         .filter(|entry| {
             let runtime = items.iter().find(|rt| rt.video_path == entry.path);
+            // آیتمی که نتیجهٔ نهایی‌اش (مثلاً Hardsubbed یا AlreadySynced) ثبت
+            // شده هرگز نباید وارد استخراج شوند.
+            if runtime.map(|rt| rt.outcome.is_some()).unwrap_or(false) {
+                return false;
+            }
             // زیرنویس ارائه‌شده توسط کاربر مقدم است — استخراج داخلی آن را
             // بازنویسی نمی‌کند.
             if runtime
@@ -1525,10 +1806,10 @@ pub(crate) fn run_pipeline_body(
     set_counts_snapshot(control, &mut counts);
     ensure_running()?;
 
-    // ---- S5a: DetectingHardsub ----
-    // فقط آیتم‌هایی که هنوز منبع زیرنویس ندارند بررسی می‌شوند؛ sidecar یا
-    // Track داخلی معتبر باعث صرف‌نظر از OCR می‌شود.
-    let mut needer_idxs: Vec<usize> = items
+    // فهرست دانلود پس از استخراج/کشف دوباره محاسبه می‌شود: آیتم‌هایی که در
+    // همین اجرا Track داخلی یا مرجع بین‌فایلی گرفتند یا از ابتدا sidecar
+    // معتبر داشتند نباید وارد دانلود شوند (حتی اگر در مرحلهٔ تشخیص بررسی شدند).
+    needer_idxs = items
         .iter()
         .enumerate()
         .filter(|(_, rt)| {
@@ -1539,272 +1820,6 @@ pub(crate) fn run_pipeline_body(
         })
         .map(|(i, _)| i)
         .collect();
-
-    if !needer_idxs.is_empty() {
-        control.set_stage(PipelineStage::DetectingHardsub);
-        control.set_stage_progress(0, needer_idxs.len() as u32);
-        push_state!("بررسی هاردساب فارسی در تصویر…");
-        let mut group_ffprobe: Option<PathBuf> = None;
-        let detector = match (
-            crate::commands::media::resolve_tool(state, "ffmpeg"),
-            crate::commands::media::resolve_tool(state, "ffprobe"),
-            crate::commands::media::resolve_tool(state, "tesseract"),
-        ) {
-            (Ok(ffmpeg), Ok(ffprobe), Ok(tesseract)) => {
-                let detector =
-                    crate::hardsub::detect::Detector::new(ffmpeg, ffprobe.clone(), tesseract).ok();
-                if detector.is_some() {
-                    group_ffprobe = Some(ffprobe);
-                }
-                detector
-            }
-            _ => None,
-        };
-        if detector.is_none() {
-            crate::logging::warn(
-                "pipeline",
-                "تشخیص خودکار HardSub در دسترس نیست؛ مسیر عادی ادامه می‌یابد",
-            );
-            warnings.push("تشخیص خودکار هاردساب در دسترس نیست؛ پردازش عادی ادامه یافت.".into());
-        }
-
-        // هویت گروه فقط با شواهد چندگانه: نام سریال/فصل + امضای فنی نام فایل
-        // (حداقل سه دسته و برچسب گروه) + اثر انگشت واقعی FFprobe. اگر هر بخش
-        // مبهم باشد، آیتم به‌صورت مستقل OCR می‌شود.
-        let mut group_keys: HashMap<usize, Option<crate::hardsub::grouping::GroupKey>> =
-            HashMap::new();
-        if let (Some(_), Some(ffprobe)) = (detector.as_ref(), group_ffprobe.as_ref()) {
-            for &i in &needer_idxs {
-                let video = PathBuf::from(&items[i].video_path);
-                let fingerprint = match crate::media::ffprobe::probe_video_fingerprint(
-                    ffprobe, &video, &cancel,
-                ) {
-                    Ok(value) => value,
-                    Err(crate::media::ffprobe::ProbeError::Cancelled) => {
-                        mark_all_cancelled(control);
-                        return Err(PipelineError::Cancelled);
-                    }
-                    Err(_) => None,
-                };
-                let key = fingerprint.and_then(|fingerprint| {
-                    crate::hardsub::grouping::group_key(
-                        items[i].show_name.as_deref(),
-                        items[i].season,
-                        &items[i].video_file_name,
-                        &fingerprint,
-                    )
-                });
-                group_keys.insert(i, key);
-            }
-        }
-        // ترتیب نمونه‌گیری: اعضای هر گروه به‌ترتیب شمارهٔ قسمت پردازش می‌شوند
-        // تا «سه نمونهٔ اول» معرف اولین قسمت‌های همان گروه باشند، حتی اگر
-        // ورودی‌ها نامرتب باشند. ترتیب خود گروه‌ها بر اساس اولین ظهور حفظ می‌شود.
-        let ordered_needer_idxs: Vec<usize> = {
-            let mut order = Vec::with_capacity(needer_idxs.len());
-            let mut added: std::collections::HashSet<usize> = std::collections::HashSet::new();
-            for &i in &needer_idxs {
-                if added.contains(&i) {
-                    continue;
-                }
-                if let Some(Some(key)) = group_keys.get(&i) {
-                    let mut members: Vec<usize> = needer_idxs
-                        .iter()
-                        .copied()
-                        .filter(
-                            |&j| matches!(group_keys.get(&j), Some(Some(other)) if other == key),
-                        )
-                        .collect();
-                    members.sort_by(|&a, &b| {
-                        episode_order_key(&items[a])
-                            .cmp(&episode_order_key(&items[b]))
-                            .then_with(|| {
-                                items[a]
-                                    .video_file_name
-                                    .to_lowercase()
-                                    .cmp(&items[b].video_file_name.to_lowercase())
-                            })
-                            .then_with(|| items[a].video_path.cmp(&items[b].video_path))
-                    });
-                    for member in members {
-                        if added.insert(member) {
-                            order.push(member);
-                        }
-                    }
-                } else {
-                    added.insert(i);
-                    order.push(i);
-                }
-            }
-            order
-        };
-        let mut group_tracker = crate::hardsub::grouping::GroupDecisionTracker::new();
-        let total = needer_idxs.len() as u32;
-        let mut done = 0u32;
-        for &i in &ordered_needer_idxs {
-            ensure_running()?;
-            if items[i].outcome.is_some() {
-                continue;
-            }
-            items[i].stage = PipelineStage::DetectingHardsub;
-            items[i].stage_status = StageStatus::InProgress;
-            let stage_started = std::time::Instant::now();
-            control.set_current_file(Some(items[i].video_file_name.clone()));
-            control.set_message(format!("تشخیص هاردساب: {}", items[i].video_file_name));
-            emit_state(control, sink);
-            emit_item(control, sink, &items[i]);
-            let group_key = group_keys.get(&i).and_then(|key| key.clone());
-            let video = PathBuf::from(&items[i].video_path);
-            // نام فایل‌های قابل‌اعتماد مانند HardSub/Hardsubbed می‌توانند
-            // بدون OCR هاردساب را تشخیص دهند؛ مگر کاربر Force Hardsub را
-            // روشن کرده باشد که در آن صورت مسیر عادی تشخیص اجرا می‌شود.
-            if !force_hardsub
-                && crate::hardsub::detect::filename_indicates_hardsub(&items[i].video_file_name)
-            {
-                crate::logging::info(
-                    "pipeline",
-                    &format!(
-                        "هاردساب از روی نام فایل تأیید شد ({}ms، 0 فراخوانی OCR) و OCR رد شد — {}",
-                        stage_started.elapsed().as_millis(),
-                        items[i].video_file_name
-                    ),
-                );
-                items[i].outcome = Some(ItemOutcome::Hardsubbed);
-                items[i].artifacts.hardsub_provenance = Some("filename".into());
-                items[i].stage_status = StageStatus::Done;
-                counts.hardsubbed += 1;
-                emit_item(control, sink, &items[i]);
-                done += 1;
-                control.set_stage_progress(done, total);
-                emit_state(control, sink);
-                continue;
-            }
-            let Some(detector) = detector.as_ref() else {
-                items[i].stage_status = StageStatus::Done;
-                emit_item(control, sink, &items[i]);
-                done += 1;
-                control.set_stage_progress(done, total);
-                emit_state(control, sink);
-                continue;
-            };
-
-            // سیاست گروهی مثبت: فقط پس از سه تشخیص مستقلِ تأییدشده در همین
-            // گروه (بدون هیچ شاهد غیرمثبت/نامطمئن/خطا)، قسمت‌های بعدی همان
-            // گروه بدون OCR مجدد با provenance گروهی هاردساب می‌شوند. اگر سه
-            // نمونهٔ مثبت به دست نیاید، بقیهٔ قسمت‌ها مسیر عادی تشخیص را طی
-            // می‌کنند (هیچ میان‌بر منفی/مثبت زودهنگامی وجود ندارد).
-            if !force_hardsub {
-                if let Some(key) = group_key.as_ref() {
-                    if group_tracker.can_use_group(key) {
-                        crate::logging::info(
-                            "pipeline",
-                            &format!(
-                                "هاردساب از تصمیم گروهیِ سه‌نمونه‌ای تأییدشده استفاده کرد ({}ms، 0 فراخوانی OCR) — {}: {}",
-                                stage_started.elapsed().as_millis(),
-                                items[i].video_file_name,
-                                key.as_str()
-                            ),
-                        );
-                        items[i].outcome = Some(ItemOutcome::Hardsubbed);
-                        items[i].artifacts.hardsub_provenance = Some("group".into());
-                        items[i].stage_status = StageStatus::Done;
-                        counts.hardsubbed += 1;
-                        emit_item(control, sink, &items[i]);
-                        done += 1;
-                        control.set_stage_progress(done, total);
-                        emit_state(control, sink);
-                        continue;
-                    }
-                }
-            }
-
-            match detector.detect(&video, &cancel) {
-                Ok(evidence) if evidence.confirmed => {
-                    crate::logging::info(
-                        "pipeline",
-                        &format!(
-                            "هاردساب فارسی تأیید شد — {}: {} ({}ms، {} فراخوانی OCR، {} خوشه، {} فریم)",
-                            items[i].video_file_name,
-                            evidence.reason,
-                            evidence.duration_ms,
-                            evidence.ocr_invocations,
-                            evidence.clusters_sampled,
-                            evidence.frames_sampled
-                        ),
-                    );
-                    items[i].outcome = Some(ItemOutcome::Hardsubbed);
-                    items[i].artifacts.hardsub_provenance = Some("ocr".into());
-                    items[i].stage_status = StageStatus::Done;
-                    counts.hardsubbed += 1;
-                    if let Some(key) = group_key.as_ref() {
-                        group_tracker.record_confirmed(key);
-                    }
-                }
-                Ok(evidence) => {
-                    let confident_negative = evidence.is_confident_negative();
-                    if evidence.frames_with_persian == 0
-                        && evidence.samples.iter().any(|sample| sample.error.is_some())
-                    {
-                        crate::logging::warn(
-                            "pipeline",
-                            &format!(
-                                "تشخیص HardSub برای {} ناتمام ماند؛ ادامهٔ مسیر عادی: {} ({}ms، {} فراخوانی OCR)",
-                                items[i].video_file_name,
-                                evidence.reason,
-                                evidence.duration_ms,
-                                evidence.ocr_invocations
-                            ),
-                        );
-                    } else {
-                        crate::logging::info(
-                            "pipeline",
-                            &format!(
-                                "HardSub تأیید نشد — {}: {} ({}ms، {} فراخوانی OCR، {} خوشه)",
-                                items[i].video_file_name,
-                                evidence.reason,
-                                evidence.duration_ms,
-                                evidence.ocr_invocations,
-                                evidence.clusters_sampled
-                            ),
-                        );
-                    }
-                    if let Some(key) = group_key.as_ref() {
-                        if confident_negative {
-                            group_tracker.record_confident_negative(key);
-                        } else {
-                            group_tracker.record_uncertain(key);
-                        }
-                    }
-                    items[i].stage_status = StageStatus::Done;
-                }
-                Err(crate::hardsub::detect::DetectError::Cancelled) => {
-                    mark_all_cancelled(control);
-                    return Err(PipelineError::Cancelled);
-                }
-                Err(err) => {
-                    crate::logging::warn(
-                        "pipeline",
-                        &format!(
-                            "تشخیص HardSub برای {} ناموفق بود؛ ادامهٔ مسیر عادی: {err:?}",
-                            items[i].video_file_name
-                        ),
-                    );
-                    if let Some(key) = group_key.as_ref() {
-                        group_tracker.record_uncertain(key);
-                    }
-                    items[i].stage_status = StageStatus::Done;
-                }
-            }
-            emit_item(control, sink, &items[i]);
-            done += 1;
-            control.set_stage_progress(done, total);
-            emit_state(control, sink);
-        }
-        control.clear_stage_progress();
-        needer_idxs.retain(|&i| items[i].outcome.is_none());
-        sync_all(control, sink, &items);
-        ensure_running()?;
-    }
 
     // ---- S5: Downloading ----
     control.set_stage(PipelineStage::Downloading);
@@ -3020,6 +3035,18 @@ pub(crate) fn run_pipeline_body(
 // ---------------------------------------------------------------------
 // helperها
 // ---------------------------------------------------------------------
+
+/// ثبت نتیجهٔ نهایی هاردساب و پاک‌کردن شمارندهٔ قبلی در صورت بازنویسی
+/// AlreadySynced (sidecar موجود هرگز به‌تنهایی مانع تشخیص تصویری نمی‌شود).
+fn mark_hardsub_outcome(rt: &mut ItemRuntime, provenance: &str, counts: &mut PipelineCounts) {
+    if matches!(rt.outcome, Some(ItemOutcome::AlreadySynced)) {
+        counts.already_synced = counts.already_synced.saturating_sub(1);
+    }
+    rt.outcome = Some(ItemOutcome::Hardsubbed);
+    rt.artifacts.hardsub_provenance = Some(provenance.into());
+    rt.stage_status = StageStatus::Done;
+    counts.hardsubbed += 1;
+}
 
 /// همهٔ اعداد نمایشی با ارقام لاتین — سیاست واحد UI.
 fn display_num(value: u64) -> String {

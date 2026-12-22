@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SubtitleAppearance } from "../../types";
 import SubtitlePreviewPlayer from "./SubtitlePreviewPlayer";
@@ -138,6 +138,8 @@ describe("SubtitlePreviewPlayer", () => {
     HTMLMediaElement.prototype.play = originalPlay;
     HTMLMediaElement.prototype.pause = originalPause;
     HTMLMediaElement.prototype.load = originalLoad;
+    Reflect.deleteProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback");
+    Reflect.deleteProperty(HTMLVideoElement.prototype, "cancelVideoFrameCallback");
   });
 
   async function markVideoReady(video: HTMLVideoElement) {
@@ -422,6 +424,109 @@ describe("SubtitlePreviewPlayer", () => {
     expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("preview-mute-toggle"));
     expect(video.muted).toBe(true);
+  });
+
+  it("waits for a real presented video frame before starting JASSUB or enabling playback", async () => {
+    const frameCallbacks: Array<(now: number, meta: { mediaTime: number; width: number; height: number }) => void> = [];
+    const requestVideoFrameCallback = vi.fn(
+      (callback: (now: number, meta: { mediaTime: number; width: number; height: number }) => void) => {
+        frameCallbacks.push(callback);
+        return frameCallbacks.length;
+      },
+    );
+    const cancelVideoFrameCallback = vi.fn();
+    Object.defineProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback", {
+      configurable: true,
+      writable: true,
+      value: requestVideoFrameCallback,
+    });
+    Object.defineProperty(HTMLVideoElement.prototype, "cancelVideoFrameCallback", {
+      configurable: true,
+      writable: true,
+      value: cancelVideoFrameCallback,
+    });
+
+    render(
+      <SubtitlePreviewPlayer
+        videoPath={"C:\\Media\\Show.S01E01.mkv"}
+        subtitlePath={"C:\\Media\\Show.S01E01.srt"}
+        appearance={APPEARANCE}
+      />,
+    );
+    const video = screen.getByTestId("preview-video") as HTMLVideoElement;
+    await waitFor(() =>
+      expect(mocks.buildSubtitlePreviewAss).toHaveBeenCalledWith(
+        "C:\\Media\\Show.S01E01.mkv",
+        "C:\\Media\\Show.S01E01.srt",
+        APPEARANCE,
+      ),
+    );
+    await waitFor(() => expect(requestVideoFrameCallback).toHaveBeenCalled());
+    Object.defineProperty(video, "videoWidth", { configurable: true, value: 1280 });
+    Object.defineProperty(video, "videoHeight", { configurable: true, value: 720 });
+    Object.defineProperty(video, "readyState", { configurable: true, value: 4 });
+    fireEvent.loadedMetadata(video);
+    fireEvent.loadedData(video);
+    fireEvent.canPlay(video);
+
+    // readyState=4 و loadeddata/canplay به‌تنهایی کافی نیستند؛ ممکن است صدا
+    // آماده باشد ولی هنوز فریم تصویری تحویل داده نشده باشد.
+    expect(screen.getByTestId("preview-video-loading")).toBeInTheDocument();
+    expect(screen.getByTestId("preview-play-toggle")).toBeDisabled();
+    expect(screen.getByTestId("preview-player")).toHaveAttribute(
+      "data-video-frame-ready",
+      "false",
+    );
+    expect(mocks.instances).toHaveLength(0);
+
+    await act(async () => {
+      frameCallbacks.shift()?.(0, { mediaTime: 0, width: 1280, height: 720 });
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("preview-video-loading")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("preview-player")).toHaveAttribute(
+      "data-video-frame-ready",
+      "true",
+    );
+    expect(screen.getByTestId("preview-play-toggle")).not.toBeDisabled();
+    await waitFor(() => expect(mocks.instances).toHaveLength(1));
+  });
+
+  it("pauses audio and shows the external fallback when no video frame arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <SubtitlePreviewPlayer
+          videoPath={"C:\\Media\\Show.S01E01.mkv"}
+          subtitlePath={null}
+          appearance={APPEARANCE}
+          onOpenExternal={vi.fn()}
+        />,
+      );
+      const video = screen.getByTestId("preview-video") as HTMLVideoElement;
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(video.getAttribute("src")).toBeTruthy();
+      Object.defineProperty(video, "videoWidth", { configurable: true, value: 1280 });
+      Object.defineProperty(video, "videoHeight", { configurable: true, value: 720 });
+      // WebView2 ممکن است readyState را ۴ اعلام کند اما هیچ فریم تصویری ندهد.
+      Object.defineProperty(video, "readyState", { configurable: true, value: 4 });
+      await act(async () => {
+        vi.advanceTimersByTime(12_500);
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId("preview-error")).toHaveTextContent(
+        "پخش‌کنندهٔ بیرونی",
+      );
+      expect(screen.getByTestId("preview-error")).toHaveTextContent("فقط پخش صدا");
+      expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+      expect(screen.getByTestId("preview-play-toggle")).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a clear unsupported-format fallback without starting JASSUB", async () => {

@@ -32,7 +32,7 @@ const BUNDLED_AVAILABLE_FONTS: Record<string, string> = {
 
 const FALLBACK_FONT_URL = "/fonts/Vazirmatn-Regular.ttf";
 const FALLBACK_FONT_FAMILY = "Vazirmatn";
-const VIDEO_START_TIMEOUT_MS = 20_000;
+const VIDEO_START_TIMEOUT_MS = 12_000;
 
 function errorText(error: unknown): string {
   if (typeof error === "string") return error;
@@ -108,6 +108,8 @@ export default function SubtitlePreviewPlayer({
   const latestAppearanceRef = useRef(appearance);
   const assRequestSeqRef = useRef(0);
   const renderSeqRef = useRef(0);
+  const frameCallbackRef = useRef<number | null>(null);
+  const videoReadyRef = useRef(false);
 
   const [mediaInfo, setMediaInfo] = useState<PreviewMediaInfo | null>(null);
   const [mediaPath, setMediaPath] = useState<string | null>(null);
@@ -128,6 +130,64 @@ export default function SubtitlePreviewPlayer({
   latestAppearanceRef.current = appearance;
   latestAssRef.current = subtitle?.ass ?? "";
 
+  /**
+   * لغو انتظار فریم ویدیو (اگر rVFC در دسترس باشد). تا فریم واقعاً به
+   * compositor تحویل داده نشود، وضعیت «آماده» اعلام نمی‌شود؛ چون در برخی
+   * کدک‌ها/کانتینرها WebView2 فقط صدا را پخش می‌کند و تصویر سیاه می‌ماند.
+   */
+  const cancelFrameWait = useCallback(() => {
+    const video = videoRef.current;
+    const handle = frameCallbackRef.current;
+    frameCallbackRef.current = null;
+    if (
+      video &&
+      handle !== null &&
+      typeof video.cancelVideoFrameCallback === "function"
+    ) {
+      try {
+        video.cancelVideoFrameCallback(handle);
+      } catch {
+        // لغو callback پس از آزادسازی منبع بی‌ضرر است.
+      }
+    }
+  }, []);
+
+  const markVideoFrameReady = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+    videoReadyRef.current = true;
+    setVideoReady(true);
+    setCurrentTime(video.currentTime || 0);
+  }, []);
+
+  const requestFirstVideoFrame = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || videoReadyRef.current || frameCallbackRef.current !== null) {
+      return;
+    }
+    cancelFrameWait();
+    if (typeof video.requestVideoFrameCallback === "function") {
+      frameCallbackRef.current = video.requestVideoFrameCallback(() => {
+        frameCallbackRef.current = null;
+        if (!video.getAttribute("src")) return;
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          markVideoFrameReady();
+        } else {
+          requestFirstVideoFrame();
+        }
+      });
+      return;
+    }
+    // محیط‌های بدون rVFC (jsdom/مرورگر قدیمی): همان شرط واقعی ابعاد+داده.
+    if (
+      video.readyState >= 2 &&
+      video.videoWidth > 0 &&
+      video.videoHeight > 0
+    ) {
+      markVideoFrameReady();
+    }
+  }, [cancelFrameWait, markVideoFrameReady]);
+
   // ۱) آماده‌سازی امن ویدیو + جداکردن منبع و آزادسازی توکن در cleanup.
   useEffect(() => {
     let disposed = false;
@@ -137,6 +197,8 @@ export default function SubtitlePreviewPlayer({
     setMediaError(null);
     setMediaInfo(null);
     setMediaPath(null);
+    videoReadyRef.current = false;
+    cancelFrameWait();
     setVideoReady(false);
     setSubtitle(null);
     setSubtitlePathBuilt(null);
@@ -176,6 +238,7 @@ export default function SubtitlePreviewPlayer({
           if (target) {
             target.src = localMediaUrl(info.token);
             target.load();
+            requestFirstVideoFrame();
           } else {
             setMediaError("پخش‌کنندهٔ داخلی آماده نشد؛ پنجره را دوباره باز کنید.");
           }
@@ -189,6 +252,7 @@ export default function SubtitlePreviewPlayer({
 
     return () => {
       disposed = true;
+      cancelFrameWait();
       // ابتدا منبع را از <video> جدا می‌کنیم تا handle فایل بسته شود، سپس
       // توکن/فایل موقت را آزاد می‌کنیم (جلوگیری از حذف هم‌زمان با پخش/خطا).
       const current = videoRef.current;
@@ -203,7 +267,7 @@ export default function SubtitlePreviewPlayer({
         void api.releasePreviewMedia(token).catch(() => {});
       }
     };
-  }, [videoPath]);
+  }, [videoPath, cancelFrameWait, requestFirstVideoFrame]);
 
   // ۲) ساخت ASS واقعی با همان مولد خروجی — با تغییر تنظیمات دوباره ساخته می‌شود.
   useEffect(() => {
@@ -242,18 +306,17 @@ export default function SubtitlePreviewPlayer({
     };
   }, [videoPath, subtitlePath, mediaInfo?.playable, mediaPath, appearance, subtitleEnabled]);
 
-  // ۲.۵) اگر ویدیو در زمان معقول آماده نشد، به‌جای صفحهٔ سیاه خطای روشن بده.
+  // ۲.۵) اگر فریم واقعی ویدیو در زمان معقول تحویل داده نشد، به‌جای صفحهٔ
+  // سیاه یا پخش فقط-صدا، خطای روشن بده و پخش را متوقف کن.
   useEffect(() => {
     if (!mediaInfo?.playable || videoReady || mediaError || playerError) return;
     const timer = window.setTimeout(() => {
       const current = videoRef.current;
-      if (!current) return;
-      if (current.videoWidth > 0 && current.readyState >= 2) {
-        setVideoReady(true);
-        return;
-      }
+      if (!current || videoReadyRef.current) return;
+      current.pause();
+      setVideoReady(false);
       setPlayerError(
-        "پخش ویدیو در پیش‌نمایش شروع نشد؛ ممکن است این فرمت در پخش‌کنندهٔ داخلی پشتیبانی نشود. از پخش‌کنندهٔ بیرونی استفاده کنید.",
+        "تصویر این ویدیو در پیش‌نمایش نمایش داده نشد (فقط پخش صدا کافی نیست)؛ ممکن است این فرمت در پخش‌کنندهٔ داخلی پشتیبانی نشود. از پخش‌کنندهٔ بیرونی استفاده کنید.",
       );
     }, VIDEO_START_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
@@ -308,11 +371,11 @@ export default function SubtitlePreviewPlayer({
         if (disposed || seq !== renderSeqRef.current) return;
         await instance.renderer.setTrack(subtitle.ass);
         if (disposed || seq !== renderSeqRef.current) return;
-        setPlayerError(null);
+        setSubtitleError(null);
         await renderAtCurrentTime(true);
       } catch (error) {
         if (!disposed && seq === renderSeqRef.current) {
-          setPlayerError(`رندر زیرنویس در پیش‌نمایش ناموفق بود: ${errorText(error)}`);
+          setSubtitleError(`رندر زیرنویس در پیش‌نمایش ناموفق بود: ${errorText(error)}`);
         }
       }
     })();
@@ -378,6 +441,16 @@ export default function SubtitlePreviewPlayer({
         instance = created;
         jassubRef.current = created;
         preload.forEach((url) => loadedFontsRef.current.add(url));
+        // بوم JASSUB فقط لایهٔ شفاف زیرنویس روی ویدیو است؛ هرگز نباید پس‌زمینهٔ
+        // مات یا روی ویدیو بدون ابعاد درست قرار بگیرد.
+        const canvas = video.nextElementSibling;
+        if (canvas instanceof HTMLCanvasElement) {
+          canvas.dataset.testid = "preview-subtitle-canvas";
+          canvas.dataset.jassubCanvas = "true";
+          canvas.style.zIndex = "10";
+          canvas.style.pointerEvents = "none";
+          canvas.style.background = "transparent";
+        }
         await created.ready;
         if (disposed) {
           await created.destroy().catch(() => {});
@@ -388,17 +461,12 @@ export default function SubtitlePreviewPlayer({
         } catch {
           // ResizeObserver خود JASSUB نیز بعداً اندازه را هماهنگ می‌کند.
         }
-        const canvas = video.nextElementSibling;
-        if (canvas instanceof HTMLCanvasElement) {
-          canvas.dataset.testid = "preview-subtitle-canvas";
-          canvas.dataset.jassubCanvas = "true";
-        }
         setRendererReady(true);
         await renderAtCurrentTime(true);
       } catch (error) {
         if (!disposed) {
-          setPlayerError(
-            `راه‌اندازی موتور زیرنویس داخلی ناموفق بود: ${errorText(error)}`,
+          setSubtitleError(
+            `موتور نمایش زیرنویس داخلی راه‌اندازی نشد: ${errorText(error)}`,
           );
           setRendererReady(false);
         }
@@ -433,9 +501,6 @@ export default function SubtitlePreviewPlayer({
     const video = videoRef.current;
     if (!video) return;
     setCurrentTime(video.currentTime || 0);
-    if (video.videoWidth > 0 && video.videoHeight > 0 && video.readyState >= 2) {
-      setVideoReady(true);
-    }
   }, []);
 
   const handleLoadedMetadata = () => {
@@ -444,28 +509,35 @@ export default function SubtitlePreviewPlayer({
     const nextDuration = Number.isFinite(video.duration) ? video.duration : 0;
     setDuration(nextDuration);
     setCurrentTime(video.currentTime || 0);
+    requestFirstVideoFrame();
   };
   const handleLoadedData = () => {
     refreshFromVideo();
+    requestFirstVideoFrame();
     const video = videoRef.current;
-    if (video && !video.paused) {
+    if (video && videoReadyRef.current && !video.paused) {
       void renderAtCurrentTime(true);
     }
   };
   const handleVideoError = () => {
     const video = videoRef.current;
     if (!video || !video.getAttribute("src")) return;
+    cancelFrameWait();
+    videoReadyRef.current = false;
     setVideoReady(false);
+    video.pause();
     setPlayerError(
       "مرورگر داخلی نتوانست این ویدیو را پخش کند؛ فایل اصلی دست‌نخورده است — از پخش‌کنندهٔ بیرونی استفاده کنید.",
     );
   };
   const handleSeeked = () => {
     refreshFromVideo();
-    void renderAtCurrentTime(true);
+    requestFirstVideoFrame();
+    if (videoReadyRef.current) void renderAtCurrentTime(true);
   };
 
   const canControl = Boolean(mediaInfo?.playable && mediaInfo.token) &&
+    videoReady &&
     !mediaError &&
     !playerError;
 
@@ -479,6 +551,7 @@ export default function SubtitlePreviewPlayer({
         video.pause();
       }
     } catch (error) {
+      video.pause();
       setPlayerError(`پخش ویدیو در پیش‌نمایش ناموفق بود: ${errorText(error)}`);
     }
   };
@@ -521,23 +594,31 @@ export default function SubtitlePreviewPlayer({
     (subtitleLoading || Boolean(subtitleError));
 
   return (
-    <div data-testid="preview-player" className="space-y-2.5">
+    <div
+      data-testid="preview-player"
+      data-video-frame-ready={videoReady ? "true" : "false"}
+      className="space-y-2.5"
+    >
       <div
         data-testid="preview-stage"
         className="subtitle-preview-stage relative mx-auto aspect-video w-full overflow-hidden rounded-xl border border-line bg-black shadow-inner"
         style={{ maxWidth: "min(100%, calc(52vh * 16 / 9))" }}
       >
-        <div className="absolute inset-0">
+        <div className="absolute inset-0 z-0">
           <video
             ref={videoRef}
             data-testid="preview-video"
-            className="absolute inset-0 h-full w-full cursor-pointer bg-black object-contain"
+            className="absolute inset-0 z-0 h-full w-full cursor-pointer bg-black object-contain"
             playsInline
             preload="auto"
             onClick={() => void togglePlay()}
             onLoadedMetadata={handleLoadedMetadata}
             onLoadedData={handleLoadedData}
             onCanPlay={handleLoadedData}
+            onPlaying={() => {
+              setPaused(false);
+              if (!videoReadyRef.current) requestFirstVideoFrame();
+            }}
             onTimeUpdate={() => {
               const video = videoRef.current;
               if (video) setCurrentTime(video.currentTime || 0);

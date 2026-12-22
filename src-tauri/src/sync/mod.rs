@@ -712,7 +712,9 @@ fn classify_failure(classification: cli::RunClassification, logs: &str) -> (Sync
                 .unwrap_or_default();
             (
                 SyncStatus::UnchangedLowQuality,
-                format!("کیفیت هم‌ترازی پایین — دست‌نخورده ماند{offset_note}"),
+                format!(
+                    "اطمینان همگام‌سازی خودکار کم بود — زیرنویس بدون تغییر زمانی ماند{offset_note}"
+                ),
             )
         }
         cli::RunClassification::FailedExit(code) => {

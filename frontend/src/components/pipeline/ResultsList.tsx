@@ -240,6 +240,10 @@ function ResultRowComponent({
   const [subtitleBusy, setSubtitleBusy] = useState(false);
   const state = itemProcessingState(item);
   const detail = item.outcome?.kind ? outcomeDetailText(item) : null;
+  const technicalOutcomeDetail =
+    item.outcome?.kind === "unchangedLowQuality"
+      ? item.outcome.reason ?? null
+      : null;
   const reason =
     item.stageStatus.kind === "failed" || item.stageStatus.kind === "skipped"
       ? item.stageStatus.reason
@@ -560,7 +564,15 @@ function ResultRowComponent({
               </Button>
             )}
           </div>
-          {detail && <p className="text-[11px] leading-5 text-ink-3">{detail}</p>}
+          {detail && (
+            <p
+              data-testid="result-outcome-detail"
+              title={technicalOutcomeDetail ?? undefined}
+              className="text-[11px] leading-5 text-ink-3"
+            >
+              {detail}
+            </p>
+          )}
           {hardsubLocked && (
             <p
               data-testid="hardsub-appearance-locked"
@@ -657,7 +669,9 @@ function outcomeDetailText(item: PipelineItemSnapshot): string | null {
       return "دسترسی به منبع ممکن نشد.";
     case "skipped":
     case "failed":
+      return outcome.reason ?? null;
     case "unchangedLowQuality":
+      return "اطمینان همگام‌سازی خودکار کافی نبود؛ زمان‌بندی زیرنویس تغییر نکرد و ویدیو دست‌نخورده ماند. اگر زیرنویس با تصویر هم‌زمان نیست، آن را بررسی یا جایگزین کن.";
     case "needsReview":
       return outcome.reason ?? null;
     default:
