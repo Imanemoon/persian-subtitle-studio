@@ -848,6 +848,7 @@ mod tests {
             reason: None,
             output_path: None,
             offset_seconds: None,
+            hardsub_provenance: None,
             sync_strategy: None,
             failure_stage: None,
         });

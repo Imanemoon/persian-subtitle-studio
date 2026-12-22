@@ -227,30 +227,42 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
+    // داده‌های ضروری رابط کاربری زودتر و مستقل بارگذاری می‌شوند؛ تشخیص
+    // ابزارهای خارجی (پروسه‌های جدا) در پس‌زمینه ادامه می‌یابد و مانع نمایش
+    // صفحهٔ اصلی یا پاسخ‌گویی آن نمی‌شود.
+    (async () => {
+      const fastResults = await Promise.allSettled([
+        api.getSettings(),
+        api.getLibrary(),
+        api.getLastScan(),
+        api.isScanning(),
+        api.getLogs(500),
+      ]);
+      if (disposed) return;
+      const [settingsR, libraryR, lastScanR, scanningR, logsR] = fastResults;
+      if (settingsR.status === "fulfilled") setSettings(settingsR.value);
+      if (libraryR.status === "fulfilled") setLibrary(libraryR.value);
+      if (lastScanR.status === "fulfilled") setLastScan(lastScanR.value);
+      if (scanningR.status === "fulfilled") setScanning(scanningR.value);
+      if (logsR.status === "fulfilled") setLogs(logsR.value);
+      const firstFailure = fastResults.find(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (firstFailure) {
+        setError(`خطا در بارگذاری اولیه: ${String(firstFailure.reason)}`);
+      }
+    })();
     (async () => {
       try {
-        const [settingsResult, libraryResult, lastScanResult, scanningResult, toolsResult, logsResult] =
-          await Promise.all([
-            api.getSettings(),
-            api.getLibrary(),
-            api.getLastScan(),
-            api.isScanning(),
-            api.detectTools(),
-            api.getLogs(500),
-          ]);
-        if (disposed) return;
-        setSettings(settingsResult);
-        setLibrary(libraryResult);
-        setLastScan(lastScanResult);
-        setScanning(scanningResult);
-        setTools(toolsResult);
-        setToolsLoading(false);
-        setLogs(logsResult);
-      } catch (e) {
+        const toolsResult = await api.detectTools();
+        if (!disposed) setTools(toolsResult);
+      } catch (error) {
         if (!disposed) {
-          setError(`خطا در بارگذاری اولیه: ${String(e)}`);
-          setToolsLoading(false);
+          setTools([]);
+          setError((previous) => previous ?? `بررسی ابزارها ناموفق بود: ${String(error)}`);
         }
+      } finally {
+        if (!disposed) setToolsLoading(false);
       }
     })();
 

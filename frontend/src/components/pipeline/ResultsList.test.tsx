@@ -501,6 +501,29 @@ describe("ResultsList", () => {
     expect(onAppearance).toHaveBeenCalledWith("C:\\Media\\Show.S01E01.mkv");
   });
 
+  it("explains group and filename HardSub provenance without claiming per-file OCR", () => {
+    renderList([
+      item("C:\\Media\\Show.S02E04.mkv", {
+        outcome: { kind: "hardsubbed" },
+        hardsubProvenance: "group",
+      }),
+      item("C:\\Media\\Show.S02E05.HardSub.mkv", {
+        outcome: { kind: "hardsubbed" },
+        hardsubProvenance: "filename",
+      }),
+    ]);
+
+    expect(screen.getByTestId("hardsub-group-provenance")).toHaveTextContent(
+      "سه نمونهٔ مستقل",
+    );
+    expect(screen.getByTestId("hardsub-group-provenance")).toHaveTextContent(
+      "تشخیص تصویری جداگانه‌ای برای این فایل اجرا نشد",
+    );
+    expect(screen.getByTestId("hardsub-filename-provenance")).toHaveTextContent(
+      "نام فایل",
+    );
+  });
+
   it("makes an extracted subtitle available after SoftSub extraction", async () => {
     renderList([
       item("C:\\Media\\Movie.mkv", {

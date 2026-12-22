@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, State};
 use crate::batch_search::{
     self, BatchSearchApplyResult, BatchSearchCandidate, BatchSearchItemEvent,
     BatchSearchItemResult, BatchSearchItemStatus, BatchSearchPlan, BatchSearchResult,
-    BatchSearchTarget, ProviderKeys,
+    BatchSearchTarget, GroupSearchPlan, ProviderKeys,
 };
 use crate::models::VideoEntry;
 use crate::providers::{HttpFetchKind, HttpRequest, HttpResponse, ProviderError};
@@ -156,6 +156,43 @@ fn resolve_entry(state: &AppState, video_path: &str) -> Result<VideoEntry, Strin
         .find(|entry| normalize_path_key(&entry.path) == key)
         .cloned()
         .ok_or_else(|| String::from("این ویدیو در کتابخانه نیست — ابتدا پوشه را اسکن کنید."))
+}
+
+/// تشخیص نوع دسته و عبارت یکجای جست‌وجوی گروهی (بدون شبکه/Provider).
+#[tauri::command]
+pub fn build_group_search_plan(
+    state: State<'_, AppState>,
+    video_paths: Vec<String>,
+) -> Result<GroupSearchPlan, String> {
+    let entries = resolve_entries(&state, &video_paths)?;
+    Ok(batch_search::build_group_search_plan(&entries))
+}
+
+/// باز کردن یک جست‌وجوی گوگل برای کل گروه — دقیقاً یک لانچ مرورگر.
+#[tauri::command]
+pub fn open_group_subtitle_search(
+    state: State<'_, AppState>,
+    video_paths: Vec<String>,
+    query: String,
+) -> Result<crate::internet_search::InternetSearchOutcome, String> {
+    let entries = resolve_entries(&state, &video_paths)?;
+    let plan = batch_search::build_group_search_plan(&entries);
+    let trimmed = query.trim();
+    let effective = if trimmed.is_empty() {
+        plan.query.as_deref()
+    } else {
+        Some(trimmed)
+    };
+    let outcome = crate::internet_search::open_google_search(effective)?;
+    crate::logging::info(
+        "group-search",
+        &format!(
+            "جست‌وجوی گروهی در مرورگر باز شد — {} ویدیو — query={}",
+            entries.len(),
+            outcome.query
+        ),
+    );
+    Ok(outcome)
 }
 
 /// تشخیص نوع دسته (سریال/مجموعهٔ فیلم/نامرتبط) و فهرست قسمت‌ها بدون هیچ درخواست شبکه‌ای.

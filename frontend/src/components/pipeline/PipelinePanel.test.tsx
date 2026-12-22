@@ -60,6 +60,10 @@ vi.mock("../../hooks/usePipeline", () => ({
   }),
 }));
 
+vi.mock("../../hooks/useAppData", () => ({
+  useAppData: () => ({ settings: null }),
+}));
+
 vi.mock("../../hooks/useStageEta", () => ({
   useStageEta: () => mocks.etaSeconds,
 }));
@@ -1215,12 +1219,10 @@ describe("PipelinePanel processing list", () => {
       panel.compareDocumentPosition(results) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("قسمت برای جست‌وجوی اینترنتی"), {
+    fireEvent.change(screen.getByTestId("global-recovery-search-target"), {
       target: { value: "C:\\Media\\Show.S01E02.mkv" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "جست‌وجوی زیرنویس در اینترنت" }),
-    );
+    fireEvent.click(screen.getByTestId("global-recovery-search"));
     await waitFor(() =>
       expect(mocks.openInternetSearch).toHaveBeenCalledWith(
         "C:\\Media\\Show.S01E02.mkv",
@@ -1452,5 +1454,40 @@ describe("PipelinePanel processing list", () => {
     mocks.summary = { ...makeSummary(items), status: "failed" };
     rerender(<PipelinePanel onNavigate={vi.fn()} />);
     expect(screen.queryByTestId("open-subtitle-appearance")).not.toBeInTheDocument();
+  });
+
+  it("shows a clear group-level HardSub summary when later episodes inherit group provenance", () => {
+    const items = [
+      baseItem({
+        videoPath: "C:\\Media\\Overlord\\S02E01.mkv",
+        videoFileName: "Overlord.II.S02E01.1080p.WEB-DL.Film2Media.mkv",
+        outcome: { kind: "hardsubbed" },
+        hardsubProvenance: "ocr",
+      }),
+      baseItem({
+        videoPath: "C:\\Media\\Overlord\\S02E04.mkv",
+        videoFileName: "Overlord.II.S02E04.1080p.WEB-DL.Film2Media.mkv",
+        outcome: { kind: "hardsubbed" },
+        hardsubProvenance: "group",
+      }),
+      baseItem({
+        videoPath: "C:\\Media\\Overlord\\S02E05.mkv",
+        videoFileName: "Overlord.II.S02E05.1080p.WEB-DL.Film2Media.mkv",
+        outcome: { kind: "hardsubbed" },
+        hardsubProvenance: "group",
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    const banner = screen.getByTestId("hardsub-group-banner");
+    expect(banner).toHaveTextContent("تشخیص گروهی هاردساب");
+    expect(banner).toHaveTextContent("سه قسمت اول");
+    expect(banner).toHaveTextContent("2 قسمت دیگر");
+    expect(screen.getAllByTestId("hardsub-group-provenance")).toHaveLength(2);
+    expect(
+      screen.getAllByTestId("hardsub-group-provenance")[0],
+    ).toHaveTextContent("سه نمونهٔ مستقل");
   });
 });

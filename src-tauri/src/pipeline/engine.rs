@@ -332,6 +332,7 @@ fn history_input_from_summary(
                 reason,
                 output_path,
                 offset_seconds: item.artifacts.offset_seconds,
+                hardsub_provenance: item.artifacts.hardsub_provenance.clone(),
                 sync_strategy: item.artifacts.sync_strategy.clone(),
                 failure_stage: Some(serde_plain_stage(item.stage)),
             }
@@ -1687,19 +1688,18 @@ pub(crate) fn run_pipeline_body(
                 continue;
             };
 
-            // تصمیم معتبر سطح گروه (مثبت): دست‌کم دو تأیید مستقل در همین
-            // گروه و هیچ شاهد متناقضی. پس از عبور از این آستانه، قسمت‌های
-            // بعدی همان گروه بدون OCR مجدد و با provenance گروهی یکدست می‌شوند.
-            // تصمیم معتبر سطح گروه (منفی): سه نمونهٔ مستقل و قطعاً منفی در
-            // همین گروه — OCR قسمت‌های باقی‌ماندهٔ همان گروه رد می‌شود و مسیر
-            // عادی پردازش ادامه می‌یابد.
+            // سیاست گروهی مثبت: فقط پس از سه تشخیص مستقلِ تأییدشده در همین
+            // گروه (بدون هیچ شاهد غیرمثبت/نامطمئن/خطا)، قسمت‌های بعدی همان
+            // گروه بدون OCR مجدد با provenance گروهی هاردساب می‌شوند. اگر سه
+            // نمونهٔ مثبت به دست نیاید، بقیهٔ قسمت‌ها مسیر عادی تشخیص را طی
+            // می‌کنند (هیچ میان‌بر منفی/مثبت زودهنگامی وجود ندارد).
             if !force_hardsub {
                 if let Some(key) = group_key.as_ref() {
                     if group_tracker.can_use_group(key) {
                         crate::logging::info(
                             "pipeline",
                             &format!(
-                                "هاردساب از تصمیم گروه تأییدشده استفاده کرد ({}ms، 0 فراخوانی OCR) — {}: {}",
+                                "هاردساب از تصمیم گروهیِ سه‌نمونه‌ای تأییدشده استفاده کرد ({}ms، 0 فراخوانی OCR) — {}: {}",
                                 stage_started.elapsed().as_millis(),
                                 items[i].video_file_name,
                                 key.as_str()
@@ -1709,23 +1709,6 @@ pub(crate) fn run_pipeline_body(
                         items[i].artifacts.hardsub_provenance = Some("group".into());
                         items[i].stage_status = StageStatus::Done;
                         counts.hardsubbed += 1;
-                        emit_item(control, sink, &items[i]);
-                        done += 1;
-                        control.set_stage_progress(done, total);
-                        emit_state(control, sink);
-                        continue;
-                    }
-                    if group_tracker.can_skip_as_negative(key) {
-                        crate::logging::info(
-                            "pipeline",
-                            &format!(
-                                "OCR هاردساب برای گروه تأییدشدهٔ بدون هاردساب رد شد ({}ms، 0 فراخوانی OCR) — {}: {}",
-                                stage_started.elapsed().as_millis(),
-                                items[i].video_file_name,
-                                key.as_str()
-                            ),
-                        );
-                        items[i].stage_status = StageStatus::Done;
                         emit_item(control, sink, &items[i]);
                         done += 1;
                         control.set_stage_progress(done, total);
@@ -1788,15 +1771,6 @@ pub(crate) fn run_pipeline_body(
                     if let Some(key) = group_key.as_ref() {
                         if confident_negative {
                             group_tracker.record_confident_negative(key);
-                            if !force_hardsub && group_tracker.can_skip_as_negative(key) {
-                                crate::logging::info(
-                                    "pipeline",
-                                    &format!(
-                                        "گروه «{}» پس از ۳ نمونهٔ قطعی بدون هاردساب تأیید شد — OCR قسمت‌های باقی‌ماندهٔ همین گروه رد می‌شود",
-                                        key.as_str()
-                                    ),
-                                );
-                            }
                         } else {
                             group_tracker.record_uncertain(key);
                         }

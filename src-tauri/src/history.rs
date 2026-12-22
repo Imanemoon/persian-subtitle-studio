@@ -74,6 +74,9 @@ pub struct HistoryEntry {
     pub output_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_seconds: Option<f64>,
+    /// شاهد هاردساب: ocr / group / filename
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardsub_provenance: Option<String>,
     /// روش سینکِ برنده (شفافیت حلقهٔ تنظیم دوباره)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_strategy: Option<String>,
@@ -118,6 +121,7 @@ pub struct RecordItemInput {
     pub reason: Option<String>,
     pub output_path: Option<String>,
     pub offset_seconds: Option<f64>,
+    pub hardsub_provenance: Option<String>,
     pub sync_strategy: Option<String>,
     /// برچسب مرحلهٔ pipeline هنگام نتیجه (variant name مثل "syncing")
     pub failure_stage: Option<String>,
@@ -244,6 +248,7 @@ pub fn record_run(dir: &Path, input: &RecordRunInput) -> Result<(), String> {
             reason: item.reason.clone(),
             output_path: item.output_path.clone(),
             offset_seconds: item.offset_seconds,
+            hardsub_provenance: item.hardsub_provenance.clone(),
             sync_strategy: item.sync_strategy.clone(),
             failure_stage: item.failure_stage.clone(),
             auto_mode: input.auto_mode,
@@ -439,6 +444,7 @@ mod tests {
                 None
             },
             offset_seconds: None,
+            hardsub_provenance: None,
             sync_strategy: None,
             failure_stage: Some("downloading".into()),
         }

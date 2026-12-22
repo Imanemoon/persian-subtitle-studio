@@ -567,8 +567,9 @@ export function SettingsPage({
         <SectionTitle icon={Bell} title="اعلان‌ها" />
         <div className="space-y-3">
           <p className="text-xs leading-6 text-ink-3">
-            وقتی یک تسک طولانی تمام می‌شود (سینک، هاردساب، افزودن زیرنویس چسبیده)
-            یک اعلان سیستمی ویندوز می‌آید — حتی وقتی پنجره مینیمایز است.
+            وقتی یک کار طولانی تمام می‌شود (هم‌زمان‌سازی، هاردساب، افزودن زیرنویس چسبیده)
+            یک اعلان سیستمی ویندوز با نام و آیکون SubSync Studio می‌آید — حتی وقتی
+            پنجره بسته یا کوچک شده است.
           </p>
           <Toggle
             checked={draft.notifications.enabled}
@@ -580,7 +581,7 @@ export function SettingsPage({
             checked={draft.notifications.pipelineDone}
             onChange={(v) => patch({ notifications: { ...draft.notifications, pipelineDone: v } })}
             label="پایان سینک"
-            hint="اعلان پس از پایان یا توقف pipeline"
+            hint="اعلان پس از پایان یا توقف پردازش"
           />
           <Toggle
             checked={draft.notifications.hardsubDone}
@@ -602,9 +603,9 @@ export function SettingsPage({
         <div className="space-y-3">
           <p className="text-xs leading-6 text-ink-3">
             هاردساب یعنی حک کردن زیرنویس داخل تصویر ویدیو — به‌صورت اختیاری پس از
-            پایان سینک، از پنجرهٔ نتیجه اجرا می‌شود. خروجی همیشه فایل جدید کنار
-            ویدیو است (<span dir="ltr" className="font-mono">&lt;نام&gt;.fa.hardsubbed</span>) و
-            فایل اصلی دست‌خورده نمی‌ماند.
+            پایان هم‌زمان‌سازی، از پنجرهٔ نتیجه اجرا انجام می‌شود. خروجی همیشه
+            فایل جدید کنار ویدیو است (<span dir="ltr" className="font-mono">&lt;نام&gt;.fa.hardsubbed</span>
+            ) و فایل اصلی دست‌نخورده می‌ماند.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <label htmlFor="hardsub-encoder" className="w-56 shrink-0 text-sm text-ink-2">
@@ -662,8 +663,8 @@ export function SettingsPage({
               onChange={(v) =>
                 patch({ hardsub: { ...draft.hardsub, forceHardsub: v } })
               }
-              label="اجبار تشخیص هاردساب (Force Hardsub)"
-              hint="میان‌برهای تشخیص از روی نام فایل (HardSub/Hardsubbed) و تصمیم گروهی را رد می‌کند و همیشه تشخیص کامل OCR را اجرا می‌کند؛ برای بررسی دوبارهٔ فایل‌های مشکوک مناسب است."
+              label="بررسی کامل هاردساب برای همهٔ قسمت‌ها"
+              hint="بدون این گزینه، پس از تأیید مستقل سه قسمت اول یک گروه، بقیهٔ قسمت‌های همان گروه بدون تکرار بررسی تصویری هاردساب شناسایی می‌شوند. با روشن‌کردن این گزینه میان‌برها کنار گذاشته می‌شوند و هر قسمت جداگانه بررسی می‌شود؛ برای بازبینی فایل‌های مشکوک مناسب است."
             />
           </div>
         </div>
@@ -992,9 +993,9 @@ function PrerequisitesSection() {
       />
       <div className="space-y-3">
         <p className="text-xs leading-6 text-ink-3">
-          ابزارهای پردازش (FFmpeg، همگام‌ساز، 7-Zip و…) به‌صورت خودکار شناسایی و مدیریت
-          می‌شوند — نیازی به تنظیم مسیر نیست. اگر چیزی جا افتاده باشد، همین‌جا با یک کلیک
-          نصب یا تعمیر می‌شود.
+          ابزارهای لازم برای استخراج، هم‌زمان‌سازی و بازکردن آرشیوها به‌صورت
+          خودکار شناسایی و مدیریت می‌شوند — نیازی به تنظیم مسیر نیست. اگر چیزی
+          جا افتاده باشد، همین‌جا با یک کلیک نصب یا تعمیر می‌شود.
         </p>
 
         {tools === null && !loadError && (
@@ -1091,8 +1092,8 @@ function PrerequisitesSection() {
               </div>
             )}
             <p className="text-[11px] leading-5 text-ink-3">
-              نصب فقط از منابع رسمی و با بررسی SHA256 انجام می‌شود؛ پس از نصب، سلامت ابزار
-              دوباره به‌صورت واقعی آزمایش می‌شود.
+              نصب فقط از منابع رسمی و پس از بررسی سلامت فایل انجام می‌شود؛ پس از
+              نصب، درست‌کارکردن ابزار دوباره به‌صورت واقعی آزمایش می‌شود.
             </p>
           </div>
         )}
@@ -1136,15 +1137,16 @@ function PrerequisitesSection() {
 
 /** کارت بررسی به‌روزرسانی — وضعیت‌ها از useUpdater؛ بررسی دستی همیشه شبکه. */
 function UpdateSection() {
-  const { state, checking, actionError, manualCheck, openReleasePage } = useUpdater();
+  const { state, checking, actionError, manualCheck, openPrompt } = useUpdater();
   return (
     <Card className="p-5">
       <SectionTitle icon={RefreshCw} title="بروزرسانی برنامه" />
       <div className="space-y-3">
         <p className="text-xs leading-6 text-ink-3">
-          فقط اطلاع‌رسانی است — برنامه هیچ چیزی را خودش دانلود یا نصب نمی‌کند.
-          بررسی خودکار حداکثر یک‌بار در روز انجام می‌شود و شکست آن هیچ چیز را
-          مختل نمی‌کند.
+          برنامه نسخه‌های رسمی و پایدار را بررسی می‌کند و در صورت وجود نسخهٔ
+          تازه، پیشنهاد نصب می‌دهد. دانلود و نصب فقط با تأیید شما و پس از بررسی
+          سلامت فایل انجام می‌شود؛ بررسی خودکار حداکثر یک‌بار در روز انجام
+          می‌شود و خطای شبکه هیچ اختلالی ایجاد نمی‌کند.
         </p>
         <div className="flex flex-wrap items-center gap-3 text-xs text-ink-2">
           <span>
@@ -1171,11 +1173,11 @@ function UpdateSection() {
         {state?.status === "upToDate" && (
           <p className="flex items-center gap-1.5 text-xs text-emerald-300">
             <Check className="size-3.5" />
-            به‌روز است — جدیدترین نسخهٔ stable نصب است.
+            به‌روز است — جدیدترین نسخهٔ پایدار نصب است.
           </p>
         )}
         {state?.status === "noReleases" && (
-          <p className="text-xs text-ink-2">هنوز هیچ نسخهٔ stable ای منتشر نشده است.</p>
+          <p className="text-xs text-ink-2">هنوز هیچ نسخهٔ پایداری منتشر نشده است.</p>
         )}
         {state?.status === "failed" && (
           <p className="flex items-start gap-1.5 text-xs leading-5 text-amber-300">
@@ -1191,10 +1193,10 @@ function UpdateSection() {
             <RefreshCw className="size-3.5" />
             بررسی به‌روزرسانی
           </Button>
-          {state?.status === "updateAvailable" && state.releasePageUrl && (
-            <Button variant="primary" onClick={() => void openReleasePage()}>
-              <ExternalLink className="size-3.5" />
-              صفحهٔ دانلود
+          {state?.status === "updateAvailable" && (
+            <Button variant="primary" onClick={() => openPrompt?.()}>
+              <RefreshCw className="size-3.5" />
+              نمایش و نصب به‌روزرسانی
             </Button>
           )}
         </div>

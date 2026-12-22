@@ -22,6 +22,16 @@ export interface BatchSearchPlan {
   canBatchSearch: boolean;
 }
 
+/** پیشنهاد یکجای جست‌وجوی گروهی — قرینهٔ GroupSearchPlan در بک‌اند */
+export interface GroupSearchPlan {
+  kind: BatchKind;
+  title: string;
+  total: number;
+  seasons: number[];
+  query?: string | null;
+  confident: boolean;
+}
+
 export interface BatchSearchCandidate {
   provider: string;
   resultId: string;

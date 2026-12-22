@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Download,
   Loader2,
   Shield,
@@ -215,8 +216,7 @@ export function SetupPage({
             راه‌اندازی SubSync Studio
           </h1>
           <p className="mt-2 text-sm leading-6 text-ink-2">
-            فقط یک بار — همه‌چیز خودکار نصب می‌شود، داخل پوشهٔ خود برنامه و بدون
-            admin.
+            فقط یک بار — همه‌چیز خودکار و بدون نیاز به دسترسی مدیر نصب می‌شود.
           </p>
         </div>
 
@@ -317,67 +317,70 @@ export function SetupPage({
         {notice && <p className="text-center text-xs text-emerald-400">{notice}</p>}
 
         {/* سرعت بیشتر — اختیاری، کامپکت */}
-        <Card className="space-y-3 p-6">
-          <div className="flex items-center gap-2">
+        <details className="rounded-xl border border-line bg-surface-1">
+          <summary className="flex cursor-pointer list-none items-center gap-2 rounded-xl px-6 py-4 text-sm font-bold text-ink-1 hover:bg-surface-2/40">
             <Shield className="size-5 text-accent" />
-            <h2 className="text-sm font-bold text-ink-1">سرعت بیشتر (اختیاری)</h2>
-          </div>
-          <p className="text-xs leading-5 text-ink-2">
-            هر دکمه یک پنجرهٔ تأیید ویندوز (UAC) باز می‌کند — با تأیید شما اعمال
-            می‌شود.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="primary"
-              disabled={defenderRunning || appDirHint === null}
-              loading={defenderRunning}
-              onClick={() => {
-                const paths = [appDirHint].filter((p): p is string => Boolean(p));
-                if (mediaDir) paths.push(mediaDir);
-                void addExclusion(paths);
-              }}
-            >
-              افزودن به استثنای Defender
-            </Button>
-            <Button
-              disabled={defenderRunning}
-              onClick={async () => {
-                const picked = await api.pickFolder();
-                if (picked) {
-                  setMediaDir(picked);
-                  void addExclusion([picked]);
-                }
-              }}
-            >
-              استثنای پوشهٔ رسانه‌ها…
-            </Button>
-            <Button disabled={defenderRunning} onClick={() => void addShortcut()}>
-              میان‌بر Administrator روی دسکتاپ
-            </Button>
-          </div>
-          {mediaDir && (
-            <span
-              dir="ltr"
-              className="block max-w-md truncate font-mono text-[11px] text-ink-3"
-            >
-              {mediaDir}
-            </span>
-          )}
-          {defenderMessage && (
-            <p
-              className={`text-xs leading-5 ${defenderOk ? "text-emerald-400" : "text-ink-2"}`}
-            >
-              {defenderMessage}
+            تنظیمات پیشرفته (اختیاری)
+            <ChevronDown className="ms-auto size-4 text-ink-3" aria-hidden />
+          </summary>
+          <div className="space-y-3 border-t border-line/60 px-6 py-4">
+            <p className="text-xs leading-5 text-ink-2">
+              این گزینه‌ها برای سرعت بیشتر هستند و نیازی به تغییر آن‌ها نیست. هر
+              دکمه ممکن است پنجرهٔ تأیید امنیتی ویندوز را نشان دهد.
             </p>
-          )}
-          {shortcutMessage && (
-            <p
-              className={`text-xs leading-5 ${shortcutOk ? "text-emerald-400" : "text-ink-2"}`}
-            >
-              {shortcutMessage}
-            </p>
-          )}
-        </Card>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="primary"
+                disabled={defenderRunning || appDirHint === null}
+                loading={defenderRunning}
+                onClick={() => {
+                  const paths = [appDirHint].filter((p): p is string => Boolean(p));
+                  if (mediaDir) paths.push(mediaDir);
+                  void addExclusion(paths);
+                }}
+              >
+                کمک به سرعت آنتی‌ویروس
+              </Button>
+              <Button
+                disabled={defenderRunning}
+                onClick={async () => {
+                  const picked = await api.pickFolder();
+                  if (picked) {
+                    setMediaDir(picked);
+                    void addExclusion([picked]);
+                  }
+                }}
+              >
+                استثنای پوشهٔ رسانه‌ها…
+              </Button>
+              <Button disabled={defenderRunning} onClick={() => void addShortcut()}>
+                میان‌بر اجرای مدیر روی دسکتاپ
+              </Button>
+            </div>
+            {mediaDir && (
+              <span
+                dir="ltr"
+                className="block max-w-md truncate font-mono text-[11px] text-ink-3"
+              >
+                {mediaDir}
+              </span>
+            )}
+            {defenderMessage && (
+              <p
+                className={`text-xs leading-5 ${defenderOk ? "text-emerald-400" : "text-ink-2"}`}
+              >
+                {defenderMessage}
+              </p>
+            )}
+            {shortcutMessage && (
+              <p
+                className={`text-xs leading-5 ${shortcutOk ? "text-emerald-400" : "text-ink-2"}`}
+              >
+                {shortcutMessage}
+              </p>
+            )}
+          </div>
+        </details>
 
         {/* ورود به برنامه */}
         <div className="flex flex-col items-center gap-2 pb-6">
@@ -390,7 +393,7 @@ export function SetupPage({
           </Button>
           {tools !== null && !coreReady && (
             <p className="text-xs text-amber-400/90">
-              بدون FFmpeg استخراج و سینک کار نمی‌کند — می‌توانید بعداً از
+              بدون ابزار پردازش، استخراج و هم‌زمان‌سازی انجام نمی‌شود — می‌توانید بعداً از
               تنظیمات نصب کنید.
             </p>
           )}

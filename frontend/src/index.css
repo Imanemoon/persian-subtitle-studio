@@ -1,6 +1,11 @@
 @import "tailwindcss";
 @import "vazirmatn/Vazirmatn-Variable-font-face.css";
 
+html {
+  background-color: #0a0a0c;
+  color-scheme: dark;
+}
+
 /* فونت‌های همراه برای پیش‌نمایش/رابط — همان TTFهای نصب‌شده روی ویندوز */
 @font-face {
   font-family: "Estedad";

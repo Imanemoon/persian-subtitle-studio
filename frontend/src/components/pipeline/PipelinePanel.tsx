@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -20,7 +20,8 @@ import { MediaIdentityCard } from "./MediaIdentityCard";
 import { ResultsList } from "./ResultsList";
 import { GlobalRecoveryPanel } from "./GlobalRecoveryPanel";
 import { SubtitleAppearanceModal } from "./SubtitleAppearanceModal";
-import { shouldShowGlobalRecovery } from "../../lib/appearance";
+import { shouldShowGlobalRecovery, normalizeSubtitleAppearance } from "../../lib/appearance";
+import { useAppData } from "../../hooks/useAppData";
 import { usePipeline } from "../../hooks/usePipeline";
 import { useHardsub } from "../../hooks/useHardsub";
 import { useStageEta } from "../../hooks/useStageEta";
@@ -51,6 +52,12 @@ import type {
 import type { HardsubPlan } from "../../types/hardsub";
 import type { OpsProgress, PageId } from "../../types";
 
+const LazyVideoPlayerModal = lazy(() =>
+  import("./VideoPlayerModal").then((module) => ({
+    default: module.VideoPlayerModal,
+  })),
+);
+
 /**
  * نمای اجرای pipeline — همهٔ داده‌ها از بک‌اند می‌آید؛ هیچ درصد یا موفقیتی
  * ساختگی نیست. تمرکز این نما: «الان چه خبر است؟» و «چه چیزی از من می‌خواهد؟»
@@ -75,6 +82,7 @@ export function PipelinePanel({
     retryFailedItem,
     activePaths,
   } = usePipeline();
+  const { settings } = useAppData();
   const { startHardsub } = useHardsub();
   /** راهنمای پایان جست‌وجو — snapshot حین اجرا، summary پس از پایان. */
   const searchHint: SearchHint | null =
@@ -116,7 +124,7 @@ export function PipelinePanel({
   // ---- ویرایشگر ظاهر زیرنویس پس از پایان موفق اجرا ----
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [appearanceTargetPath, setAppearanceTargetPath] = useState<string | null>(null);
-  const [batchSearchActive, setBatchSearchActive] = useState(false);
+  const [internalPlayPath, setInternalPlayPath] = useState<string | null>(null);
   // ---- استخراج زیرنویس سینک‌شده (تکی و گروهی) ----
   const [extractBusy, setExtractBusy] = useState(false);
   const [extractMessage, setExtractMessage] = useState<string | null>(null);
@@ -205,7 +213,6 @@ export function PipelinePanel({
     setRedoError(null);
     setRetryBusy(new Set());
     setExtractMessage(null);
-    setBatchSearchActive(false);
   }, [snapshot?.runId, summary?.runId]);
 
   if (!snapshot && !summary) return null;
@@ -216,6 +223,9 @@ export function PipelinePanel({
   const eligiblePaths = items.filter(isHardsubEligible).map((item) => item.videoPath);
   const eligibleCount = eligiblePaths.length;
   const checkedCount = eligiblePaths.filter((p) => checked.has(p)).length;
+  const groupProvenanceCount = items.filter(
+    (item) => item.outcome?.kind === "hardsubbed" && item.hardsubProvenance === "group",
+  ).length;
   const listMeta = [
     items.length > 1 ? `${formatNumber(items.length)} ویدیو` : null,
     !summary && runActive ? "در حال پردازش" : null,
@@ -788,15 +798,11 @@ export function PipelinePanel({
       )}
 
       {/* ---- بازیابی سراسری وقتی هیچ ویدیویی زیرنویس قابل‌استفاده ندارد ---- */}
-      {!runActive &&
-        (shouldShowGlobalRecovery(items) || batchSearchActive) && (
+      {!runActive && shouldShowGlobalRecovery(items) && (
         <GlobalRecoveryPanel
           items={items}
           onOpenBatchImport={openBatchImport}
           onOpenSingleImport={openSingleImport}
-          onSubtitleImported={applyImportedSubtitle}
-          onOpenSettings={() => onNavigate("settings")}
-          onSearchSessionChange={setBatchSearchActive}
         />
       )}
 
@@ -920,6 +926,19 @@ export function PipelinePanel({
                 {extractMessage}
               </p>
             )}
+
+            {groupProvenanceCount > 0 && (
+              <div
+                data-testid="hardsub-group-banner"
+                className="mt-3 rounded-lg border border-accent/20 bg-accent/5 px-3 py-2 text-[11px] leading-5 text-ink-2"
+              >
+                <span className="font-medium text-ink-1">تشخیص گروهی هاردساب: </span>
+                سه قسمت اول این گروه/نسخهٔ انتشار جداگانه تأیید شدند و{" "}
+                {formatNumber(groupProvenanceCount)} قسمت دیگر همان گروه بدون
+                تکرار تشخیص تصویری هاردساب شناسایی شدند. هر قسمت در فهرست زیر
+                منشأ تشخیص خودش را نشان می‌دهد.
+              </div>
+            )}
           </div>
 
           <ResultsList
@@ -939,6 +958,7 @@ export function PipelinePanel({
               setAppearanceTargetPath(videoPath);
               setAppearanceOpen(true);
             }}
+            onPlayInternal={(videoPath) => setInternalPlayPath(videoPath)}
           />
 
           {planError && (
@@ -1096,6 +1116,20 @@ export function PipelinePanel({
             setAppearanceTargetPath(null);
           }}
         />
+      )}
+
+      {/* ---- پخش معمولی ویدیو با هستهٔ مشترک پیش‌نمایش داخلی (lazy) ---- */}
+      {internalPlayPath && (
+        <Suspense fallback={null}>
+          <LazyVideoPlayerModal
+            open={internalPlayPath !== null}
+            item={
+              items.find((item) => item.videoPath === internalPlayPath) ?? null
+            }
+            appearance={normalizeSubtitleAppearance(settings?.subtitleAppearance)}
+            onClose={() => setInternalPlayPath(null)}
+          />
+        </Suspense>
       )}
 
       {/* ---- افزودن زیرنویس جایگزین — تکی یا گروهی برای همهٔ قسمت‌ها ---- */}

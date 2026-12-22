@@ -280,13 +280,13 @@ export function SubtitleAppearanceModal({
                 data-testid="appearance-preview-caption"
                 className="mt-0.5 text-[11px] leading-5 text-ink-3"
               >
-                رندر واقعی ASS روی همین ویدیو با همان تنظیمات و فونت خروجی — تغییر
-                هر کنترل بلافاصله روی پخش اعمال می‌شود.
+                پیش‌نمایش همان ویدیو با ظاهری که انتخاب می‌کنی — تغییرها بلافاصله
+                اینجا دیده می‌شوند و فایل اصلی دست‌نخورده می‌ماند.
               </p>
             </div>
             <span className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-2/70 px-2 py-0.5 text-[10px] text-ink-3">
               <Eye className="size-3" aria-hidden />
-              پخش واقعی + libass
+              پیش‌نمایش واقعی
             </span>
           </div>
 
@@ -686,13 +686,12 @@ export function SubtitleAppearanceModal({
         {/* ۴) راهنما و محدودیت‌ها */}
         <div className="space-y-2 rounded-xl border border-line bg-surface-2/25 p-3.5 text-[11px] leading-5 text-ink-3">
           <p data-testid="appearance-compatibility-note">
-            <span className="font-medium text-ink-2">نحوهٔ ذخیرهٔ استایل:</span>{" "}
-            SRT نمی‌تواند فونت/رنگ/خط دور را حفظ کند؛ بنابراین فایل SRT فعلی و
-            ویدیوی اصلی هرگز بازنویسی نمی‌شوند. خروجی ASS جدید کنار ویدیو ساخته
-            می‌شود و در SoftSub برای کانتینر MKV، نسخهٔ جدید{" "}
-            <span dir="ltr">.styled.mkv</span> با Track واقعی ASS و stream-copy
-            ساخته می‌شود. برای MP4/MOV/WebM همان ASS صریح کنار ویدیو ذخیره
-            می‌شود.
+            <span className="font-medium text-ink-2">نتیجه چه می‌شود؟</span>{" "}
+            فایل‌های اصلی هرگز بازنویسی نمی‌شوند. برای هر ویدیو یک نسخهٔ جدید با
+            ظاهر دلخواه کنار فایل اصلی ساخته می‌شود؛ در حالت «داخل ویدیو» نسخهٔ
+            جدید <span dir="ltr">.styled.mkv</span> با زیرنویس واقعی و بدون
+            تغییر کیفیت تصویر است و برای بقیهٔ فرمت‌ها فایل ظاهر جداگانه کنار
+            ویدیو ذخیره می‌شود.
           </p>
           {hardSubCount > 0 && (
             <p

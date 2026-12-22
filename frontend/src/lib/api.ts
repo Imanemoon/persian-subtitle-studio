@@ -28,11 +28,12 @@ import type {
   BatchSearchCandidate,
   BatchSearchPlan,
   BatchSearchResult,
+  GroupSearchPlan,
 } from "../types/batchSearch";
 import type { HardsubPlan, HardsubSnapshot } from "../types/hardsub";
 import type { HistoryEntry, HistoryPrecheckMatch, HistoryRetryValidation } from "../types/history";
 import type { MediaIdentity, MediaPoster } from "../types/metadata";
-import type { UpdateState } from "../types/update";
+import type { UpdateInstallState, UpdateState } from "../types/update";
 import type { WatchStatus } from "../types/watch";
 
 /** وضعیت یک ابزار در معاونت راه‌اندازی — قرینه SetupToolStatus بک‌اند. */
@@ -142,7 +143,15 @@ export const api = {
       appearance,
     }),
 
-  // ---- جست‌وجوی گروهی زیرنویس (سریال/مجموعه) ----
+  // ---- جست‌وجوی گروهی یکجای زیرنویس (یک عبارت برای کل سریال/مجموعه) ----
+  buildGroupSearchPlan: (videoPaths: string[]) =>
+    invoke<GroupSearchPlan>("build_group_search_plan", { videoPaths }),
+  openGroupSubtitleSearch: (videoPaths: string[], query: string) =>
+    invoke<InternetSearchOutcome>("open_group_subtitle_search", {
+      videoPaths,
+      query,
+    }),
+  // ---- جست‌وجوی گروهی قدیمی Provider (برای سازگاری/آزمون‌های بک‌اند) ----
   classifySubtitleSearch: (videoPaths: string[]) =>
     invoke<BatchSearchPlan>("classify_subtitle_search", { videoPaths }),
   startBatchSubtitleSearch: (searchId: string, videoPaths: string[]) =>
@@ -303,13 +312,21 @@ export const api = {
   resolveMediaPoster: (paths: string[]) =>
     invoke<MediaPoster>("resolve_media_poster", { paths }),
 
-  // ---- بررسی به‌روزرسانی — فقط اطلاع‌رسانی؛ دانلود/نصب خودکار وجود ندارد ----
+  // ---- بررسی و نصب امن به‌روزرسانی (بررسی در startup/دوره‌ای؛ نصب تأییدشده) ----
   /** وضعیت با احترام به cooldown — درون cooldown نتیجهٔ ذخیره‌شده می‌آید */
   getUpdateState: () => invoke<UpdateState>("get_update_state"),
   /** بررسی دستی صریح — همیشه شبکه */
   checkForUpdates: () => invoke<UpdateState>("check_for_updates"),
   /** باز کردن صفحهٔ انتشار — URL در بک‌اند دوباره اعتبارسنجی می‌شود */
   openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),
+  /** وضعیت آخرین تلاش نصب به‌روزرسانی */
+  getUpdateInstallState: () =>
+    invoke<UpdateInstallState>("get_update_install_state"),
+  /** شروع دانلود + بررسی checksum + اجرای نصب‌کننده */
+  startUpdateInstall: () =>
+    invoke<UpdateInstallState>("start_update_install"),
+  /** لغو امن دریافت به‌روزرسانی */
+  cancelUpdateInstall: () => invoke<boolean>("cancel_update_install"),
 
   // ---- Watch Folder — polling پوشهٔ انتخابی و ارسال خودکار به pipeline موجود ----
   getWatchFolderStatus: () => invoke<WatchStatus>("get_watch_folder_status"),

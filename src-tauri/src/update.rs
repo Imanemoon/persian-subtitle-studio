@@ -16,21 +16,78 @@
 //!   شبکه‌ی واقعی و قطعی‌اند؛ production با ureq و timeout.
 //! - هیچ secret یا دادهٔ شخصی ارسال نمی‌شود؛ فقط GET عمومی با User-Agent.
 
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 const RELEASES_API_URL: &str =
     "https://api.github.com/repos/Imanemoon/persian-subtitle-studio/releases";
 /// مبنای allowlist پیوند صفحهٔ انتشار — فقط همین مقصد مجاز است
 pub const RELEASES_PAGE_BASE: &str =
     "https://github.com/Imanemoon/persian-subtitle-studio/releases";
+const RELEASES_DOWNLOAD_BASE: &str =
+    "https://github.com/Imanemoon/persian-subtitle-studio/releases/download/";
+const UPDATE_API_URL_ENV: &str = "SUBSYNC_UPDATE_API_URL";
 const USER_AGENT: &str = concat!("SubSyncStudio/", env!("CARGO_PKG_VERSION"));
 const REQUEST_TIMEOUT_SECS: u64 = 15;
 /// فاصلهٔ حداقلی دو بررسی خودکار — GitHub در هر اجرای روزانه یک‌بار پرسیده شود
 pub const UPDATE_CHECK_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1000;
 /// سقف متن یادداشت انتشار — متن خام هرگز کامل به UI نمی‌رود
 const NOTES_MAX_CHARS: usize = 600;
+const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_CHECKSUM_BYTES: usize = 1024 * 1024;
+
+/// فایل نصب تأییدشدهٔ رسمی (Windows x64 NSIS + SHA256SUMS.txt همان ریلیز).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInstallerAsset {
+    pub asset_name: String,
+    pub download_url: String,
+    pub checksum_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+}
+
+/// وضعیت نصب به‌روزرسانی — برای UI و رویداد `update:install`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateInstallStatus {
+    Idle,
+    Downloading,
+    Verifying,
+    Launching,
+    Launched,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInstallState {
+    pub status: UpdateInstallStatus,
+    pub downloaded_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    pub percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl Default for UpdateInstallState {
+    fn default() -> Self {
+        Self {
+            status: UpdateInstallStatus::Idle,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: 0,
+            message: None,
+        }
+    }
+}
 
 /// وضعیت آخرین بررسی — همهٔ حالت‌ها صادقانه و صریح‌اند.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +120,9 @@ pub struct UpdateState {
     /// یادداشت انتشار به‌صورت متن ساده سقف‌دار — هرگز HTML نیست
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
+    /// فایل نصب رسمی + checksum همان ریلیز (در صورت وجود در assetها)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer: Option<UpdateInstallerAsset>,
     /// آخرین بررسی **موفق** (epoch ms) — شکست‌ها cooldown نمی‌سازند
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_checked_ms: Option<u64>,
@@ -85,6 +145,8 @@ pub struct PersistedUpdateOutcome {
     pub published_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer: Option<UpdateInstallerAsset>,
 }
 
 /// جزء خطای فچ — طبقه‌بندی صادقانه برای پیام کاربر.
@@ -267,6 +329,16 @@ fn resolve_release_page_url(html_url: Option<&str>, tag: &str) -> Option<String>
 // ---------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
+struct GhAsset {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    browser_download_url: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
 struct GhRelease {
     #[serde(default)]
     tag_name: String,
@@ -280,6 +352,8 @@ struct GhRelease {
     published_at: Option<String>,
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    assets: Vec<GhAsset>,
 }
 
 /// زمان انتشار RFC3339 → epoch ms؛ نامعتبر/غایب → None (هیچ ساختگی نیست).
@@ -341,6 +415,478 @@ fn select_latest_stable(releases: &[GhRelease]) -> Option<&GhRelease> {
 // بررسی کامل — از فچ تا وضعیت نهایی
 // ---------------------------------------------------------------------
 
+fn env_update_api_url() -> Option<String> {
+    std::env::var(UPDATE_API_URL_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| {
+            (value.starts_with("http://") || value.starts_with("https://"))
+                && value.len() <= 500
+                && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
+}
+
+pub fn release_api_url() -> String {
+    env_update_api_url().unwrap_or_else(|| RELEASES_API_URL.to_string())
+}
+
+fn origin_of(url: &str) -> Option<String> {
+    let scheme_end = url.find("://")?;
+    let after = &url[scheme_end + 3..];
+    let host_end = after.find('/').unwrap_or(after.len());
+    if host_end == 0 {
+        return None;
+    }
+    Some(format!("{}://{}", &url[..scheme_end], &after[..host_end]))
+}
+
+/// فقط URLهای رسمی GitHub Releases یا (در حالت تست با env صریح) همان origin
+/// سرور mock محلی مجاز است. هر URL دیگر رد می‌شود.
+pub(crate) fn validate_download_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 500
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\\'))
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    if let Some(api) = env_update_api_url() {
+        let origin = origin_of(&api)?;
+        if trimmed.starts_with(&origin)
+            && trimmed.as_bytes().get(origin.len()).copied() == Some(b'/')
+        {
+            return Some(trimmed.to_string());
+        }
+        return None;
+    }
+    let rest = trimmed.strip_prefix(RELEASES_DOWNLOAD_BASE)?;
+    if rest.is_empty() || rest.contains("//") {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// انتخاب asset نصب Windows x64 و فایل SHA256SUMS.txt همان ریلیز.
+fn select_installer_asset(release: &GhRelease) -> Option<UpdateInstallerAsset> {
+    let tag = sanitize_tag_for_url(&release.tag_name)?;
+    let expected_name = format!("SubSync-Studio_{tag}_x64-setup.exe");
+    let installer = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == expected_name)?;
+    let checksum = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == "SHA256SUMS.txt")?;
+    if installer
+        .size
+        .is_some_and(|size| size == 0 || size > MAX_INSTALLER_BYTES)
+    {
+        return None;
+    }
+    let download_url = validate_download_url(installer.browser_download_url.as_deref()?)?;
+    let checksum_url = validate_download_url(checksum.browser_download_url.as_deref()?)?;
+    Some(UpdateInstallerAsset {
+        asset_name: expected_name,
+        download_url,
+        checksum_url,
+        size_bytes: installer.size,
+    })
+}
+
+/// خواندن checksum معتبر فایل نصب از متن SHA256SUMS.txt رسمی.
+pub fn parse_sha256sums(text: &str, asset_name: &str) -> Result<String, String> {
+    let mut found: Option<String> = None;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(name) = parts.next() else { continue };
+        let name = name.trim_start_matches('*');
+        if name != asset_name {
+            continue;
+        }
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("مقدار SHA256 در فایل checksum معتبر نیست.".into());
+        }
+        let normalized = hash.to_ascii_lowercase();
+        if let Some(existing) = &found {
+            if existing != &normalized {
+                return Err("checksumهای متناقض برای فایل نصب پیدا شد.".into());
+            }
+        } else {
+            found = Some(normalized);
+        }
+    }
+    found.ok_or_else(|| "checksum فایل نصب در SHA256SUMS.txt پیدا نشد.".into())
+}
+
+/// محاسبهٔ SHA256 فایل به‌صورت streaming و مقایسه با checksum مورد انتظار.
+pub fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<(), String> {
+    let expected = expected_hex.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("checksum مورد انتظار نامعتبر است.".into());
+    }
+    let mut file =
+        File::open(path).map_err(|error| format!("باز کردن فایل نصب ناموفق بود: {error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("خواندن فایل نصب ناموفق بود: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if actual != expected {
+        return Err("checksum فایل نصب با مقدار رسمی مطابقت ندارد.".into());
+    }
+    Ok(())
+}
+
+fn failed_install(message: impl Into<String>) -> UpdateInstallState {
+    UpdateInstallState {
+        status: UpdateInstallStatus::Failed,
+        message: Some(message.into()),
+        ..UpdateInstallState::default()
+    }
+}
+
+fn cancelled_install(downloaded_bytes: u64, total_bytes: Option<u64>) -> UpdateInstallState {
+    UpdateInstallState {
+        status: UpdateInstallStatus::Cancelled,
+        downloaded_bytes,
+        total_bytes,
+        percent: install_percent(downloaded_bytes, total_bytes),
+        message: Some("دریافت به‌روزرسانی لغو شد.".into()),
+    }
+}
+
+fn install_percent(downloaded: u64, total: Option<u64>) -> u8 {
+    match total {
+        Some(total) if total > 0 => ((downloaded.min(total) * 100) / total) as u8,
+        _ => 0,
+    }
+}
+
+/// تابع دانلود با گزارش پیشرفت — تزریق‌پذیر برای تست و E2E محلی.
+pub type InstallDownload<'a> = &'a dyn Fn(
+    &str,
+    &Path,
+    Option<u64>,
+    &AtomicBool,
+    &mut dyn FnMut(u64, Option<u64>),
+) -> Result<(), String>;
+
+/// تابع اجرای نصب‌کنندهٔ تأییدشده — تزریق‌پذیر برای تست.
+pub type InstallLaunch<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
+
+/// هستهٔ نصب امن به‌روزرسانی — قابل تست با fetch/download/launch تزریقی.
+/// هیچ فایلی پیش از تطبیق SHA256 با checksum رسمی اجرا نمی‌شود.
+#[allow(clippy::too_many_arguments)]
+pub fn run_update_install(
+    current_version: &str,
+    api_url: &str,
+    fetch_text: &dyn Fn(&str) -> Result<String, FetchError>,
+    download: InstallDownload<'_>,
+    launch: InstallLaunch<'_>,
+    cancel: &AtomicBool,
+    emit: &mut dyn FnMut(&UpdateInstallState),
+) -> UpdateInstallState {
+    let mut state = UpdateInstallState {
+        status: UpdateInstallStatus::Downloading,
+        downloaded_bytes: 0,
+        total_bytes: None,
+        percent: 0,
+        message: Some("در حال دریافت اطلاعات نسخهٔ جدید…".into()),
+    };
+    emit(&state);
+    if cancel.load(Ordering::SeqCst) {
+        state = cancelled_install(0, None);
+        emit(&state);
+        return state;
+    }
+    let body = match fetch_text(api_url) {
+        Ok(body) => body,
+        Err(error) => {
+            state = failed_install(format!(
+                "دریافت اطلاعات به‌روزرسانی ناموفق بود: {}",
+                error.message
+            ));
+            emit(&state);
+            return state;
+        }
+    };
+    let releases: Vec<GhRelease> = match serde_json::from_str(&body) {
+        Ok(releases) => releases,
+        Err(error) => {
+            state = failed_install(format!("پاسخ منبع به‌روزرسانی معتبر نبود: {error}"));
+            emit(&state);
+            return state;
+        }
+    };
+    let Some(latest) = select_latest_stable(&releases) else {
+        state = failed_install("نسخهٔ stable جدیدی برای نصب پیدا نشد.");
+        emit(&state);
+        return state;
+    };
+    if !is_newer_version(&latest.tag_name, current_version) {
+        state = failed_install("نسخهٔ جدیدی نسبت به نسخهٔ نصب‌شده در دسترس نیست.");
+        emit(&state);
+        return state;
+    }
+    let Some(installer) = select_installer_asset(latest) else {
+        state = failed_install("فایل نصب معتبر یا checksum رسمی برای این نسخه پیدا نشد.");
+        emit(&state);
+        return state;
+    };
+    let checksum_text = match fetch_text(&installer.checksum_url) {
+        Ok(text) if text.len() <= MAX_CHECKSUM_BYTES => text,
+        Ok(_) => {
+            state = failed_install("فایل checksum غیرمنتظره بزرگ بود.");
+            emit(&state);
+            return state;
+        }
+        Err(error) => {
+            state = failed_install(format!(
+                "دریافت checksum رسمی ناموفق بود: {}",
+                error.message
+            ));
+            emit(&state);
+            return state;
+        }
+    };
+    let expected_hash = match parse_sha256sums(&checksum_text, &installer.asset_name) {
+        Ok(hash) => hash,
+        Err(error) => {
+            state = failed_install(error);
+            emit(&state);
+            return state;
+        }
+    };
+    let temp_dir = std::env::temp_dir().join(format!(
+        "subsync-update-{}",
+        crate::subtitle::extraction::unique_probe_token()
+    ));
+    if let Err(error) = fs::create_dir_all(&temp_dir) {
+        state = failed_install(format!("ساخت پوشهٔ موقت به‌روزرسانی ناموفق بود: {error}"));
+        emit(&state);
+        return state;
+    }
+    let installer_path = temp_dir.join(&installer.asset_name);
+    let mut total_bytes = installer.size_bytes;
+    let mut effective_total = total_bytes;
+    state = UpdateInstallState {
+        status: UpdateInstallStatus::Downloading,
+        downloaded_bytes: 0,
+        total_bytes,
+        percent: 0,
+        message: Some("در حال دریافت بستهٔ به‌روزرسانی…".into()),
+    };
+    emit(&state);
+    let mut progress_emit = |downloaded: u64, reported_total: Option<u64>| {
+        if effective_total.is_none() {
+            effective_total = reported_total;
+        }
+        let reported = effective_total.or(reported_total);
+        emit(&UpdateInstallState {
+            status: UpdateInstallStatus::Downloading,
+            downloaded_bytes: downloaded,
+            total_bytes: reported,
+            percent: install_percent(downloaded, reported),
+            message: Some("در حال دریافت بستهٔ به‌روزرسانی…".into()),
+        });
+    };
+    let download_result = download(
+        &installer.download_url,
+        &installer_path,
+        total_bytes,
+        cancel,
+        &mut progress_emit,
+    );
+    drop(progress_emit);
+    if total_bytes.is_none() {
+        total_bytes = effective_total;
+    }
+    if cancel.load(Ordering::SeqCst) {
+        let _ = fs::remove_dir_all(&temp_dir);
+        state = cancelled_install(
+            if installer_path.is_file() {
+                fs::metadata(&installer_path).map(|m| m.len()).unwrap_or(0)
+            } else {
+                0
+            },
+            total_bytes,
+        );
+        emit(&state);
+        return state;
+    }
+    if let Err(error) = download_result {
+        let _ = fs::remove_dir_all(&temp_dir);
+        state = failed_install(format!("دریافت بستهٔ به‌روزرسانی ناموفق بود: {error}"));
+        emit(&state);
+        return state;
+    }
+    let downloaded_bytes = fs::metadata(&installer_path).map(|m| m.len()).unwrap_or(0);
+    if downloaded_bytes == 0 {
+        let _ = fs::remove_dir_all(&temp_dir);
+        state = failed_install("فایل نصب دریافتی خالی بود.");
+        emit(&state);
+        return state;
+    }
+    state = UpdateInstallState {
+        status: UpdateInstallStatus::Verifying,
+        downloaded_bytes,
+        total_bytes: total_bytes.or(Some(downloaded_bytes)),
+        percent: 100,
+        message: Some("در حال بررسی سلامت فایل نصب…".into()),
+    };
+    emit(&state);
+    if cancel.load(Ordering::SeqCst) {
+        let _ = fs::remove_dir_all(&temp_dir);
+        state = cancelled_install(downloaded_bytes, total_bytes);
+        emit(&state);
+        return state;
+    }
+    if let Err(error) = verify_sha256_file(&installer_path, &expected_hash) {
+        let _ = fs::remove_dir_all(&temp_dir);
+        state = UpdateInstallState {
+            status: UpdateInstallStatus::Failed,
+            downloaded_bytes,
+            total_bytes,
+            percent: 100,
+            message: Some(format!("{error} نصب انجام نشد.")),
+        };
+        emit(&state);
+        return state;
+    }
+    if cancel.load(Ordering::SeqCst) {
+        let _ = fs::remove_dir_all(&temp_dir);
+        state = cancelled_install(downloaded_bytes, total_bytes);
+        emit(&state);
+        return state;
+    }
+    state = UpdateInstallState {
+        status: UpdateInstallStatus::Launching,
+        downloaded_bytes,
+        total_bytes,
+        percent: 100,
+        message: Some("در حال اجرای نصب‌کنندهٔ ویندوز…".into()),
+    };
+    emit(&state);
+    match launch(&installer_path) {
+        Ok(()) => {
+            state = UpdateInstallState {
+                status: UpdateInstallStatus::Launched,
+                downloaded_bytes,
+                total_bytes,
+                percent: 100,
+                message: Some(
+                    "نصب‌کنندهٔ رسمی باز شد؛ برای تکمیل، مراحل نصب ویندوز را دنبال کنید.".into(),
+                ),
+            };
+            emit(&state);
+            state
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(&temp_dir);
+            state = failed_install(format!("اجرای نصب‌کننده ناموفق بود: {error}"));
+            emit(&state);
+            state
+        }
+    }
+}
+
+/// دانلود streaming با بررسی لغو، سقف حجم و گزارش پیشرفت.
+pub fn production_download(
+    url: &str,
+    dest: &Path,
+    expected_size: Option<u64>,
+    cancel: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<(), String> {
+    if validate_download_url(url).is_none() {
+        return Err("نشانی دانلود در فهرست مجاز رسمی نیست.".into());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(120))
+        .build();
+    let response = agent
+        .get(url)
+        .set("User-Agent", USER_AGENT)
+        .set("Accept", "application/octet-stream")
+        .call()
+        .map_err(|error| match error {
+            ureq::Error::Status(code, _) => format!("پاسخ HTTP {code}"),
+            other => other.to_string(),
+        })?;
+    let total = response
+        .header("Content-Length")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .or(expected_size);
+    if total.is_some_and(|size| size > MAX_INSTALLER_BYTES) {
+        return Err("حجم فایل نصب بیشتر از حد مجاز است.".into());
+    }
+    let mut reader = response.into_reader();
+    let mut file =
+        File::create(dest).map_err(|error| format!("ساخت فایل موقت نصب ناموفق بود: {error}"))?;
+    let mut downloaded = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            let _ = fs::remove_file(dest);
+            return Err("عملیات لغو شد.".into());
+        }
+        let size = reader
+            .read(&mut buffer)
+            .map_err(|error| format!("خواندن جریان دانلود ناموفق بود: {error}"))?;
+        if size == 0 {
+            break;
+        }
+        downloaded = downloaded.saturating_add(size as u64);
+        if downloaded > MAX_INSTALLER_BYTES {
+            let _ = fs::remove_file(dest);
+            return Err("حجم فایل نصب از حد مجاز بیشتر شد.".into());
+        }
+        file.write_all(&buffer[..size])
+            .map_err(|error| format!("نوشتن فایل نصب ناموفق بود: {error}"))?;
+        on_progress(downloaded, total);
+    }
+    file.flush()
+        .map_err(|error| format!("تخلیهٔ فایل نصب ناموفق بود: {error}"))?;
+    if let Some(expected) = expected_size {
+        if downloaded != expected {
+            let _ = fs::remove_file(dest);
+            return Err("حجم فایل دانلودشده با اندازهٔ رسمی مطابقت ندارد.".into());
+        }
+    }
+    Ok(())
+}
+
+/// اجرای نصب‌کنندهٔ رسمی تأییدشده با جریان عادی ویندوز (بدون /S و بدون بستن اجباری برنامه).
+pub fn production_launch_installer(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("فایل نصب تأییدشده پیدا نشد.".into());
+    }
+    crate::logging::info(
+        "update",
+        &format!("اجرای نصب‌کنندهٔ تأییدشده: {}", path.display()),
+    );
+    let mut command = std::process::Command::new(path);
+    if let Some(parent) = path.parent() {
+        command.current_dir(parent);
+    }
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("اجرای نصب‌کننده ناموفق بود: {error}"))
+}
+
 /// بررسی به‌روزرسانی — بی‌fallback؛ هر شکست صادقانه Failed با علت است.
 /// `current_version` از package_info می‌آید؛ `fetch` production یا تزریقی.
 pub fn check(current_version: &str, fetch: HttpFetch<'_>) -> UpdateState {
@@ -348,7 +894,8 @@ pub fn check(current_version: &str, fetch: HttpFetch<'_>) -> UpdateState {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    match fetch(RELEASES_API_URL) {
+    let api_url = release_api_url();
+    match fetch(&api_url) {
         Err(err) => UpdateState {
             current_version: current_version.to_string(),
             status: UpdateStatus::Failed,
@@ -356,6 +903,7 @@ pub fn check(current_version: &str, fetch: HttpFetch<'_>) -> UpdateState {
             release_page_url: None,
             published_at_ms: None,
             release_notes: None,
+            installer: None,
             last_checked_ms: None,
             error: Some(match err.kind {
                 FetchErrorKind::Network => {
@@ -381,6 +929,7 @@ pub fn check(current_version: &str, fetch: HttpFetch<'_>) -> UpdateState {
                         release_page_url: None,
                         published_at_ms: None,
                         release_notes: None,
+                        installer: None,
                         last_checked_ms: None,
                         error: Some(format!("پاسخ GitHub قابل parse نبود: {err}")),
                     };
@@ -394,6 +943,7 @@ pub fn check(current_version: &str, fetch: HttpFetch<'_>) -> UpdateState {
                     release_page_url: None,
                     published_at_ms: None,
                     release_notes: None,
+                    installer: None,
                     last_checked_ms: Some(now_ms),
                     error: Some("هیچ ریلیز stable ای منتشر نشده است.".to_string()),
                 };
@@ -406,6 +956,11 @@ pub fn check(current_version: &str, fetch: HttpFetch<'_>) -> UpdateState {
                 .and_then(parse_published_at_ms);
             let release_notes = bounded_notes(&latest.body);
             let is_newer = is_newer_version(&latest.tag_name, current_version);
+            let installer = if is_newer {
+                select_installer_asset(latest)
+            } else {
+                None
+            };
             UpdateState {
                 current_version: current_version.to_string(),
                 status: if is_newer {
@@ -423,6 +978,7 @@ pub fn check(current_version: &str, fetch: HttpFetch<'_>) -> UpdateState {
                 release_page_url,
                 published_at_ms,
                 release_notes,
+                installer,
                 last_checked_ms: Some(now_ms),
                 error: None,
             }
@@ -530,6 +1086,8 @@ impl Drop for CheckGuard {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
 
     fn release_json(tag: &str, opts: &[(&str, serde_json::Value)]) -> serde_json::Value {
         let mut value = json!({
@@ -818,5 +1376,218 @@ mod tests {
         drop(CheckGuard); // رهاکردن دستی — گارد دوم قابل گرفتن شود
         assert!(acquire_check_guard());
         drop(CheckGuard);
+    }
+
+    fn installer_payload(tag: &str, size: u64) -> serde_json::Value {
+        json!([{
+            "tag_name": tag,
+            "html_url": format!("{RELEASES_PAGE_BASE}/tag/{tag}"),
+            "prerelease": false,
+            "draft": false,
+            "published_at": "2026-02-01T10:00:00Z",
+            "body": "نسخهٔ آزمایشی",
+            "assets": [
+                {
+                    "name": format!("SubSync-Studio_{tag}_x64-setup.exe"),
+                    "browser_download_url": format!("{RELEASES_DOWNLOAD_BASE}{tag}/SubSync-Studio_{tag}_x64-setup.exe"),
+                    "size": size
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": format!("{RELEASES_DOWNLOAD_BASE}{tag}/SHA256SUMS.txt"),
+                    "size": 128
+                }
+            ]
+        }])
+    }
+
+    #[test]
+    fn checksum_parser_and_file_verifier_are_strict() {
+        let bytes = b"verified-installer-bytes";
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        let sums = format!("{hash}  SubSync-Studio_v0.9.8_x64-setup.exe\n");
+        assert_eq!(
+            parse_sha256sums(&sums, "SubSync-Studio_v0.9.8_x64-setup.exe").unwrap(),
+            hash
+        );
+        assert!(parse_sha256sums(&sums, "missing.exe").is_err());
+        assert!(parse_sha256sums("not-a-hash file.exe", "file.exe").is_err());
+        let dir = std::env::temp_dir().join(format!(
+            "subsync-update-verify-{}-{}",
+            std::process::id(),
+            crate::subtitle::extraction::unique_probe_token()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("installer.exe");
+        std::fs::write(&file, bytes).unwrap();
+        assert!(verify_sha256_file(&file, &hash).is_ok());
+        assert!(verify_sha256_file(&file, &"0".repeat(64)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn installer_asset_selection_enforces_official_urls_and_checksum() {
+        let payload = installer_payload("v0.9.8", 12);
+        let releases: Vec<GhRelease> = serde_json::from_value(payload).unwrap();
+        let asset = select_installer_asset(&releases[0]).expect("valid installer");
+        assert_eq!(asset.asset_name, "SubSync-Studio_v0.9.8_x64-setup.exe");
+        assert!(asset.download_url.starts_with(
+            "https://github.com/Imanemoon/persian-subtitle-studio/releases/download/"
+        ));
+        assert!(asset.checksum_url.ends_with("/SHA256SUMS.txt"));
+
+        let mut evil = installer_payload("v0.9.8", 12);
+        evil[0]["assets"][0]["browser_download_url"] =
+            json!("https://evil.example/SubSync-Studio_v0.9.8_x64-setup.exe");
+        let releases: Vec<GhRelease> = serde_json::from_value(evil).unwrap();
+        assert!(select_installer_asset(&releases[0]).is_none());
+    }
+
+    #[test]
+    fn install_flow_verifies_checksum_before_launch_and_cleans_on_failure() {
+        let payload = installer_payload("v0.9.8", 12);
+        let bytes = b"fake-installer".to_vec();
+        let good_hash = format!("{:x}", Sha256::digest(&bytes));
+        let checksum_text = format!("{good_hash}  SubSync-Studio_v0.9.8_x64-setup.exe\n");
+        let json_text = payload.to_string();
+        let launched = std::sync::Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let downloaded_to = std::sync::Arc::new(Mutex::new(None::<PathBuf>));
+        let fetch = |url: &str| -> Result<String, FetchError> {
+            if url == "https://mock.local/releases" {
+                Ok(json_text.clone())
+            } else if url.ends_with("/SHA256SUMS.txt") {
+                Ok(checksum_text.clone())
+            } else {
+                Err(FetchError::new(FetchErrorKind::Network, "missing"))
+            }
+        };
+        let launch = {
+            let launched = std::sync::Arc::clone(&launched);
+            move |path: &Path| -> Result<(), String> {
+                assert!(path.is_file());
+                launched.lock().unwrap().push(path.to_path_buf());
+                Ok(())
+            }
+        };
+        let download = {
+            let downloaded_to = std::sync::Arc::clone(&downloaded_to);
+            let bytes = bytes.clone();
+            move |_url: &str,
+                  dest: &Path,
+                  _size: Option<u64>,
+                  _cancel: &AtomicBool,
+                  progress: &mut dyn FnMut(u64, Option<u64>)| {
+                std::fs::write(dest, &bytes).unwrap();
+                *downloaded_to.lock().unwrap() = Some(dest.to_path_buf());
+                progress(bytes.len() as u64, Some(bytes.len() as u64));
+                Ok(())
+            }
+        };
+        let mut states = Vec::new();
+        let outcome = run_update_install(
+            "0.9.7",
+            "https://mock.local/releases",
+            &fetch,
+            &download,
+            &launch,
+            &AtomicBool::new(false),
+            &mut |state| states.push(state.status),
+        );
+        assert_eq!(outcome.status, UpdateInstallStatus::Launched);
+        assert_eq!(launched.lock().unwrap().len(), 1);
+        assert!(states.contains(&UpdateInstallStatus::Downloading));
+        assert!(states.contains(&UpdateInstallStatus::Verifying));
+        assert!(states.contains(&UpdateInstallStatus::Launching));
+        let temp = downloaded_to.lock().unwrap().clone().unwrap();
+        let _ = std::fs::remove_dir_all(temp.parent().unwrap());
+
+        let bad_checksum = format!("{}  SubSync-Studio_v0.9.8_x64-setup.exe\n", "0".repeat(64));
+        let bad_fetch = |url: &str| -> Result<String, FetchError> {
+            if url == "https://mock.local/releases" {
+                Ok(json_text.clone())
+            } else {
+                Ok(bad_checksum.clone())
+            }
+        };
+        let launched_bad = std::sync::Arc::new(Mutex::new(0usize));
+        let launch_bad = {
+            let launched_bad = std::sync::Arc::clone(&launched_bad);
+            move |_path: &Path| -> Result<(), String> {
+                *launched_bad.lock().unwrap() += 1;
+                Ok(())
+            }
+        };
+        let downloaded_bad = std::sync::Arc::new(Mutex::new(None::<PathBuf>));
+        let download_bad = {
+            let bytes = bytes.clone();
+            let downloaded_bad = std::sync::Arc::clone(&downloaded_bad);
+            move |_url: &str,
+                  dest: &Path,
+                  _size: Option<u64>,
+                  _cancel: &AtomicBool,
+                  _progress: &mut dyn FnMut(u64, Option<u64>)| {
+                std::fs::write(dest, &bytes).unwrap();
+                *downloaded_bad.lock().unwrap() = Some(dest.to_path_buf());
+                Ok(())
+            }
+        };
+        let bad_outcome = run_update_install(
+            "0.9.7",
+            "https://mock.local/releases",
+            &bad_fetch,
+            &download_bad,
+            &launch_bad,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert_eq!(bad_outcome.status, UpdateInstallStatus::Failed);
+        assert_eq!(*launched_bad.lock().unwrap(), 0);
+        let bad_temp = downloaded_bad.lock().unwrap().clone().unwrap();
+        assert!(!bad_temp.exists());
+        assert!(!bad_temp.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn install_flow_honors_cancellation_and_same_version() {
+        let payload = installer_payload("v0.9.8", 12);
+        let json_text = payload.to_string();
+        let fetch = |_url: &str| -> Result<String, FetchError> { Ok(json_text.clone()) };
+        let cancel = AtomicBool::new(true);
+        let launched = std::sync::Arc::new(Mutex::new(0usize));
+        let launch = {
+            let launched = std::sync::Arc::clone(&launched);
+            move |_path: &Path| -> Result<(), String> {
+                *launched.lock().unwrap() += 1;
+                Ok(())
+            }
+        };
+        let download = |_url: &str,
+                        _dest: &Path,
+                        _size: Option<u64>,
+                        _cancel: &AtomicBool,
+                        _progress: &mut dyn FnMut(u64, Option<u64>)| Ok(());
+        let outcome = run_update_install(
+            "0.9.7",
+            "https://mock.local/releases",
+            &fetch,
+            &download,
+            &launch,
+            &cancel,
+            &mut |_| {},
+        );
+        assert_eq!(outcome.status, UpdateInstallStatus::Cancelled);
+        assert_eq!(*launched.lock().unwrap(), 0);
+
+        let outcome = run_update_install(
+            "0.9.8",
+            "https://mock.local/releases",
+            &fetch,
+            &download,
+            &launch,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert_eq!(outcome.status, UpdateInstallStatus::Failed);
+        assert_eq!(*launched.lock().unwrap(), 0);
     }
 }

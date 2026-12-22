@@ -1611,8 +1611,8 @@ fn hardsub_confirmed_group_skips_repeated_ocr_for_later_episodes() {
     for (index, video) in videos.iter().enumerate() {
         assert!(matches!(run.outcome(video), ItemOutcome::Hardsubbed));
         let provenance = run.artifacts(video).hardsub_provenance.as_deref();
-        if index < 2 {
-            assert_eq!(provenance, Some("ocr"), "دو نمونهٔ اول باید مستقل باشند");
+        if index < 3 {
+            assert_eq!(provenance, Some("ocr"), "سه نمونهٔ اول باید مستقل باشند");
         } else {
             assert_eq!(
                 provenance,
@@ -1631,7 +1631,7 @@ fn hardsub_confirmed_group_skips_repeated_ocr_for_later_episodes() {
     baseline.set_seven_zip_tool();
     baseline.set_hardsub_detection("persian");
     let mut two_videos = Vec::new();
-    for name in &names[..2] {
+    for name in &names[..3] {
         let video = baseline.video(name);
         baseline.probe_json(&video, JSON_NONE);
         baseline.probe_duration(&video, 40.0);
@@ -1647,7 +1647,7 @@ fn hardsub_confirmed_group_skips_repeated_ocr_for_later_episodes() {
         KeyChoice::Present("k-test"),
         Some(baseline.dir.clone()),
     );
-    assert_eq!(baseline_run.summary.counts.hardsubbed, 2);
+    assert_eq!(baseline_run.summary.counts.hardsubbed, 3);
     let baseline_calls = baseline.ocr_calls();
     assert!(baseline_calls > 0);
     assert_eq!(
@@ -1713,6 +1713,7 @@ fn hardsub_confident_show_group_propagates_without_release_tags() {
         "Show.S01E10.mkv",
         "Show.S01E11.mkv",
         "Show.S01E12.mkv",
+        "Show.S01E13.mkv",
         "Other.S01E01.mkv",
     ];
     let mut videos = Vec::new();
@@ -1734,19 +1735,19 @@ fn hardsub_confident_show_group_propagates_without_release_tags() {
         Some(h.dir.clone()),
     );
 
-    assert_eq!(run.summary.counts.hardsubbed, 4);
+    assert_eq!(run.summary.counts.hardsubbed, 5);
     for (index, video) in videos.iter().enumerate() {
-        if index < 2 {
+        if index < 3 {
             assert_eq!(
                 run.artifacts(video).hardsub_provenance.as_deref(),
                 Some("ocr"),
-                "دو قسمت اول باید با OCR مستقل تأیید شوند"
+                "سه قسمت اول باید با OCR مستقل تأیید شوند"
             );
-        } else if index == 2 {
+        } else if index == 3 {
             assert_eq!(
                 run.artifacts(video).hardsub_provenance.as_deref(),
                 Some("group"),
-                "قسمت سوم همان سریال باید از تصمیم گروه استفاده کند"
+                "چهارمین قسمت همان سریال باید از تصمیم گروه استفاده کند"
             );
         } else {
             assert_eq!(
@@ -1756,6 +1757,85 @@ fn hardsub_confident_show_group_propagates_without_release_tags() {
             );
         }
     }
+}
+
+#[test]
+fn hardsub_overlord_roman_release_requires_three_then_propagates() {
+    let h = Harness::new("hardsub-overlord-group");
+    h.set_ffs("success");
+    h.set_subsource_tool("write-manifest-archives");
+    h.set_seven_zip_tool();
+    h.set_hardsub_detection("persian");
+    let names = [
+        "Overlord.II.S02E01.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+        "Overlord.II.S02E02.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+        "Overlord.II.S02E03.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+        "Overlord.II.S02E04.1080p.WEB-DL.Farsi.Sub.Film2Media.mkv",
+    ];
+    let mut videos = Vec::new();
+    for name in names {
+        let video = h.video(name);
+        h.probe_json(&video, JSON_NONE);
+        h.probe_duration(&video, 40.0);
+        videos.push(video);
+    }
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Present("k-test"),
+        Some(h.dir.clone()),
+    );
+    assert_eq!(run.summary.counts.hardsubbed, 4);
+    for (index, video) in videos.iter().enumerate() {
+        assert_eq!(
+            run.artifacts(video).hardsub_provenance.as_deref(),
+            Some(if index < 3 { "ocr" } else { "group" }),
+            "Overlord II episode {index}"
+        );
+    }
+}
+
+#[test]
+fn hardsub_mixed_group_evidence_never_propagates_positive() {
+    let h = Harness::new("hardsub-group-mixed");
+    h.set_ffs("success");
+    h.set_ffmpeg_mode("success");
+    h.set_hardsub_detection("mixed-group");
+    let names = [
+        "Show.S01E01.mkv",
+        "Show.S01E02.mkv",
+        "Show.S01E03.mkv",
+        "Show.S01E04.mkv",
+    ];
+    let mut videos = Vec::new();
+    for name in names {
+        let video = h.video(name);
+        h.probe_json(&video, JSON_NONE);
+        h.probe_duration(&video, 40.0);
+        videos.push(video);
+    }
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        videos
+            .iter()
+            .map(|v| v.to_string_lossy().into_owned())
+            .collect(),
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+    assert!(matches!(run.outcome(&videos[0]), ItemOutcome::Hardsubbed));
+    assert!(matches!(run.outcome(&videos[1]), ItemOutcome::Hardsubbed));
+    assert!(!matches!(run.outcome(&videos[2]), ItemOutcome::Hardsubbed));
+    assert_eq!(
+        run.artifacts(&videos[3]).hardsub_provenance.as_deref(),
+        Some("ocr"),
+        "پس از یک شاهد نامطمئن در گروه، قسمت چهارم باید OCR مستقل داشته باشد"
+    );
 }
 
 #[test]
@@ -4290,10 +4370,8 @@ fn hardsub_negative_group_skips_only_same_group_episodes() {
         assert!(run.artifacts(video).hardsub_provenance.is_none());
     }
     let full_calls = h.ocr_calls();
-    assert!(full_calls > 0, "سه نمونهٔ اول باید واقعاً OCR شوند");
+    assert!(full_calls > 0, "همهٔ قسمت‌ها باید واقعاً OCR شوند");
 
-    // مبنای یک‌ویدیویی: هر ویدیوی تمیز هم‌اندازه در این هارنس دقیقاً همین
-    // تعداد فراخوانی OCR دارد؛ پس ۵ ویدیوی OCRشده = ۵ برابر مبنا.
     let baseline = Harness::new("hardsub-negative-single-baseline");
     baseline.set_ffs("success");
     baseline.set_ffmpeg_mode("success");
@@ -4313,8 +4391,8 @@ fn hardsub_negative_group_skips_only_same_group_episodes() {
     assert!(per_video > 0, "ویدیوی مبنا باید OCR شود");
     assert_eq!(
         full_calls,
-        per_video * 5,
-        "فقط قسمت چهارم گروه A باید OCR رد شده باشد (۵ ویدیوی OCR: سه نمونه + فصل ۲ + گروه B)"
+        per_video * 6,
+        "بدون سه تأیید مثبت، همهٔ شش قسمت مسیر عادی OCR را طی می‌کنند"
     );
 }
 
