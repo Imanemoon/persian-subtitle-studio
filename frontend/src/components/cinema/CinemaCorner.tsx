@@ -25,7 +25,7 @@ export function CinemaCornerCard({ fact }: CinemaCornerCardProps) {
       dir="rtl"
       data-testid="cinema-corner"
       aria-label="گوشهٔ سینما — فکت سینمایی"
-      className="relative w-full overflow-hidden rounded-[24px] border border-white/10 bg-surface-1/95 shadow-[0_18px_60px_rgba(0,0,0,0.5)] ring-1 ring-black/40 backdrop-blur-xl"
+      className="relative w-full overflow-hidden rounded-[24px] border border-white/10 bg-surface-1/95 shadow-[0_18px_60px_rgba(0,0,0,0.5)] ring-1 ring-black/40"
     >
       {/* سطح رنگی متمایز از محتوای اصلی — کارت شناور، نه فوتر. */}
       <div

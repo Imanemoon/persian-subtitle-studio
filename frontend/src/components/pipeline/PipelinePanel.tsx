@@ -11,12 +11,16 @@ import {
   Loader2,
   Square,
   Timer,
+  Type,
   X,
   XCircle,
 } from "lucide-react";
 import { Button, Card, Modal } from "../ui";
 import { MediaIdentityCard } from "./MediaIdentityCard";
 import { ResultsList } from "./ResultsList";
+import { GlobalRecoveryPanel } from "./GlobalRecoveryPanel";
+import { SubtitleAppearanceModal } from "./SubtitleAppearanceModal";
+import { shouldShowGlobalRecovery } from "../../lib/appearance";
 import { usePipeline } from "../../hooks/usePipeline";
 import { useHardsub } from "../../hooks/useHardsub";
 import { useStageEta } from "../../hooks/useStageEta";
@@ -109,6 +113,9 @@ export function PipelinePanel({
     warnings: string[];
   } | null>(null);
   const [batchSelections, setBatchSelections] = useState<Record<string, string>>({});
+  // ---- ویرایشگر ظاهر زیرنویس پس از پایان موفق اجرا ----
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [appearanceTargetPath, setAppearanceTargetPath] = useState<string | null>(null);
   // ---- استخراج زیرنویس سینک‌شده (تکی و گروهی) ----
   const [extractBusy, setExtractBusy] = useState(false);
   const [extractMessage, setExtractMessage] = useState<string | null>(null);
@@ -778,6 +785,15 @@ export function PipelinePanel({
         </Card>
       )}
 
+      {/* ---- بازیابی سراسری وقتی هیچ ویدیویی زیرنویس قابل‌استفاده ندارد ---- */}
+      {!runActive && shouldShowGlobalRecovery(items) && (
+        <GlobalRecoveryPanel
+          items={items}
+          onOpenBatchImport={openBatchImport}
+          onOpenSingleImport={openSingleImport}
+        />
+      )}
+
       {/* ---- نتایج: محتوای اصلی صفحه ---- */}
       {items.length > 0 ? (
         <Card className="overflow-hidden">
@@ -794,6 +810,23 @@ export function PipelinePanel({
               </div>
 
               <div className="flex min-w-0 flex-wrap items-center gap-2">
+                {!runActive &&
+                  summary?.status === "completed" &&
+                  items.length > 0 && (
+                    <Button
+                      type="button"
+                      className="h-8 px-2.5 text-[11px]"
+                      onClick={() => {
+                        setAppearanceTargetPath(null);
+                        setAppearanceOpen(true);
+                      }}
+                      title="تنظیم ظاهر زیرنویس برای خروجی‌های دارای زیرنویس این اجرا — با پیش‌نمایش زنده"
+                      data-testid="open-subtitle-appearance"
+                    >
+                      <Type className="size-3.5" aria-hidden />
+                      ظاهر زیرنویس
+                    </Button>
+                  )}
                 {!runActive && items.length > 1 && (
                   <Button
                     variant="primary"
@@ -896,6 +929,10 @@ export function PipelinePanel({
             redoBusy={redoBusy}
             onRetry={(videoPath) => void retryFailedItemRow(videoPath)}
             retryBusy={retryBusy}
+            onAppearance={(videoPath) => {
+              setAppearanceTargetPath(videoPath);
+              setAppearanceOpen(true);
+            }}
           />
 
           {planError && (
@@ -1041,6 +1078,19 @@ export function PipelinePanel({
           </div>
         )}
       </Modal>
+
+      {/* ---- ویرایشگر ظاهر زیرنویس — پیش‌نمایش زنده و اعمال امن ---- */}
+      {appearanceOpen && (
+        <SubtitleAppearanceModal
+          open={appearanceOpen}
+          items={items}
+          initialTargetPath={appearanceTargetPath}
+          onClose={() => {
+            setAppearanceOpen(false);
+            setAppearanceTargetPath(null);
+          }}
+        />
+      )}
 
       {/* ---- افزودن زیرنویس جایگزین — تکی یا گروهی برای همهٔ قسمت‌ها ---- */}
       <Modal

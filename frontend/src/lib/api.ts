@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
+  AppearanceApplyResult,
   EditorLoadResult,
   EditorSaveOutcome,
   EncodingConvertOutcome,
@@ -9,6 +10,7 @@ import type {
   LogEntry,
   ScanSummary,
   Settings,
+  SubtitleAppearance,
   SubtitleCue,
   SubtitleEncodingReport,
   SubtitleValidation,
@@ -97,6 +99,19 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) =>
     invoke<Settings>("save_settings", { settings }),
+
+  // ---- ظاهر زیرنویس: فونت‌های نصب‌شده، پیش‌فرض ماندگار و اعمال امن ----
+  listSubtitleFonts: () => invoke<string[]>("list_subtitle_fonts"),
+  saveSubtitleAppearance: (appearance: SubtitleAppearance) =>
+    invoke<SubtitleAppearance>("save_subtitle_appearance", { appearance }),
+  applySubtitleAppearance: (
+    videoPaths: string[],
+    appearance: SubtitleAppearance,
+  ) =>
+    invoke<AppearanceApplyResult>("apply_subtitle_appearance", {
+      videoPaths,
+      appearance,
+    }),
 
   /** بازکردن صفحهٔ رسمی دریافت کلید API — URL در بک‌اند از allowlist ثابت
    * می‌آید؛ فرانت فقط شناسهٔ provider را می‌فرستد */
