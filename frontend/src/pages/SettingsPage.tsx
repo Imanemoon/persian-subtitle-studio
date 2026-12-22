@@ -261,7 +261,7 @@ export function SettingsPage({
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6">
       {/* نوار پرش سریع */}
-      <div className="sticky top-0 z-20 -mt-2 rounded-xl border border-line/70 bg-surface-1/90 p-1.5 shadow-lg backdrop-blur">
+      <div className="sticky top-0 z-20 -mt-2 rounded-xl border border-line/70 bg-surface-1/95 p-1.5 shadow-lg">
         <nav className="flex flex-wrap gap-1" aria-label="پرش به بخش‌های تنظیمات">
           {SETTINGS_SECTIONS.map((section) => (
             <button

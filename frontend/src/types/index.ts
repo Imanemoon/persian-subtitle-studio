@@ -250,6 +250,40 @@ export interface EncodingConvertOutcome {
 
 export type ExistingFileBehavior = "neverOverwrite";
 
+/** ظاهر زیرنویس فارسی — قرینه settings::SubtitleAppearance */
+export interface SubtitleAppearance {
+  fontName: string;
+  fontSize: number;
+  primaryColor: string;
+  outlineColor: string;
+  outline: number;
+  shadow: number;
+  backgroundColor: string;
+  backgroundOpacity: number;
+  /** جایگاه ASS (numpad 1..9؛ 2 = پایین‌وسط) */
+  alignment: number;
+  marginV: number;
+}
+
+export type AppearanceApplyStatus =
+  | "assSidecar"
+  | "styledVideo"
+  | "skipped"
+  | "failed";
+
+export interface AppearanceApplyItem {
+  videoPath: string;
+  videoFileName: string;
+  status: AppearanceApplyStatus;
+  outputPath?: string;
+  format?: string;
+  reason?: string;
+}
+
+export interface AppearanceApplyResult {
+  items: AppearanceApplyItem[];
+}
+
 /** تنظیمات — فقط کنترل‌های واقعاً کاربر-محور؛ بقیه داخلی مدیریت می‌شود.
  * فیلدهای حذف‌شدهٔ settings.json قدیمی (rootFolder، excludedFolders،
  * automation، naming، profiles، activeProfileId، logsDir) در بک‌اند
@@ -261,6 +295,7 @@ export interface Settings {
   notifications: NotificationSettings;
   existingFileBehavior: ExistingFileBehavior;
   hardsubTypography: HardsubTypography;
+  subtitleAppearance: SubtitleAppearance;
   /** معاونت راه‌اندازی یک‌بار طی شده یا پشت زده شده */
   setupCompleted: boolean;
 }

@@ -119,6 +119,18 @@ function settingsFixture(): Settings {
       shadow: 0,
       marginV: 30,
     },
+    subtitleAppearance: {
+      fontName: "Tahoma",
+      fontSize: 56,
+      primaryColor: "#FFFFFF",
+      outlineColor: "#000000",
+      outline: 3,
+      shadow: 0,
+      backgroundColor: "#000000",
+      backgroundOpacity: 65,
+      alignment: 2,
+      marginV: 56,
+    },
     setupCompleted: true,
   };
 }

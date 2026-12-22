@@ -18,7 +18,9 @@
 
   --animate-progress: progress 1.4s ease-in-out infinite;
   --animate-kenburns: kenburns 48s ease-in-out infinite alternate;
-  --animate-rise-in: riseIn 220ms ease-out both;
+  /* پایان انیمیشن transform را نگه نمی‌دارد تا کل ستون نتایج یک لایهٔ
+     کامپوزیت دائمی سنگین نسازد؛ مقدار پایه opacity/transform طبیعی است. */
+  --animate-rise-in: riseIn 220ms ease-out;
   --animate-toast-in: toastIn 200ms ease-out both;
   --animate-toast-out: toastOut 180ms ease-in both;
   --animate-cinema-fade: cinemaFade 320ms ease-out both;
@@ -136,6 +138,13 @@ select,
 textarea,
 button {
   font-family: inherit;
+}
+
+/* ردیف‌های بلند نتایج خارج از viewport نقاشی/چیدمان نمی‌شوند — لیست‌های
+   چندصدقسمتی روان می‌مانند و بازکردن جزئیات/انتخاب دست‌نخورده است. */
+.result-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 62px;
 }
 
 /* فوکوس کیبورد همیشه دیدنی باشد — ناوبری با Tab قابل فهم بماند */

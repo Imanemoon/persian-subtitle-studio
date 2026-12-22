@@ -21,6 +21,11 @@ const mocks = vi.hoisted(() => ({
   startPipeline: vi.fn(async () => true),
   retryFailedItem: vi.fn(async () => true),
   applyImportedSubtitle: vi.fn(),
+  openInternetSearch: vi.fn(async (_path: string) => ({
+    query: "q",
+    launched: true,
+    message: "ok",
+  })),
   attachImportedSubtitles: vi.fn(async (): Promise<SubtitleImportResult> => ({ items: [] })),
   pickSubtitleSources: vi.fn(async () => ["C:\\subs.zip"] as string[] | null),
   pickSubtitleFolder: vi.fn(async () => null as string | null),
@@ -79,11 +84,7 @@ vi.mock("../../lib/api", () => ({
     playVideo: vi.fn(async () => {}),
     revealInStorage: vi.fn(async () => {}),
     extractSyncedSubtitle: vi.fn(async () => ""),
-    openInternetSearch: vi.fn(async () => ({
-      query: "q",
-      launched: true,
-      message: "ok",
-    })),
+    openInternetSearch: mocks.openInternetSearch,
     planHardsub: vi.fn(async () => ({ encoder: "cpu", items: [], skipped: [] })),
     resetSubtitle: vi.fn(async () => {}),
     attachImportedSubtitles: mocks.attachImportedSubtitles,
@@ -1179,5 +1180,277 @@ describe("PipelinePanel processing list", () => {
       expect(screen.queryByRole("button", { name: "تأیید موارد مبهم" })).not.toBeInTheDocument(),
     );
     expect(mocks.startPipeline).not.toHaveBeenCalled();
+  });
+
+  it("shows the global recovery panel above results when every video lacks a usable subtitle", async () => {
+    const items = [
+      baseItem({
+        videoPath: "C:\\Media\\Show.S01E01.mkv",
+        videoFileName: "Show.S01E01.mkv",
+        outcome: { kind: "failed", reason: "پیدا نشد" },
+        recovery: {
+          internetSearch: true,
+          importSubtitle: true,
+          message: "زیرنویس پیدا نشد",
+        },
+      }),
+      baseItem({
+        videoPath: "C:\\Media\\Show.S01E02.mkv",
+        videoFileName: "Show.S01E02.mkv",
+        outcome: { kind: "failed", reason: "پیدا نشد" },
+        recovery: {
+          internetSearch: true,
+          importSubtitle: true,
+          message: "زیرنویس پیدا نشد",
+        },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    const panel = screen.getByTestId("global-recovery-panel");
+    const results = screen.getByText("نتایج پردازش");
+    expect(
+      panel.compareDocumentPosition(results) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("قسمت برای جست‌وجوی اینترنتی"), {
+      target: { value: "C:\\Media\\Show.S01E02.mkv" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "جست‌وجوی زیرنویس در اینترنت" }),
+    );
+    await waitFor(() =>
+      expect(mocks.openInternetSearch).toHaveBeenCalledWith(
+        "C:\\Media\\Show.S01E02.mkv",
+      ),
+    );
+  });
+
+  it("reuses batch import and ambiguity confirmation from the global recovery panel", async () => {
+    const e1 = "C:\\Media\\Show.S01E01.mkv";
+    const e2 = "C:\\Media\\Show.S01E02.mkv";
+    const items = [
+      baseItem({
+        videoPath: e1,
+        videoFileName: "Show.S01E01.mkv",
+        outcome: { kind: "failed", reason: "پیدا نشد" },
+        recovery: {
+          internetSearch: true,
+          importSubtitle: true,
+          message: "زیرنویس پیدا نشد",
+        },
+      }),
+      baseItem({
+        videoPath: e2,
+        videoFileName: "Show.S01E02.mkv",
+        outcome: { kind: "failed", reason: "پیدا نشد" },
+        recovery: {
+          internetSearch: true,
+          importSubtitle: true,
+          message: "زیرنویس پیدا نشد",
+        },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    mocks.attachImportedSubtitles.mockResolvedValueOnce({
+      items: [
+        {
+          videoPath: e1,
+          videoFileName: "Show.S01E01.mkv",
+          status: "attached",
+          placedPath: "C:\\Media\\Show.S01E01.srt",
+          sourceLabel: "pack.zip:Show.S01E01.fa.srt",
+        },
+        {
+          videoPath: e2,
+          videoFileName: "Show.S01E02.mkv",
+          status: "ambiguous",
+          candidates: ["pack.zip:Show.S01E02.720p.fa.srt", "pack.zip:Show.S01E02.1080p.fa.srt"],
+          reason: "دو زیرنویس هم‌قسمت پیدا شد.",
+        },
+      ],
+    });
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    fireEvent.click(screen.getByTestId("global-recovery-import"));
+    expect(screen.getByRole("dialog")).toHaveAttribute(
+      "aria-label",
+      "افزودن گروهی زیرنویس",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "انتخاب فایل یا ZIP" }));
+    await waitFor(() =>
+      expect(mocks.attachImportedSubtitles).toHaveBeenCalledWith(
+        [e1, e2],
+        ["C:\\subs.zip"],
+        null,
+      ),
+    );
+    expect(await screen.findByTestId("batch-import-results")).toHaveTextContent(
+      "نیازمند تأیید",
+    );
+    expect(mocks.applyImportedSubtitle).toHaveBeenCalledWith(e1, {
+      outputPath: "C:\\Media\\Show.S01E01.srt",
+      sourceLabel: "pack.zip:Show.S01E01.fa.srt",
+    });
+    expect(mocks.applyImportedSubtitle).not.toHaveBeenCalledWith(
+      e2,
+      expect.anything(),
+    );
+    expect(
+      screen.getByRole("button", { name: "تأیید موارد مبهم" }),
+    ).toBeDisabled();
+  });
+
+  it("preserves conflict files in global batch import without applying them as imported outcomes", async () => {
+    const e1 = "C:\\Media\\Show.S01E01.mkv";
+    const e2 = "C:\\Media\\Show.S01E02.mkv";
+    const items = [
+      baseItem({
+        videoPath: e1,
+        videoFileName: "Show.S01E01.mkv",
+        outcome: { kind: "failed", reason: "پیدا نشد" },
+        recovery: {
+          internetSearch: true,
+          importSubtitle: true,
+          message: "زیرنویس پیدا نشد",
+        },
+      }),
+      baseItem({
+        videoPath: e2,
+        videoFileName: "Show.S01E02.mkv",
+        outcome: { kind: "failed", reason: "پیدا نشد" },
+        recovery: {
+          internetSearch: true,
+          importSubtitle: true,
+          message: "زیرنویس پیدا نشد",
+        },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    mocks.attachImportedSubtitles.mockResolvedValueOnce({
+      items: [
+        {
+          videoPath: e1,
+          videoFileName: "Show.S01E01.mkv",
+          status: "attached",
+          placedPath: "C:\\Media\\Show.S01E01.srt",
+          sourceLabel: "pack.zip:Show.S01E01.fa.srt",
+        },
+        {
+          videoPath: e2,
+          videoFileName: "Show.S01E02.mkv",
+          status: "conflict",
+          placedPath: "C:\\Media\\Show.S01E02.srt",
+          sourceLabel: "pack.zip:Show.S01E02.fa.srt",
+          reason: "فایل موجود حفظ شد؛ بازنویسی نشد.",
+        },
+      ],
+    });
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("global-recovery-import"));
+    fireEvent.click(screen.getByRole("button", { name: "انتخاب فایل یا ZIP" }));
+    await waitFor(() =>
+      expect(mocks.attachImportedSubtitles).toHaveBeenCalledWith(
+        [e1, e2],
+        ["C:\\subs.zip"],
+        null,
+      ),
+    );
+    expect(await screen.findByTestId("batch-import-results")).toHaveTextContent(
+      "تعارض/ناموفق: 1",
+    );
+    expect(screen.getByText("فایل موجود حفظ شد؛ بازنویسی نشد.")).toBeInTheDocument();
+    expect(mocks.applyImportedSubtitle).toHaveBeenCalledWith(e1, expect.any(Object));
+    expect(mocks.applyImportedSubtitle).not.toHaveBeenCalledWith(e2, expect.anything());
+  });
+
+  it("keeps per-row recovery without a duplicate global panel for partial batches", () => {
+    const items = [
+      baseItem({
+        videoPath: "C:\\Media\\Show.S01E01.mkv",
+        videoFileName: "Show.S01E01.mkv",
+        outcome: { kind: "synced", outputPath: "C:\\Media\\Show.S01E01.srt" },
+      }),
+      baseItem({
+        videoPath: "C:\\Media\\Show.S01E02.mkv",
+        videoFileName: "Show.S01E02.mkv",
+        outcome: { kind: "failed", reason: "پیدا نشد" },
+        recovery: {
+          internetSearch: true,
+          importSubtitle: true,
+          message: "زیرنویس این قسمت پیدا نشد",
+        },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    expect(screen.queryByTestId("global-recovery-panel")).not.toBeInTheDocument();
+    expect(screen.getByText("زیرنویس این قسمت پیدا نشد")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "افزودن زیرنویس" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers the appearance editor after successful completion and marks hardsub as non-editable", () => {
+    const items = [
+      baseItem({
+        videoPath: "C:\\Media\\Show.S01E01.mkv",
+        videoFileName: "Show.S01E01.mkv",
+        outcome: { kind: "synced", outputPath: "C:\\Media\\Show.S01E01.srt" },
+      }),
+      baseItem({
+        videoPath: "C:\\Media\\Show.S01E02.mkv",
+        videoFileName: "Show.S01E02.mkv",
+        outcome: { kind: "hardsubbed" },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = makeSummary(items);
+    render(<PipelinePanel onNavigate={vi.fn()} />);
+
+    expect(screen.getByTestId("open-subtitle-appearance")).toBeVisible();
+    expect(screen.getByTestId("hardsub-appearance-locked")).toHaveTextContent(
+      "قابل تغییر نیست",
+    );
+    expect(screen.getAllByTestId("hardsub-appearance-locked")).toHaveLength(1);
+  });
+
+  it("does not show the appearance action while a run is active or after failure", () => {
+    mocks.runActive = true;
+    mocks.snapshot = {
+      seq: 1,
+      runId: "run-active",
+      stage: "syncing",
+      status: "running",
+      total: 1,
+      completed: 0,
+      active: 1,
+      cancelling: false,
+      currentFile: "C:\\Media\\A.mkv",
+      counts: zeroCounts(),
+      message: "",
+    };
+    const { rerender } = render(<PipelinePanel onNavigate={vi.fn()} />);
+    expect(screen.queryByTestId("open-subtitle-appearance")).not.toBeInTheDocument();
+
+    mocks.runActive = false;
+    mocks.snapshot = null;
+    const items = [
+      baseItem({
+        videoPath: "C:\\Media\\A.mkv",
+        videoFileName: "A.mkv",
+        outcome: { kind: "failed", reason: "خطا" },
+      }),
+    ];
+    mocks.items = items;
+    mocks.summary = { ...makeSummary(items), status: "failed" };
+    rerender(<PipelinePanel onNavigate={vi.fn()} />);
+    expect(screen.queryByTestId("open-subtitle-appearance")).not.toBeInTheDocument();
   });
 });

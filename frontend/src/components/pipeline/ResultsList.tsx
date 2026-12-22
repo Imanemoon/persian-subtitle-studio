@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   Captions,
   ChevronDown,
@@ -8,9 +8,14 @@ import {
   RotateCcw,
   Search,
   Tv,
+  Type,
 } from "lucide-react";
 import { Button } from "../ui";
 import { api } from "../../lib/api";
+import {
+  isAppearanceEditableItem,
+  isHardSubItem,
+} from "../../lib/appearance";
 import { formatNumber } from "../../lib/format";
 import { fileBaseName } from "../../lib/videoFiles";
 import {
@@ -50,6 +55,7 @@ interface ResultsListProps {
   redoBusy: Set<string>;
   onRetry: (videoPath: string) => void;
   retryBusy: Set<string>;
+  onAppearance?: (videoPath: string) => void;
 }
 
 const CHIP: Record<ProcessingTone, string> = {
@@ -86,6 +92,7 @@ export function ResultsList({
   redoBusy,
   onRetry,
   retryBusy,
+  onAppearance,
 }: ResultsListProps) {
   const groups = useMemo(() => groupResultItems(items), [items]);
   const [listExpanded, setListExpanded] = useState(false);
@@ -119,13 +126,14 @@ export function ResultsList({
               runActive={runActive}
               hardsubSelectMode={hardsubSelectMode}
               checked={checked.has(group.item.videoPath)}
-              onToggleHardsub={() => onToggleHardsub(group.item.videoPath)}
+              onToggleHardsub={onToggleHardsub}
               onRequestHardsub={onRequestHardsub}
               onImport={onImport}
               onRedo={onRedo}
               redoBusy={redoBusy.has(group.item.videoPath)}
               onRetry={onRetry}
               retryBusy={retryBusy.has(group.item.videoPath)}
+              onAppearance={onAppearance}
             />
           );
         }
@@ -161,13 +169,14 @@ export function ResultsList({
                   runActive={runActive}
                   hardsubSelectMode={hardsubSelectMode}
                   checked={checked.has(entry.item.videoPath)}
-                  onToggleHardsub={() => onToggleHardsub(entry.item.videoPath)}
+                  onToggleHardsub={onToggleHardsub}
                   onRequestHardsub={onRequestHardsub}
                   onImport={onImport}
                   onRedo={onRedo}
                   redoBusy={redoBusy.has(entry.item.videoPath)}
                   onRetry={onRetry}
                   retryBusy={retryBusy.has(entry.item.videoPath)}
+                  onAppearance={onAppearance}
                 />
               ))}
             </div>
@@ -189,7 +198,23 @@ export function ResultsList({
 
 type RowMessage = { tone: "success" | "danger"; text: string };
 
-function ResultRow({
+interface ResultRowProps {
+  item: PipelineItemSnapshot;
+  identity: EpisodeIdentity | null;
+  runActive: boolean;
+  hardsubSelectMode: boolean;
+  checked: boolean;
+  onToggleHardsub: (videoPath: string) => void;
+  onRequestHardsub: (paths: string[]) => void;
+  onImport: (item: PipelineItemSnapshot) => void;
+  onRedo: (videoPath: string) => void;
+  redoBusy: boolean;
+  onRetry: (videoPath: string) => void;
+  retryBusy: boolean;
+  onAppearance?: (videoPath: string) => void;
+}
+
+function ResultRowComponent({
   item,
   identity,
   runActive,
@@ -202,20 +227,8 @@ function ResultRow({
   redoBusy,
   onRetry,
   retryBusy,
-}: {
-  item: PipelineItemSnapshot;
-  identity: EpisodeIdentity | null;
-  runActive: boolean;
-  hardsubSelectMode: boolean;
-  checked: boolean;
-  onToggleHardsub: () => void;
-  onRequestHardsub: (paths: string[]) => void;
-  onImport: (item: PipelineItemSnapshot) => void;
-  onRedo: (videoPath: string) => void;
-  redoBusy: boolean;
-  onRetry: (videoPath: string) => void;
-  retryBusy: boolean;
-}) {
+  onAppearance,
+}: ResultRowProps) {
   const [message, setMessage] = useState<RowMessage | null>(null);
   const [extractedPath, setExtractedPath] = useState<string | null>(null);
   const [subtitleBusy, setSubtitleBusy] = useState(false);
@@ -229,6 +242,8 @@ function ResultRow({
   const hardsubbable = isHardsubEligible(item);
   const redoEligible = isRedoEligible(item);
   const retryEligible = isRetryEligible(item);
+  const appearanceEditable = isAppearanceEditableItem(item);
+  const hardsubLocked = isHardSubItem(item);
   const recovery = recoveryActions(item.recovery);
   const access = extractedPath
     ? ({ kind: "open", path: extractedPath } as const)
@@ -245,6 +260,8 @@ function ResultRow({
     (hardsubbable && !runActive) ||
     (redoEligible && !runActive) ||
     (retryEligible && !runActive) ||
+    (appearanceEditable && !runActive && onAppearance !== undefined) ||
+    hardsubLocked ||
     item.importedSubtitle != null ||
     (item.sidecarConflicts?.length ?? 0) > 0;
 
@@ -315,7 +332,7 @@ function ResultRow({
   };
 
   return (
-    <details className="group border-b border-line/50 last:border-0">
+    <details className="result-row group border-b border-line/50 last:border-0">
       <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 transition-colors hover:bg-surface-2/35 sm:gap-3 sm:px-5 sm:py-3.5">
         {hardsubSelectMode && hardsubbable && !runActive && (
           <input
@@ -327,7 +344,7 @@ function ResultRow({
               // حالت checked را برگرداند و انتخاب یک ردیف عقب‌تر دیده شود.
               event.stopPropagation();
             }}
-            onChange={() => onToggleHardsub()}
+            onChange={() => onToggleHardsub(item.videoPath)}
             aria-label={`انتخاب ${item.videoFileName} برای هاردساب`}
           />
         )}
@@ -504,6 +521,19 @@ function ResultRow({
                 تلاش دوباره
               </Button>
             )}
+            {!runActive && appearanceEditable && onAppearance && (
+              <Button
+                className="h-7 px-2.5 text-[11px]"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onAppearance(item.videoPath);
+                }}
+                title="تنظیم ظاهر زیرنویس این ویدیو — پیش‌نمایش زنده و خروجی ASS یا MKV استایل‌دار"
+              >
+                <Type className="size-3.5" aria-hidden />
+                ظاهر زیرنویس
+              </Button>
+            )}
             {!runActive && redoEligible && (
               <Button
                 className="h-7 px-2.5 text-[11px]"
@@ -521,6 +551,15 @@ function ResultRow({
             )}
           </div>
           {detail && <p className="text-[11px] leading-5 text-ink-3">{detail}</p>}
+          {hardsubLocked && (
+            <p
+              data-testid="hardsub-appearance-locked"
+              className="text-[11px] leading-5 text-ink-3"
+            >
+              زیرنویس این ویدیو داخل تصویر حک شده است؛ ظاهر آن از ویرایشگر «ظاهر
+              زیرنویس» قابل تغییر نیست.
+            </p>
+          )}
           {item.hardsubProvenance === "group" && (
             <p
               data-testid="hardsub-group-provenance"
@@ -563,6 +602,24 @@ function ResultRow({
     </details>
   );
 }
+
+/**
+ * ردیف‌ها با دادهٔ واقعی خودشان مقایسه می‌شوند؛ callbackهای نازک والد
+ * (که هر رندر بازساخته می‌شوند ولی فقط setter/API پایدار صدا می‌زنند) باعث
+ * رندر مجدد صدها ردیف هنگام انتخاب یک قسمت یا بازشدن مودال نمی‌شوند.
+ */
+const ResultRow = memo(
+  ResultRowComponent,
+  (previous: ResultRowProps, next: ResultRowProps) =>
+    previous.item === next.item &&
+    previous.identity === next.identity &&
+    previous.runActive === next.runActive &&
+    previous.hardsubSelectMode === next.hardsubSelectMode &&
+    previous.checked === next.checked &&
+    previous.redoBusy === next.redoBusy &&
+    previous.retryBusy === next.retryBusy &&
+    (previous.onAppearance !== undefined) === (next.onAppearance !== undefined),
+);
 
 function outcomeDetailText(item: PipelineItemSnapshot): string | null {
   const outcome = item.outcome;

@@ -221,6 +221,143 @@ pub fn validate_hardsub_typography(t: &HardsubTypography) -> Result<(), String> 
     Ok(())
 }
 
+/// ظاهر زیرنویس فارسی — برای ساخت ASS جانبی/استایل‌دار و SoftSub سازگار.
+///
+/// رنگ‌ها به‌صورت `#RRGGBB` ذخیره می‌شوند و هنگام ساخت ASS به فرمت
+/// `&HAABBGGRR` تبدیل می‌گردند. مقادیر نامعتبر در بارگذاری با پیش‌فرض
+/// جایگزین می‌شوند تا تنظیمات قدیمی/دستکاری‌شده هرگز رندر را خراب نکنند.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SubtitleAppearance {
+    /// نام خانوادهٔ فونت — از فونت‌های نصب‌شدهٔ ویندوز یا فونت دلخواه ذخیره‌شده
+    pub font_name: String,
+    /// اندازهٔ فونت در مختصات ASS (PlayRes 1920×1080)
+    pub font_size: u32,
+    /// رنگ متن `#RRGGBB`
+    pub primary_color: String,
+    /// رنگ خط دور `#RRGGBB`
+    pub outline_color: String,
+    pub outline: u32,
+    pub shadow: u32,
+    /// رنگ پس‌زمینهٔ کادر متن `#RRGGBB`
+    pub background_color: String,
+    /// پوشش پس‌زمینه 0..=100 (100 = کاملاً مات، 0 = بدون کادر)
+    pub background_opacity: u32,
+    /// جایگاه ASS (numpad 1..9؛ پیش‌فرض 2 = پایین‌وسط)
+    pub alignment: u32,
+    /// فاصلهٔ عمودی از پایین/بالا در مختصات ASS
+    pub margin_v: u32,
+}
+
+pub const DEFAULT_SUBTITLE_APPEARANCE_FONT: &str = "Tahoma";
+
+impl Default for SubtitleAppearance {
+    fn default() -> Self {
+        Self {
+            font_name: DEFAULT_SUBTITLE_APPEARANCE_FONT.into(),
+            font_size: 56,
+            primary_color: "#FFFFFF".into(),
+            outline_color: "#000000".into(),
+            outline: 3,
+            shadow: 0,
+            background_color: "#000000".into(),
+            background_opacity: 65,
+            alignment: 2,
+            margin_v: 56,
+        }
+    }
+}
+
+/// رنگ hex شش‌رقمی `#RRGGBB` را به شکل نرمال بزرگ برمی‌گرداند.
+pub fn normalize_hex_color(value: &str) -> Option<String> {
+    let hex = value.trim().strip_prefix('#')?;
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(format!("#{}", hex.to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+fn valid_appearance_font_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return false;
+    }
+    !trimmed.chars().any(|c| {
+        matches!(
+            c,
+            '\'' | '"' | ',' | ':' | ';' | '\\' | '/' | '%' | '`' | '=' | '\0' | '\n' | '\r'
+        ) || c.is_control()
+    })
+}
+
+impl SubtitleAppearance {
+    /// پاک‌سازی امن برای بارگذاری/ذخیره — خطاهای نامعتبر بی‌صدا به پیش‌فرض
+    /// بازمی‌گردند (نه خرابکاری در رندر یا حذف تنظیمات دیگر).
+    pub(crate) fn sanitized_in_place(&mut self) {
+        let defaults = Self::default();
+        self.font_name = self.font_name.trim().to_string();
+        if !valid_appearance_font_name(&self.font_name) {
+            self.font_name = defaults.font_name;
+        }
+        self.primary_color =
+            normalize_hex_color(&self.primary_color).unwrap_or(defaults.primary_color);
+        self.outline_color =
+            normalize_hex_color(&self.outline_color).unwrap_or(defaults.outline_color);
+        self.background_color =
+            normalize_hex_color(&self.background_color).unwrap_or(defaults.background_color);
+        self.font_size = self.font_size.clamp(16, 160);
+        self.outline = self.outline.clamp(0, 10);
+        self.shadow = self.shadow.clamp(0, 10);
+        self.background_opacity = self.background_opacity.min(100);
+        self.alignment = self.alignment.clamp(1, 9);
+        self.margin_v = self.margin_v.min(400);
+    }
+}
+
+/// اعتبارسنجی سخت ظاهر زیرنویس در مرز ذخیره — خطاها به کاربر برمی‌گردند.
+pub fn validate_subtitle_appearance(a: &SubtitleAppearance) -> Result<(), String> {
+    if !valid_appearance_font_name(&a.font_name) {
+        return Err(
+            "نام فونت زیرنویس خالی یا نامعتبر است (حداکثر ۶۴ کاراکتر؛ بدون کاراکترهای کنترلی یا , : ; / \\).".into(),
+        );
+    }
+    if normalize_hex_color(&a.primary_color).is_none() {
+        return Err(format!(
+            "رنگ متن زیرنویس نامعتبر است: «{}» — فرمت صحیح #RRGGBB است.",
+            a.primary_color
+        ));
+    }
+    if normalize_hex_color(&a.outline_color).is_none() {
+        return Err(format!(
+            "رنگ خط دور زیرنویس نامعتبر است: «{}» — فرمت صحیح #RRGGBB است.",
+            a.outline_color
+        ));
+    }
+    if normalize_hex_color(&a.background_color).is_none() {
+        return Err(format!(
+            "رنگ پس‌زمینهٔ زیرنویس نامعتبر است: «{}» — فرمت صحیح #RRGGBB است.",
+            a.background_color
+        ));
+    }
+    if !(16..=160).contains(&a.font_size) {
+        return Err("اندازهٔ فونت زیرنویس باید بین 16 تا 160 باشد.".into());
+    }
+    if a.outline > 10 || a.shadow > 10 {
+        return Err("ضخامت خط دور/سایه باید بین 0 تا 10 باشد.".into());
+    }
+    if a.background_opacity > 100 {
+        return Err("پوشش پس‌زمینه باید بین 0 تا 100 باشد.".into());
+    }
+    if !(1..=9).contains(&a.alignment) {
+        return Err("جایگاه زیرنویس باید بین 1 تا 9 باشد.".into());
+    }
+    if a.margin_v > 400 {
+        return Err("فاصلهٔ عمودی زیرنویس باید بین 0 تا 400 باشد.".into());
+    }
+    Ok(())
+}
+
 /// تنظیمات اعلان‌های سیستمی پایان تسک‌های طولانی.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
@@ -317,6 +454,9 @@ pub struct Settings {
     pub existing_file_behavior: ExistingFileBehavior,
     /// تایپوگرافی هاردساب — مقادیر مؤثر خروجی سخت‌زیرنویس.
     pub hardsub_typography: HardsubTypography,
+    /// ظاهر پیش‌فرض زیرنویس فارسی برای خروجی‌های ASS/SoftSub استایل‌دار.
+    /// افزودنی با serde(default) — settings.jsonهای قدیمی بدون تغییر بارگذاری می‌شوند.
+    pub subtitle_appearance: SubtitleAppearance,
     /// معاونت راه‌اندازی (نصب خودکار پیش‌نیازها) یک‌بار دیده شده/پشت زده شده است —
     /// پس از true شدن، صفحهٔ setup دوباره اجباری نمی‌شود.
     #[serde(default)]
@@ -348,6 +488,7 @@ impl Settings {
         self.tool_paths.ffsubsync = clean(&self.tool_paths.ffsubsync);
         self.tool_paths.tesseract = clean(&self.tool_paths.tesseract);
         self.hardsub_typography.sanitized_in_place();
+        self.subtitle_appearance.sanitized_in_place();
         self
     }
 
@@ -1601,5 +1742,98 @@ mod tests {
         assert!(after_file.contains(secret_b));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subtitle_appearance_roundtrips_and_legacy_settings_get_safe_defaults() {
+        let dir = unique_temp_dir("appearance-roundtrip");
+        let s = Settings {
+            subtitle_appearance: SubtitleAppearance {
+                font_name: "Vazirmatn".into(),
+                font_size: 72,
+                primary_color: "#FFCC00".into(),
+                outline_color: "#112233".into(),
+                outline: 5,
+                shadow: 2,
+                background_color: "#000000".into(),
+                background_opacity: 40,
+                alignment: 8,
+                margin_v: 90,
+            },
+            ..Default::default()
+        };
+        save(&dir, &s).expect("save");
+        let loaded = load(&dir);
+        assert_eq!(loaded.subtitle_appearance, s.subtitle_appearance);
+        assert_eq!(loaded.subtitle_appearance.primary_color, "#FFCC00");
+
+        // settings.json قدیمی بدون فیلد ظاهر — همه چیز حفظ و ظاهر پیش‌فرض امن
+        let dir2 = unique_temp_dir("appearance-legacy");
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(
+            config_file_path(&dir2),
+            br#"{"processing":{"syncWorkers":3,"subtitleOutputMode":"sidecar"}}"#,
+        )
+        .unwrap();
+        let legacy = load(&dir2);
+        assert_eq!(legacy.processing.sync_workers, 3);
+        assert_eq!(legacy.subtitle_appearance, SubtitleAppearance::default());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn invalid_saved_subtitle_appearance_values_are_sanitized_safely() {
+        let dir = unique_temp_dir("appearance-invalid");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            config_file_path(&dir),
+            br##"{
+                "subtitleAppearance": {
+                    "fontName": "bad,name",
+                    "fontSize": 9999,
+                    "primaryColor": "red",
+                    "outlineColor": "#GGGGGG",
+                    "outline": 99,
+                    "shadow": 99,
+                    "backgroundColor": "",
+                    "backgroundOpacity": 500,
+                    "alignment": 42,
+                    "marginV": 9999
+                }
+            }"##,
+        )
+        .unwrap();
+        let loaded = load(&dir);
+        let a = loaded.subtitle_appearance;
+        assert_eq!(a.font_name, DEFAULT_SUBTITLE_APPEARANCE_FONT);
+        assert_eq!(a.font_size, 160);
+        assert_eq!(a.primary_color, "#FFFFFF");
+        assert_eq!(a.outline_color, "#000000");
+        assert_eq!(a.background_color, "#000000");
+        assert_eq!(a.outline, 10);
+        assert_eq!(a.shadow, 10);
+        assert_eq!(a.background_opacity, 100);
+        assert_eq!(a.alignment, 9);
+        assert_eq!(a.margin_v, 400);
+        assert!(validate_subtitle_appearance(&a).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subtitle_appearance_validation_rejects_bad_values() {
+        let mut a = SubtitleAppearance::default();
+        assert!(validate_subtitle_appearance(&a).is_ok());
+        a.primary_color = "white".into();
+        assert!(validate_subtitle_appearance(&a).is_err());
+        a = SubtitleAppearance::default();
+        a.font_name = "bad,font".into();
+        assert!(validate_subtitle_appearance(&a).is_err());
+        a = SubtitleAppearance::default();
+        a.alignment = 0;
+        assert!(validate_subtitle_appearance(&a).is_err());
+        a = SubtitleAppearance::default();
+        a.font_size = 10;
+        assert!(validate_subtitle_appearance(&a).is_err());
     }
 }

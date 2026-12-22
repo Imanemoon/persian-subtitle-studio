@@ -451,6 +451,56 @@ describe("ResultsList", () => {
     );
   });
 
+  it("renders a large 200-episode series smoothly only after show-more and selects the last episode exactly", () => {
+    const items = episodeItems(200);
+    render(<SelectionHarness items={items} />);
+    expect(screen.queryByLabelText("انتخاب Show.S01E200.mkv برای هاردساب")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("نمایش بیشتر"));
+    expect(document.querySelectorAll("details.result-row")).toHaveLength(200);
+    const e200 = screen.getByLabelText("انتخاب Show.S01E200.mkv برای هاردساب");
+    fireEvent.click(e200);
+    expect(e200).toBeChecked();
+    expect(screen.getByTestId("checked-paths")).toHaveTextContent(
+      "C:\\Media\\Show.S01E200.mkv",
+    );
+    expect(document.querySelectorAll("details.result-row")[0].className).toContain("result-row");
+  });
+
+  it("labels hardsub rows as non-editable and exposes the appearance action for styleable rows", () => {
+    const onAppearance = vi.fn();
+    render(
+      <ResultsList
+        items={[
+          synced("C:\\Media\\Show.S01E01.mkv", "C:\\Media\\Show.S01E01.srt"),
+          item("C:\\Media\\Show.S01E02.mkv", { outcome: { kind: "hardsubbed" } }),
+        ]}
+        runId="run-appearance"
+        runActive={false}
+        hardsubSelectMode={false}
+        checked={new Set()}
+        onToggleHardsub={vi.fn()}
+        onRequestHardsub={vi.fn()}
+        onImport={vi.fn()}
+        onRedo={vi.fn()}
+        redoBusy={new Set()}
+        onRetry={vi.fn()}
+        retryBusy={new Set()}
+        onAppearance={onAppearance}
+      />,
+    );
+
+    expect(screen.getByTestId("hardsub-appearance-locked")).toHaveTextContent(
+      "قابل تغییر نیست",
+    );
+    const appearanceButtons = screen.getAllByRole("button", {
+      name: "ظاهر زیرنویس",
+    });
+    expect(appearanceButtons).toHaveLength(1);
+    fireEvent.click(appearanceButtons[0]);
+    expect(onAppearance).toHaveBeenCalledTimes(1);
+    expect(onAppearance).toHaveBeenCalledWith("C:\\Media\\Show.S01E01.mkv");
+  });
+
   it("makes an extracted subtitle available after SoftSub extraction", async () => {
     renderList([
       item("C:\\Media\\Movie.mkv", {

@@ -426,7 +426,7 @@ export function TaskDock({
                 setHoveredKey(null);
               }
             }}
-            className={`pointer-events-auto relative flex w-full items-start rounded-xl border border-line/80 bg-surface-1/95 shadow-lg shadow-black/30 backdrop-blur transition-colors ${
+            className={`pointer-events-auto relative flex w-full items-start rounded-xl border border-line/80 bg-surface-1/95 shadow-lg shadow-black/30 transition-colors ${
               leaving ? "animate-toast-out" : "animate-toast-in"
             }`}
           >
