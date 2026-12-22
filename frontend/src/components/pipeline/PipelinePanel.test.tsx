@@ -667,13 +667,13 @@ describe("PipelinePanel processing list", () => {
     mocks.snapshot = snapshot;
     const { rerender } = render(<PipelinePanel onNavigate={vi.fn()} />);
 
-    expect(screen.getByText("31٪")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "31");
+    expect(screen.getByText("38٪")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "38");
 
     mocks.snapshot = { ...snapshot, stageProgress: { completed: 1, total: 1 } };
     rerender(<PipelinePanel onNavigate={vi.fn()} />);
-    expect(screen.getByText("38٪")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "38");
+    expect(screen.getByText("46٪")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "46");
   });
 
   it("does not use an invalid stage fraction and keeps the real stage floor", () => {
@@ -695,9 +695,9 @@ describe("PipelinePanel processing list", () => {
     render(<PipelinePanel onNavigate={vi.fn()} />);
 
     const progress = screen.getByRole("progressbar");
-    expect(progress).toHaveAttribute("aria-valuenow", "31");
+    expect(progress).toHaveAttribute("aria-valuenow", "38");
     expect(progress).not.toHaveAttribute("data-stage-measurable");
-    expect(screen.getByText("31٪")).toBeInTheDocument();
+    expect(screen.getByText("38٪")).toBeInTheDocument();
   });
 
   it("shows real stage progress and a reliable stage ETA beside it", () => {

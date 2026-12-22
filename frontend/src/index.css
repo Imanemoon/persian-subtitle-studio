@@ -175,11 +175,16 @@ button {
   font-family: inherit;
 }
 
-/* پیش‌نمایش داخلی: بوم JASSUB دقیقاً روی کادر ویدیو قرار می‌گیرد. */
-.subtitle-preview-stage video,
+/* پیش‌نمایش داخلی: ویدیو لایهٔ زیر و بوم شفاف JASSUB دقیقاً روی کادر ویدیو. */
+.subtitle-preview-stage video {
+  z-index: 0;
+}
 .subtitle-preview-stage canvas.JASSUB {
   display: block;
   max-width: 100%;
+  z-index: 10;
+  background: transparent !important;
+  pointer-events: none;
 }
 
 /* ردیف‌های بلند نتایج خارج از viewport نقاشی/چیدمان نمی‌شوند — لیست‌های

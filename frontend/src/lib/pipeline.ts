@@ -19,8 +19,8 @@ export const PIPELINE_STAGES: PipelineStage[] = [
   "scanning",
   "evaluatingExisting",
   "analyzing",
-  "extracting",
   "detectingHardsub",
+  "extracting",
   "downloading",
   "planningArchives",
   "extractingArchives",
@@ -129,7 +129,7 @@ export function outcomeBadge(outcome: ItemOutcome): {
     case "alreadySynced":
       return { tone: "success", label: "از قبل آماده" };
     case "unchangedLowQuality":
-      return { tone: "warn", label: "کیفیت پایین — بررسی کن" };
+      return { tone: "warn", label: "همگام‌سازی نامطمئن" };
     case "needsReview":
       return { tone: "warn", label: "نیازمند بررسی" };
     case "needsApiKey":
@@ -229,6 +229,8 @@ export function outcomeDetail(outcome: ItemOutcome): string | null {
     }
     case "hardsubbed":
       return "این زیرنویس‌ها داخل پیکسل‌های تصویر حک شده‌اند و قابل غیرفعال‌کردن، ویرایش یا جایگزینی نیستند. فایل اصلی بدون تغییر باقی مانده است.";
+    case "alreadySynced":
+      return "فایل زیرنویس معتبر از قبل کنار ویدیو وجود داشت و دست‌نخورده ماند.";
     case "outputConflict": {
       const name = fileBaseName(outcome.preservedPath);
       return name
@@ -245,7 +247,7 @@ export function outcomeDetail(outcome: ItemOutcome): string | null {
     case "failed":
       return text(outcome.reason);
     case "unchangedLowQuality":
-      return text(outcome.reason);
+      return "اطمینان همگام‌سازی خودکار کافی نبود؛ زمان‌بندی زیرنویس تغییر نکرد و ویدیو دست‌نخورده ماند. اگر زیرنویس با تصویر هم‌زمان نیست، آن را بررسی یا جایگزین کن.";
     case "needsReview":
       return text(outcome.reason);
     case "needsApiKey":
