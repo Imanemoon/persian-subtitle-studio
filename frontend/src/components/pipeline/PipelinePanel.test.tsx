@@ -216,7 +216,7 @@ describe("PipelinePanel processing list", () => {
       screen.getByText("A.Season.01.Episode.01.1080p.mkv"),
     ).toBeInTheDocument();
     expect(screen.getByText("B.S01E02.mkv")).toBeInTheDocument();
-    expect(screen.getAllByText("سینک شد").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("آماده").length).toBeGreaterThan(0);
     expect(screen.getAllByText("ناموفق").length).toBeGreaterThan(0);
     expect(screen.queryByText(/syncing|Provider|HTTP|SubSource/)).not.toBeInTheDocument();
   });
@@ -285,7 +285,7 @@ describe("PipelinePanel processing list", () => {
       screen.getByRole("button", { name: "پخش" }),
     ).toBeInTheDocument();
     expect(screen.getByText("همه‌چیز آماده است")).toBeInTheDocument();
-    expect(screen.getAllByText("سینک شد").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("آماده").length).toBeGreaterThan(0);
   });
 
   it("shows the total count once and the final elapsed time in the completion summary", () => {
@@ -832,7 +832,10 @@ describe("PipelinePanel processing list", () => {
     mocks.summary = makeSummary(items);
     render(<PipelinePanel onNavigate={vi.fn()} />);
 
-    expect(screen.getByText("زیرنویس داخل ویدیو")).toBeInTheDocument();
+    expect(screen.getByText("آماده")).toBeInTheDocument();
+    expect(
+      screen.getByText("زیرنویس داخل ویدیو قرار گرفته است."),
+    ).toBeInTheDocument();
     expect(screen.queryByText("زیرنویس کنار فایل")).not.toBeInTheDocument();
   });
 

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ScanSummary, VideoEntry } from "../types";
+import type { ScanSummary, Settings, VideoEntry } from "../types";
 import type { PipelineSnapshot, PipelineSummary } from "../types/pipeline";
 import { Home } from "./Home";
 
@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => {
   const pickVideos = vi.fn(async () => null as string[] | null);
   const pickFolder = vi.fn(async () => null as string | null);
   const getLibrary = vi.fn(async () => [] as VideoEntry[]);
+  const saveSettings = vi.fn(async (settings: Settings) => settings);
+  const reloadSettings = vi.fn(async () => {});
   const startScan = vi.fn(async (_root: string) => {});
   const stopScan = vi.fn(async () => {});
   return {
@@ -26,6 +28,7 @@ const mocks = vi.hoisted(() => {
     pickVideos,
     pickFolder,
     getLibrary,
+    saveSettings,
     startScan,
     stopScan,
     dropHandler: null as ((paths: string[]) => void) | null,
@@ -41,6 +44,8 @@ const mocks = vi.hoisted(() => {
       progress: null,
       startScan,
       stopScan,
+      settings: null as Settings | null,
+      reloadSettings,
     },
     pipeline: {
       snapshot: null as PipelineSnapshot | null,
@@ -88,6 +93,7 @@ vi.mock("../lib/api", () => ({
     pickVideos: mocks.pickVideos,
     pickFolder: mocks.pickFolder,
     getLibrary: mocks.getLibrary,
+    saveSettings: mocks.saveSettings,
   },
 }));
 
@@ -180,6 +186,7 @@ describe("Home intake", () => {
     mocks.pipeline.summary = null;
     mocks.pipeline.actionError = null;
     mocks.appData.scanning = false;
+    mocks.appData.settings = null;
     mocks.startPipeline.mockResolvedValue(true);
     mocks.checkHistoryPrecheck.mockResolvedValue([]);
     mocks.classifyDroppedPaths.mockResolvedValue({
@@ -190,7 +197,30 @@ describe("Home intake", () => {
     mocks.pickVideos.mockResolvedValue(null);
     mocks.pickFolder.mockResolvedValue(null);
     mocks.getLibrary.mockResolvedValue([]);
+    mocks.saveSettings.mockImplementation(async (settings) => settings);
+    mocks.appData.reloadSettings.mockResolvedValue();
     vi.clearAllMocks();
+  });
+
+  it("defaults the home preset to recommended and persists a selection", async () => {
+    const settings = { processingPreset: "recommended" } as Settings;
+    mocks.appData.settings = settings;
+    mocks.saveSettings.mockResolvedValue({
+      ...settings,
+      processingPreset: "localOnly",
+    });
+    renderHome();
+
+    expect(screen.getByRole("radio", { name: /پیشنهادی/ })).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: /فقط لوکال/ }));
+
+    await waitFor(() => {
+      expect(mocks.saveSettings).toHaveBeenCalledWith({
+        ...settings,
+        processingPreset: "localOnly",
+      });
+    });
+    expect(mocks.appData.reloadSettings).toHaveBeenCalled();
   });
 
   it("accepts multiple dropped video files and starts one processing run", async () => {

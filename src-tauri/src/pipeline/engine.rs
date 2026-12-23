@@ -23,11 +23,6 @@ use super::types::{
 };
 use super::{PipelineControl, WaitExit};
 
-/// سقف نردبان استراتژی‌های سینک به‌ازای هر ویدیو در یک اجرا — ثابت داخلی،
-/// نه تنظیم کاربر. نردبان ترتیب اعتماد را در `sync/cli.rs` تعریف می‌کند و
-/// هر تلاش با گیت کیفیت واقعی اعتبارسنجی می‌شود.
-pub(crate) const AUTO_MAX_SYNC_ATTEMPTS: usize = 2;
-
 /// خطای سطح run — پس از هر Err، آیتم‌های باز mark می‌شوند و run_worker
 /// خلاصهٔ نهایی را از snapshot می‌سازد (nested result — panic جدا از Err).
 #[derive(Debug)]
@@ -429,6 +424,7 @@ pub(crate) fn run_pipeline_body(
         _ => return Err(PipelineError::Fatal("هیچ ویدیویی انتخاب نشده است.".into())),
     };
     let settings = state.settings.lock().unwrap().clone();
+    let preset = settings.processing_preset;
     let sync_workers = settings.processing.sync_workers.max(1) as usize;
     let softsub_mode = settings.processing.subtitle_output_mode == SubtitleOutputMode::SoftSub;
     // میان‌بر نام فایل/گروه فقط وقتی فعال است که کاربر «Force Hardsub» را
@@ -437,9 +433,9 @@ pub(crate) fn run_pipeline_body(
     // سیاست پردازش یکتا: خودکار — تصمیم‌های امنِ بااطمینان بک‌اند خودش می‌گیرد
     // (با ثبت دلیل در autoDecision) و موارد نامطمئن به NeedsReview می‌رود؛
     // هرگز حدس نامطمئن نمی‌زند و هیچ مانع تصمیم وسط پردازش بالا نمی‌آید.
-    // سقف نردبان سینک هم ثابت داخلی است، نه تنظیم کاربر.
+    // preset فقط بین سقف‌های داخلی و محدود انتخاب می‌کند؛ مقدار آزاد از کاربر نیست.
     let auto_mode = true;
-    let max_sync_attempts = AUTO_MAX_SYNC_ATTEMPTS;
+    let max_sync_attempts = preset.max_sync_strategies();
     let _tools = resolve_all_tools(state);
     ensure_running()?;
 
@@ -1823,8 +1819,23 @@ pub(crate) fn run_pipeline_body(
 
     // ---- S5: Downloading ----
     control.set_stage(PipelineStage::Downloading);
-    push_state!("دانلود زیرنویس‌های جاافتاده…");
-    if !needer_idxs.is_empty() {
+    if preset.allows_online_sources() {
+        push_state!("بررسی زیرنویس‌های جاافتاده…");
+    } else {
+        push_state!("بررسی زیرنویس‌های محلی…");
+    }
+    if !preset.allows_online_sources() {
+        for &i in &needer_idxs {
+            let rt = &mut items[i];
+            rt.stage = PipelineStage::Downloading;
+            rt.outcome = Some(ItemOutcome::Skipped {
+                reason: "زیرنویس محلی پیدا نشد؛ جست‌وجوی آنلاین در این شیوه خاموش است.".into(),
+            });
+            rt.stage_status = StageStatus::Done;
+            counts.skipped += 1;
+            emit_item(control, sink, rt);
+        }
+    } else if !needer_idxs.is_empty() {
         match (io.key_provider)() {
             Err(err) => {
                 // خطای مخزن کلید ≠ «کلید تنظیم نشده» — جدا و صادقانه گزارش می‌شود
@@ -2223,16 +2234,26 @@ pub(crate) fn run_pipeline_body(
     // بهترینِ بااطمینان دانلود و جانمایی می‌شود؛ شکست هر منبع گزارش می‌شود
     // و کار بقیه را از بین نمی‌برد.
     control.set_stage(PipelineStage::ProviderSearch);
-    push_state!("جست‌وجوی زیرنویس در منابع آنلاین…");
+    if preset.allows_online_sources() {
+        push_state!("جست‌وجوی زیرنویس در منابع آنلاین…");
+    } else {
+        push_state!("جست‌وجوی آنلاین در این شیوه خاموش است.");
+    }
     {
-        let eligible_idxs: Vec<usize> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, rt)| provider_fallback_eligible(rt))
-            .map(|(i, _)| i)
-            .collect();
+        let eligible_idxs: Vec<usize> = if preset.allows_online_sources() {
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, rt)| provider_fallback_eligible(rt))
+                .map(|(i, _)| i)
+                .collect()
+        } else {
+            Vec::new()
+        };
         if eligible_idxs.is_empty() {
-            push_state!("هیچ ویدیویی نیازمند منبع جایگزین نیست.");
+            if preset.allows_online_sources() {
+                push_state!("هیچ ویدیویی نیازمند منبع جایگزین نیست.");
+            }
         } else if let Some(config) = io.provider_search.as_ref() {
             let total = eligible_idxs.len() as u32;
             control.set_stage_progress(0, total);
@@ -2685,7 +2706,10 @@ pub(crate) fn run_pipeline_body(
     match (&ffs_res, &ffmpeg_res) {
         (Ok(ffs_exe), Ok(ffmpeg_exe)) if !jobs.is_empty() => {
             // snapshot S0 — نه خواندن زندهٔ تنظیمات وسط run (سازگاری پروفایل)
-            let config = crate::sync::SyncConfig::from(&settings.processing);
+            let mut config = crate::sync::SyncConfig::from(&settings.processing);
+            if preset.uses_all_sync_strategies() {
+                config.multi_segment = true;
+            }
             // شمارهٔ تلاش هر ویدیو (تنظیم دوباره‌ها) — نردبان استراتژی سینک می‌چرخد
             let attempts = state
                 .sync_attempts
@@ -2993,7 +3017,7 @@ pub(crate) fn run_pipeline_body(
     // نتیجه‌ای نبوده»؛ نه صرفاً «یک مرحله رد شد». پیام‌ها غیرفنی‌اند و
     // جزئیات Provider در artifact/report می‌ماند.
     for rt in items.iter_mut() {
-        rt.artifacts.recovery = recovery_actions_for(rt);
+        rt.artifacts.recovery = recovery_actions_for(rt, preset.allows_online_sources());
     }
     sync_all(control, sink, &items);
 
@@ -3624,7 +3648,7 @@ fn provider_fallback_eligible(rt: &ItemRuntime) -> bool {
 /// عمداً از `outcome` نهایی استفاده می‌کند، نه صرفِ `Skipped` یک مرحله؛
 /// ویدیویی که در مرحلهٔ میانی رد شده ولی بعداً Provider/Import آن را حل
 /// کرده، این‌جا هیچ اقدام جایگزینی نمی‌گیرد.
-fn recovery_actions_for(rt: &ItemRuntime) -> Option<RecoveryActions> {
+fn recovery_actions_for(rt: &ItemRuntime, allows_online_search: bool) -> Option<RecoveryActions> {
     match rt.outcome.as_ref() {
         None
         | Some(ItemOutcome::AlreadySynced)
@@ -3654,7 +3678,9 @@ fn recovery_actions_for(rt: &ItemRuntime) -> Option<RecoveryActions> {
             imported.status == crate::pipeline::types::ImportedSubtitleStatus::Ambiguous
         });
 
-    let message = if ambiguous_import {
+    let message = if !allows_online_search {
+        "زیرنویس محلی پیدا نشد؛ می‌توانید فایل زیرنویس را اضافه کنید."
+    } else if ambiguous_import {
         "زیرنویس واردشده به‌طور قطعی به این قسمت نسبت داده نشد؛ می‌توانید زیرنویس دیگری اضافه کنید یا در اینترنت جست‌وجو کنید."
     } else if no_automatic_source {
         "منبع خودکار فعالی برای جست‌وجوی آنلاین وجود ندارد؛ می‌توانید در اینترنت جست‌وجو کنید یا زیرنویس فارسی اضافه کنید."
@@ -3679,7 +3705,7 @@ fn recovery_actions_for(rt: &ItemRuntime) -> Option<RecoveryActions> {
     };
 
     Some(RecoveryActions {
-        internet_search: true,
+        internet_search: allows_online_search,
         import_subtitle: true,
         message: message.to_string(),
     })

@@ -197,6 +197,39 @@ describe("ResultsList", () => {
     expect(screen.getAllByRole("button", { name: "پخش" })).toHaveLength(1);
   });
 
+  it("puts the permitted subtitle-import recovery directly on the result row", () => {
+    const needsReview = item("C:\\Media\\Uncertain.mkv", {
+      outcome: { kind: "needsReview", reason: "انتخاب مطمئن نبود" },
+      recovery: {
+        internetSearch: true,
+        importSubtitle: true,
+        message: "یک زیرنویس را برای این ویدیو انتخاب کنید.",
+      },
+    });
+    const onImport = vi.fn();
+    render(
+      <ResultsList
+        items={[needsReview]}
+        runId="run-1"
+        runActive={false}
+        hardsubSelectMode={false}
+        checked={new Set()}
+        onToggleHardsub={vi.fn()}
+        onRequestHardsub={vi.fn()}
+        onImport={onImport}
+        onRedo={vi.fn()}
+        redoBusy={new Set()}
+        onRetry={vi.fn()}
+        retryBusy={new Set()}
+      />,
+    );
+
+    const action = screen.getByRole("button", { name: "افزودن زیرنویس" });
+    fireEvent.click(action);
+    expect(onImport).toHaveBeenCalledWith(needsReview);
+    expect(action.closest("details")).not.toHaveAttribute("open");
+  });
+
   it("does not show misleading subtitle actions for a burned-in result", () => {
     renderList([
       item("C:\\Media\\Burned.mkv", { outcome: { kind: "hardsubbed" } }),
@@ -533,7 +566,7 @@ describe("ResultsList", () => {
       }),
     ]);
 
-    expect(screen.getByText("همگام‌سازی نامطمئن")).toBeInTheDocument();
+    expect(screen.getByText("نیازمند اقدام")).toBeInTheDocument();
     const detail = screen.getByTestId("result-outcome-detail");
     expect(detail).toHaveTextContent("اطمینان همگام‌سازی خودکار کافی نبود");
     expect(detail).toHaveTextContent("زمان‌بندی زیرنویس تغییر نکرد");

@@ -128,11 +128,11 @@ describe("completionOverview", () => {
     expect(overview.description).not.toMatch(/ثانیه|دقیقه/);
   });
 
-  it("does not count HardSub as a successful synchronization", () => {
+  it("treats a detected burned-in subtitle as complete without further action", () => {
     const overview = completionOverview("completed", counts({ hardsubbed: 2 }));
-    expect(overview.title).toBe("هاردساب در ویدیوها پیدا شد");
+    expect(overview.title).toBe("زیرنویس در تصویر پیدا شد");
     expect(overview.description).toContain("2 ویدیو");
-    expect(overview.tone).toBe("warn");
+    expect(overview.tone).toBe("success");
   });
 
   it("distinguishes partial, failed, and cancelled runs", () => {

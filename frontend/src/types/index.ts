@@ -172,6 +172,8 @@ export interface ProcessingSettings {
   subtitleOutputMode: "softSub" | "sidecar";
 }
 
+export type ProcessingPreset = "localOnly" | "recommended" | "complete";
+
 /** تنظیمات اعلان‌های سیستمی پایان تسک‌ها — قرینه NotificationSettings بک‌اند */
 export interface NotificationSettings {
   enabled: boolean;
@@ -321,6 +323,7 @@ export interface PreviewMediaInfo {
  * automation، naming، profiles، activeProfileId، logsDir) در بک‌اند
  * نادیده گرفته می‌شوند — مهاجرت بی‌صدا بدون خرابکاری. */
 export interface Settings {
+  processingPreset: ProcessingPreset;
   toolPaths: ToolPathOverrides;
   processing: ProcessingSettings;
   hardsub: HardsubSettings;

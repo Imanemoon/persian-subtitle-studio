@@ -78,7 +78,7 @@ export function friendlyStageLabel(stage: PipelineStage | undefined): string {
     case "extractingArchives":
     case "providerSearch":
     case "selectingSyncInput":
-      return "جست‌وجوی زیرنویس";
+      return "بررسی زیرنویس‌ها";
     case "syncing":
       return "هم‌زمان‌سازی";
     case "finalizing":
@@ -125,7 +125,7 @@ export function outcomeBadge(outcome: ItemOutcome): {
     case "subtitleImported":
       return { tone: "success", label: "زیرنویس افزوده شد" };
     case "hardsubbed":
-      return { tone: "warn", label: "دارای هاردساب" };
+      return { tone: "success", label: "زیرنویس در تصویر" };
     case "alreadySynced":
       return { tone: "success", label: "از قبل آماده" };
     case "unchangedLowQuality":
@@ -139,7 +139,7 @@ export function outcomeBadge(outcome: ItemOutcome): {
     case "outputConflict":
       return { tone: "warn", label: "فایل خروجی از قبل موجود است" };
     case "skipped":
-      return { tone: "neutral", label: "انجام نشد" };
+      return { tone: "warn", label: "انجام نشد" };
     case "failed":
       return { tone: "danger", label: "ناموفق" };
     case "cancelled":
