@@ -28,7 +28,7 @@ function item(
 describe("itemProcessingState", () => {
   it("uses human labels for outcomes", () => {
     expect(itemProcessingState(item({ outcome: { kind: "synced", outputPath: "x.mkv" } }))).toEqual({
-      label: "سینک شد",
+      label: "آماده",
       tone: "success",
     });
     expect(
@@ -41,8 +41,23 @@ describe("itemProcessingState", () => {
       ),
     ).toEqual({ label: "در حال نهایی‌سازی", tone: "info" });
     expect(itemProcessingState(item({ outcome: { kind: "needsApiKey" } }))).toEqual({
-      label: "نیازمند تنظیم منبع",
+      label: "نیازمند اقدام",
       tone: "warn",
+    });
+    expect(
+      itemProcessingState(
+        item({ outcome: { kind: "needsReview", reason: "نتیجه مبهم بود" } }),
+      ),
+    ).toEqual({ label: "نیازمند اقدام", tone: "warn" });
+    expect(
+      itemProcessingState(item({ outcome: { kind: "skipped", reason: "زیرنویس نبود" } })),
+    ).toEqual({ label: "نیازمند اقدام", tone: "warn" });
+    expect(
+      itemProcessingState(item({ outcome: { kind: "failed", reason: "خطا" } })),
+    ).toEqual({ label: "ناموفق", tone: "danger" });
+    expect(itemProcessingState(item({ outcome: { kind: "hardsubbed" } }))).toEqual({
+      label: "آماده",
+      tone: "success",
     });
   });
 
@@ -59,7 +74,8 @@ describe("itemProcessingState", () => {
       label: "در حال ادامه",
       tone: "neutral",
     });
-    expect(friendlyStageLabel("downloading")).toBe("جست‌وجوی زیرنویس");
+    expect(friendlyStageLabel("downloading")).toBe("بررسی زیرنویس‌ها");
+    expect(friendlyStageLabel("providerSearch")).toBe("بررسی زیرنویس‌ها");
     expect(friendlyStageLabel("syncing")).toBe("هم‌زمان‌سازی");
   });
 });

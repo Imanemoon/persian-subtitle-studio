@@ -80,6 +80,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 
 function settingsFixture(): Settings {
   return {
+    processingPreset: "recommended",
     toolPaths: {
       ffmpeg: null,
       ffprobe: null,

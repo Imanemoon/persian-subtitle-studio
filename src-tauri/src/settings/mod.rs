@@ -28,6 +28,36 @@ pub enum SubtitleOutputMode {
     Sidecar,
 }
 
+/// شیوهٔ سادهٔ پردازش که در صفحهٔ خانه انتخاب می‌شود.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ProcessingPreset {
+    /// منابع محلی، بدون جست‌وجو یا دریافت آنلاین.
+    LocalOnly,
+    /// سیاست خودکار امن با منابع محلی و آنلاین.
+    #[default]
+    Recommended,
+    /// نردبان کاملِ روش‌های موجود همگام‌سازی.
+    Complete,
+}
+
+impl ProcessingPreset {
+    pub const fn allows_online_sources(self) -> bool {
+        !matches!(self, Self::LocalOnly)
+    }
+
+    pub const fn max_sync_strategies(self) -> usize {
+        match self {
+            Self::Complete => 3,
+            Self::LocalOnly | Self::Recommended => 2,
+        }
+    }
+
+    pub const fn uses_all_sync_strategies(self) -> bool {
+        matches!(self, Self::Complete)
+    }
+}
+
 /// مقادیر پیش‌فرض پردازش مطابق تجربه اسکریپت PowerShell قبلی.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
@@ -442,6 +472,9 @@ pub enum ExistingFileBehavior {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    /// شیوهٔ پردازش — افزودنی با پیش‌فرض پیشنهادی برای نصب تازه و قدیمی.
+    #[serde(default)]
+    pub processing_preset: ProcessingPreset,
     /// مسیر override ابزارها — سطح داخلی؛ نصب/تعمیر پیش‌نیازها اینجا ثبت
     /// می‌کنند و رابط کاربری مدیریت مسیر ندارد.
     pub tool_paths: ToolPathOverrides,
@@ -816,6 +849,80 @@ mod tests {
             "subsync-settings-{tag}-{}-{nanos}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn processing_presets_default_and_define_bounded_supported_behavior() {
+        assert_eq!(
+            Settings::default().processing_preset,
+            ProcessingPreset::Recommended
+        );
+        assert!(!ProcessingPreset::LocalOnly.allows_online_sources());
+        assert!(ProcessingPreset::Recommended.allows_online_sources());
+        assert!(ProcessingPreset::Complete.allows_online_sources());
+        assert_eq!(ProcessingPreset::Recommended.max_sync_strategies(), 2);
+        assert_eq!(ProcessingPreset::Complete.max_sync_strategies(), 3);
+        assert!(ProcessingPreset::Complete.uses_all_sync_strategies());
+        assert!(!ProcessingPreset::Recommended.uses_all_sync_strategies());
+    }
+
+    #[test]
+    fn missing_processing_preset_migrates_without_changing_existing_settings() {
+        let dir = unique_temp_dir("preset-migration");
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = serde_json::json!({
+            "processing": {
+                "syncWorkers": 5,
+                "subtitleOutputMode": "sidecar"
+            },
+            "notifications": {
+                "enabled": false,
+                "pipelineDone": false,
+                "hardsubDone": true,
+                "softsubDone": false
+            },
+            "setupCompleted": true,
+            "hardsubTypography": {
+                "enabled": true,
+                "fontName": "Vazirmatn",
+                "fontSize": 32,
+                "primaryColor": "&H00FFFFFF",
+                "outlineColor": "&H00000000",
+                "outline": 2,
+                "shadow": 0,
+                "marginV": 30
+            }
+        });
+        std::fs::write(
+            config_file_path(&dir),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = load(&dir);
+        assert_eq!(loaded.processing_preset, ProcessingPreset::Recommended);
+        assert_eq!(loaded.processing.sync_workers, 5);
+        assert_eq!(
+            loaded.processing.subtitle_output_mode,
+            SubtitleOutputMode::Sidecar
+        );
+        assert!(!loaded.notifications.pipeline_done);
+        assert!(loaded.notifications.hardsub_done);
+        assert!(loaded.setup_completed);
+        assert_eq!(loaded.hardsub_typography.font_size, 32);
+
+        let mut updated = loaded.clone();
+        updated.processing_preset = ProcessingPreset::Complete;
+        save(&dir, &updated).expect("save selected preset");
+        let reloaded = load(&dir);
+        assert_eq!(reloaded, updated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fresh_install_loads_recommended_preset() {
+        let dir = unique_temp_dir("preset-fresh");
+        assert_eq!(load(&dir).processing_preset, ProcessingPreset::Recommended);
     }
 
     #[test]

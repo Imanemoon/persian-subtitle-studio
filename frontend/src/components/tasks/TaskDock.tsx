@@ -131,7 +131,7 @@ export function TaskDock({
       const tone: DockTone =
         summary.status === "failed"
           ? "danger"
-          : summary.status === "cancelled" || attention > 0 || hardsub > 0
+          : summary.status === "cancelled" || attention > 0
             ? "warning"
             : "success";
       const title =
@@ -140,8 +140,8 @@ export function TaskDock({
           : summary.status === "cancelled"
             ? "پردازش متوقف شد"
             : hardsub > 0 && ready === 0 && attention === 0
-              ? "هاردساب در ویدیوها پیدا شد"
-              : hardsub > 0
+              ? "زیرنویس در تصویر پیدا شد"
+              : hardsub > 0 && attention > 0
                 ? "پردازش با چند مورد تمام شد"
                 : attention > 0
                   ? "پردازش با چند مورد نیازمند بررسی تمام شد"
@@ -152,7 +152,7 @@ export function TaskDock({
         title,
         detail:
           hardsub > 0
-            ? `${formatNumber(hardsub)} ویدیو دارای هاردساب${attention > 0 ? ` و ${formatNumber(attention)} مورد نیازمند بررسی` : ""}؛ فایل اصلی دست‌نخورده است.`
+            ? `${formatNumber(hardsub)} ویدیو زیرنویس چسبیده به تصویر دارد${attention > 0 ? ` و ${formatNumber(attention)} مورد نیازمند بررسی` : ""}؛ فایل اصلی دست‌نخورده است.`
             : tone === "success"
               ? "همهٔ ویدیوها بدون خطا آماده یا سینک شدند."
               : attention > 0

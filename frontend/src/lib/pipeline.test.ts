@@ -4,9 +4,16 @@ import { outcomeBadge, outcomeDetail } from "./pipeline";
 describe("pipeline outcome labels", () => {
   it("labels burned-in subtitles as non-editable and explains they are pixels", () => {
     expect(outcomeBadge({ kind: "hardsubbed" }).label).toBe(
-      "دارای هاردساب",
+      "زیرنویس در تصویر",
     );
     expect(outcomeDetail({ kind: "hardsubbed" })).toContain("پیکسل‌های تصویر");
+  });
+
+  it("keeps a skipped item as an attention state rather than a failure", () => {
+    expect(outcomeBadge({ kind: "skipped", reason: "زیرنویس پیدا نشد" })).toEqual({
+      tone: "warn",
+      label: "انجام نشد",
+    });
   });
 
   it("distinguishes an in-container SoftSub from a sidecar output", () => {

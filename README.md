@@ -4,7 +4,7 @@
 
 **زیرنویس فارسی، بدون دردسر — استخراج، دانلود و همگام‌سازی خودکار زیرنویس فارسی برای سریال‌ها و فیلم‌های شما**
 
-*Automatic Persian subtitle extraction, downloading and syncing for your movies & series — on Windows, with zero manual work.*
+*Automatic Persian subtitle extraction, downloading and syncing for your movies & series — on Windows, with safe automation and clear recovery actions.*
 
 [![Release](https://img.shields.io/github/v/release/Imanemoon/persian-subtitle-studio?label=%D8%AF%D8%A7%D9%86%D9%84%D9%88%D8%AF&color=10b981)](https://github.com/Imanemoon/persian-subtitle-studio/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Imanemoon/persian-subtitle-studio/total?label=%D8%AF%D8%A7%D9%86%D9%84%D9%88%D8%AF%D9%87%D8%A7&color=0ea5e9)](https://github.com/Imanemoon/persian-subtitle-studio/releases/latest)
@@ -73,7 +73,8 @@ SubSync Studio یک برنامهٔ دسکتاپ ویندوزی است که کل 
 - workspace موقت مقیدشده (بدون فرار از ریشه، بدون بازنویسی ورودی‌ها)
 
 ### pipeline یک‌پارچه با شفافیت کامل
-- ۱۲ مرحله با موانع (barrier) — در حالت تعاملی، هرجا ابهام باشد برنامه می‌ایستد و با دیالوگ از شما می‌پرسد
+- ۱۲ مرحله با موانع (barrier) — تصمیم‌های مطمئن خودکار انجام می‌شوند و موارد مبهم
+  بدون انتخاب حدسی به وضعیت «نیازمند اقدام» می‌روند
 - هر پیشرفت، شمارش و نتیجه از دادهٔ واقعی بک‌اند می‌آید — **هیچ درصد یا موفقیتی ساختگی نیست**
 - لغو امن در هر لحظه؛ وضعیت run پس از reload صفحه تا وقتی برنامه در حال اجراست بازسازی
   می‌شود — پس از بستن برنامه، اجرای نیمه‌تمام از سر گرفته نمی‌شود (گزارش JSON فقط
@@ -81,13 +82,12 @@ SubSync Studio یک برنامهٔ دسکتاپ ویندوزی است که کل 
 
 ### تاریخچهٔ پردازش ماندگار
 - هر اجرای تمام‌شده (موفق، ناموفق، نیازمند بررسی، لغو، تعارض، پرش) با مسیرها،
-  پروفایل، مدت و دلیل صادقانه ثبت می‌شود — جان‌سالم از بستن برنامه، زیر
+  مدت و دلیل صادقانه ثبت می‌شود — جان‌سالم از بستن برنامه، زیر
   `%ProgramData%\SubSync Studio\data\history` با نوشتن اتمیک
 - صفحهٔ «تاریخچه» عمداً در ناوبری عمومی نیست؛ این رکوردها برای تشخیص پردازش
   تکراری، جلوگیری از ارسال دوباره در Watch Folder و بازیابی داخلی نگه داشته می‌شوند
-- **تلاش دوباره** در Backend برای موارد ناموفق حفظ شده است — اعتبارسنجی صریح پیش
-  از اجرا: فایل ویدیو باید روی دیسک باشد و پروفایل/حالت اجرای اصلی باید همان فعال
-  فعلی باشد؛ رکورد جدید به اجرای اصلی لینک می‌شود و هرگز بازنویسی نمی‌شود
+- **تلاش دوباره** در Backend برای موارد ناموفق حفظ شده است — فایل ویدیو پیش از اجرا
+  اعتبارسنجی می‌شود؛ رکورد جدید به اجرای اصلی لینک می‌شود و هرگز بازنویسی نمی‌شود
 - **هشدار «قبلاً پردازش‌شده»** پیش از شروع پردازش — مشاوره‌ای: مبنای تطبیق
   (مسیر کامل + حجم یکسان) نمایش داده می‌شود و ادامه فقط با تصمیم شما؛ حجم
   متفاوت یعنی فایل جایگزین شده و هشدار نمی‌گیرد
@@ -107,34 +107,23 @@ SubSync Studio یک برنامهٔ دسکتاپ ویندوزی است که کل 
 - وضعیت زنده در تنظیمات: فعال/غیرفعال، آخرین بررسی، خطای دسترسی و وضعیت هر
   فایل (در انتظار پایداری/آمادهٔ ارسال/ارسال‌شده/قبلاً پردازش‌شده)
 
-### پردازش کامل خودکار (حالت جدید)
-- سوییچ «تعاملی / پردازش کامل خودکار» روی صفحهٔ خانه — پیش‌فرض همان رفتار تعاملی است
-- در حالت خودکار، موتور pipeline تصمیم‌های عادی را خودش می‌گیرد و فقط موارد
-  نامطمئن به وضعیت صادقانهٔ **«نیازمند بررسی»** می‌روند — هرگز حدسِ کم‌اطمینان نمی‌زند
+### روش‌های پردازش
+- **«پیشنهادی»** (پیش‌فرض نصب تازه): خط لولهٔ خودکار و امن با منابع محلی و آنلاین
+  پشتیبانی‌شده؛ موارد مبهم بدون انتخاب حدسی به وضعیت **«نیازمند اقدام»** می‌روند
+- **«فقط لوکال»**: زیرنویس‌های موجود و Trackهای داخلی را بررسی می‌کند و جست‌وجو یا
+  دانلود آنلاین انجام نمی‌دهد؛ در صورت نیاز، افزودن فایل محلی همچنان در دسترس است
+- **«کامل»**: هر سه روش همگام‌سازی موجود را امتحان می‌کند؛ گیت‌های اطمینان و کیفیت،
+  حفاظت از فایل‌های موجود و سقف ثابت تلاش‌ها همچنان برقرارند
+- روش انتخاب‌شده ذخیره می‌شود؛ تنظیمات و داده‌های دیگر کاربران دست‌نخورده می‌مانند
 - **امتیازدهی Track فارسی**: بین چند کاندیدا با متریک‌های قابل‌اندازه‌گیری انتخاب
   می‌شود — تراکم حروف فارسی، پوشش زمانی نسبت به طول ویدیو، سلامت cue
   (خالی/تکراری/تبلیغ‌مانند) و بونوس کوچک tag؛ tag فارسی به‌تنهایی هرگز کافی نیست
   و امتیاز فقط برای ترتیب‌دهی است، نه «درصد اطمینان»
-- **سینک تطبیقی با سقف تلاش**: نردبان استراتژی‌ها تا سقف قابل‌تنظیم اجرا و بهترین
-  کاندیدای تأییدشده با شواهد کیفیت انتخاب می‌شود — توافق آفست دو تلاش مستقل
-  قوی‌ترین شاهد است؛ گیت کیفیت ۳۰ ثانیه‌ای در هر دو حالت پابرجاست و رکورد همهٔ
-  تلاش‌ها در جزئیات هر فایل دیده می‌شود
+- **سینک تطبیقی**: در روش پیشنهادی دو روش موجود و در روش کامل هر سه روش موجود
+  ارزیابی می‌شوند؛ کاندیدای تأییدشده با شواهد کیفیت انتخاب می‌شود، نه کوچک‌ترین
+  آفست؛ گیت کیفیت ۳۰ ثانیه‌ای پابرجاست و رکورد تلاش‌ها در جزئیات هر فایل دیده می‌شود
 - **گزارش JSON هر اجرا** در `%ProgramData%\SubSync Studio\data\runs` — نتیجهٔ هر
   فایل، دلایل تصمیم‌های خودکار و تلاش‌های سینک؛ اتمیک و بدون بازنویسی
-
-### پروفایل‌های پردازش
-- هر پروفایل مجموعهٔ «پردازش و سینک + اتوماسیون + نام‌گذاری خروجی» را نگه می‌دارد و
-  با یک کلیک روی مقادیر فعلی **اعمال** می‌شود — ایجاد، تکثیر، تغییر نام و حذف از
-  تنظیمات؛ انتخاب سریع پروفایل فعال روی صفحهٔ خانه
-- شناسهٔ پروفایل قطعی و backend-owned است (نام هرگز شناسه نیست)؛ پروفایل
-  پیش‌فرض «پیش‌فرض» ساختی است و قابل حذف نیست — برنامه همیشه یک پیکربندی
-  قابل استفاده دارد
-- تنظیمات سراسری (ابزارها، پوشه‌ها، اعلان‌ها، کلید API و…) خارج از پروفایل‌اند؛
-  هیچ تنظیم امنیتی داخل پروفایل تکرار نمی‌شود
-- مهاجرت خودکار: کاربران نسخه‌های قبلی یک پروفایل پیش‌فرض از مقادیر مؤثر خودشان
-  می‌گیرند — هیچ رفتاری بدون اجازه عوض نمی‌شود
-- هر run پروفایل فعال را در شروع، به‌صورت snapshot، ثبت می‌کند؛ تغییر تنظیمات
-  وسط اجرا روی run جاری اثر ندارد و در گزارش JSON هم ثبت می‌شود
 
 ### نام خروجی
 - خروجی نهایی sidecar سینک‌شده همیشه دقیقاً هم‌نام خود ویدیو با پسوند `.srt`
@@ -177,7 +166,6 @@ SubSync Studio یک برنامهٔ دسکتاپ ویندوزی است که کل 
   فراتر از آن نمی‌کنیم
 - نام فونت با کاراکترهای خطرناک (کوتیشن/کاما/بک‌اسلش/…) در save رد می‌شود
   تا فیلتر ffmpeg هرگز خراب نشود؛ fallback انکودر GPU→CPU دست‌نخورده است
-- تایپوگرافی داخل پروفایل‌ها هم هست و با snapshot شروع هر hardsub قفل می‌شود
 
 ### تشخیص هاردساب و حفاظت از فایل‌های موجود
 - تشخیص تصویری با Tesseract فارسی **پیش از استخراج/دانلود/سینک** اجرا می‌شود؛
@@ -284,7 +272,7 @@ cargo clippy --all-targets    # صفر warning هدف پروژه است
 - [x] فاز ۲ — موتور زیرنویس: FFprobe، استخراج، تشخیص محتوای فارسی
 - [x] فاز ۳ — دانلود SubSource، آرشیوها، سینک ffsubsync، pipeline انتها-به-انتها
 - [x] فاز ۴ — نصاب ویندوز + معاونت راه‌اندازی خودکار پیش‌نیازها
-- [x] نقشهٔ راه محصول ۸ فاز (از حالت خودکار و پروفایل‌ها تا تاریخچه، بررسی
+- [x] نقشهٔ راه محصول ۸ فاز (از پردازش خودکار تا تاریخچه، بررسی
       به‌روزرسانی و پوشهٔ نظارت) + بهینه‌سازی UX/UI — کامل شد در v0.4.0
 - [ ] OCR برای زیرنویس تصویری (PGS/VobSub)
 
@@ -306,18 +294,20 @@ subtitles for your entire video library:
 - **Match & extract subtitle archives** (zip/rar/7z) with episode matching and conflict preservation
 - **Sync subtitle timing with FFsubsync** — multi-segment alignment, intro/outro skip,
   low-quality protection, validated offset shown in the UI
-- **Fully automatic mode** — one switch on the home screen: the backend policy layer
-  resolves safe decisions with explainable Persian-track scoring (density, duration
-  coverage, cue health) and sends only genuinely uncertain cases to an honest
-  "Needs review" state; bounded sync retries pick the best validated candidate by
-  quality evidence (agreement first, never just the smallest offset), and every batch
-  writes a JSON report under the persistent data directory
-- **Processing profiles** — reusable named sets of processing/automation/naming
-  choices with backend-owned stable IDs; create, duplicate, rename, apply and delete
-  from Settings, quick-switch on Home. A built-in default profile can never be
-  deleted, existing users are migrated with a snapshot of their own effective values,
-  and each run captures a profile snapshot at start (mid-run setting changes never
-  affect a running job — also recorded in the batch report)
+- **Three Home-screen processing presets** — "پیشنهادی" (Recommended) is the
+  default for new installs and uses the existing safe local/online pipeline;
+  "فقط لوکال" (Local only) checks available local subtitles/tracks without online
+  searches or downloads; "کامل" (Complete) evaluates all three existing sync
+  strategies under the same quality gates and fixed attempt limit. The choice is
+  persisted without changing other settings or existing user data.
+- **Automatic by default** — the backend resolves safe decisions and sends
+  ambiguous items to "نیازمند اقدام" (Needs action) rather than guessing.
+  Uncertain candidates are never applied without confirmation, and relevant
+  recovery actions such as importing a subtitle appear with the video result.
+- **Clear results** — green means ready, yellow means needs action, and red means
+  failed. A skipped item or warning is not automatically a failure; the short
+  reason and next action are available on the video card, with technical
+  troubleshooting details kept in its secondary details area.
 - **Output naming** - the final synced sidecar is always exactly the video filename
   with `.srt` and is never overwritten; legacy `.fa.synced.srt` sidecars are still
   recognized so Persian detection keeps working on re-runs. Output always stays

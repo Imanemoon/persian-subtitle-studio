@@ -25,7 +25,7 @@ import { api } from "../lib/api";
 import type { DroppedPathIssue } from "../lib/api";
 import { describeRejectedItems, dedupePaths } from "../lib/home";
 import { formatNumber } from "../lib/format";
-import type { PageId, ScanSummary } from "../types";
+import type { PageId, ProcessingPreset, ScanSummary } from "../types";
 import { PrecheckModal } from "../components/history/PrecheckModal";
 import type { HistoryPrecheckMatch } from "../types/history";
 
@@ -58,6 +58,8 @@ interface PrecheckState {
  */
 export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
   const {
+    settings,
+    reloadSettings,
     setFolderSelection,
     setFileSelection,
     clearSelection,
@@ -81,6 +83,7 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
   const [precheck, setPrecheck] = useState<PrecheckState | null>(null);
   const [classifying, setClassifying] = useState(false);
   const [intake, setIntake] = useState<IntakeState | null>(null);
+  const [presetSaving, setPresetSaving] = useState(false);
 
   /** قفل همگام برای جلوگیری از دو شروع/دو ورودی موازی */
   const intakeLockRef = useRef(false);
@@ -519,6 +522,24 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
     : null;
 
   const intakeBusy = classifying || intake !== null;
+  const selectedPreset = settings?.processingPreset ?? "recommended";
+  const savePreset = async (processingPreset: ProcessingPreset) => {
+    if (!settings || presetSaving || processingPreset === selectedPreset) return;
+    setPresetSaving(true);
+    setNotice(null);
+    try {
+      await api.saveSettings({ ...settings, processingPreset });
+      await reloadSettings();
+      setNotice({ tone: "success", text: "روش پردازش ذخیره شد." });
+    } catch (error) {
+      setNotice({
+        tone: "error",
+        text: `ذخیرهٔ روش پردازش ناموفق بود: ${String(error)}`,
+      });
+    } finally {
+      setPresetSaving(false);
+    }
+  };
 
   const noticeNode = notice ? (
     <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} />
@@ -587,6 +608,67 @@ export function Home({ onNavigate }: { onNavigate: (page: PageId) => void }) {
           onChooseFiles={() => void chooseFiles()}
           onChooseFolder={() => void chooseFolder()}
         />
+        {settings && (
+          <fieldset
+            disabled={presetSaving || runActive || busy || intakeBusy || scanning}
+            className="rounded-xl border border-line bg-surface-1 p-3"
+          >
+            <legend className="px-1 text-xs font-semibold text-ink-2">
+              روش پردازش
+            </legend>
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  {
+                    value: "localOnly",
+                    label: "فقط لوکال",
+                    description: "بدون جست‌وجوی آنلاین",
+                  },
+                  {
+                    value: "recommended",
+                    label: "پیشنهادی",
+                    description: "انتخاب امن و خودکار",
+                  },
+                  {
+                    value: "complete",
+                    label: "کامل",
+                    description: "تلاش همگام‌سازی بیشتر",
+                  },
+                ] as const
+              ).map((preset) => (
+                <label
+                  key={preset.value}
+                  className={`cursor-pointer rounded-lg border px-2 py-2 text-start transition-colors focus-within:ring-2 focus-within:ring-accent/50 ${
+                    selectedPreset === preset.value
+                      ? "border-accent/60 bg-accent/10"
+                      : "border-line bg-surface-2/30 hover:bg-surface-2/60"
+                  }`}
+                >
+                  <input
+                    className="sr-only"
+                    type="radio"
+                    name="processingPreset"
+                    value={preset.value}
+                    checked={selectedPreset === preset.value}
+                    onChange={() => void savePreset(preset.value)}
+                  />
+                  <span className="flex items-center justify-between gap-1 text-xs font-semibold text-ink-1">
+                    {preset.label}
+                    {selectedPreset === preset.value && (
+                      <CheckCircle2
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-accent-strong"
+                      />
+                    )}
+                  </span>
+                  <span className="mt-1 block text-[10px] leading-4 text-ink-3">
+                    {preset.description}
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
         {noticeNode}
         {summary && (
           <button

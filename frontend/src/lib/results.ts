@@ -230,9 +230,9 @@ export function completionOverview(
   }
   if (hardsub > 0 && ready === 0 && attention === 0) {
     return {
-      title: "هاردساب در ویدیوها پیدا شد",
-      description: `${formatNumber(hardsub)} ویدیو هاردساب دارد؛ این زیرنویس‌ها در پیکسل‌های تصویر حک شده‌اند و قابل غیرفعال‌کردن یا تغییر نیستند. فایل اصلی دست‌نخورده است.`,
-      tone: "warn",
+      title: "زیرنویس در تصویر پیدا شد",
+      description: `${formatNumber(hardsub)} ویدیو زیرنویس چسبیده به تصویر دارد و نیازی به اقدام ندارد؛ فایل اصلی دست‌نخورده است.`,
+      tone: "success",
     };
   }
   if (ready > 0 && attention === 0 && hardsub === 0) {
@@ -245,8 +245,8 @@ export function completionOverview(
   if ((ready > 0 || hardsub > 0) && attention === 0) {
     return {
       title: "بخشی از ویدیوها آماده است",
-      description: `${formatNumber(ready)} ویدیو آماده و ${formatNumber(hardsub)} ویدیو دارای هاردساب است؛ فایل اصلی هیچ‌کدام تغییر نکرده است.`,
-      tone: "warn",
+      description: `${formatNumber(ready)} ویدیو آماده و ${formatNumber(hardsub)} ویدیو زیرنویس چسبیده به تصویر دارد؛ فایل اصلی هیچ‌کدام تغییر نکرده است.`,
+      tone: "success",
     };
   }
   if (ready > 0 || hardsub > 0) {

@@ -255,6 +255,11 @@ function ResultRowComponent({
   const appearanceEditable = isAppearanceEditableItem(item);
   const hardsubLocked = isHardSubItem(item);
   const recovery = recoveryActions(item.recovery);
+  const primaryRecovery = recovery.includes("importSubtitle")
+    ? "importSubtitle"
+    : recovery.includes("internetSearch")
+      ? "internetSearch"
+      : null;
   const access = extractedPath
     ? ({ kind: "open", path: extractedPath } as const)
     : subtitleAccess(item);
@@ -396,9 +401,43 @@ function ResultRowComponent({
         <span
           className={`max-w-24 shrink-0 truncate rounded-md px-2 py-1 text-[11px] sm:max-w-44 sm:px-2.5 ${CHIP[state.tone]}`}
           title={state.label}
+          aria-label={`وضعیت: ${state.label}`}
         >
           {state.label}
         </span>
+
+        {primaryRecovery && (
+          <Button
+            type="button"
+            variant={primaryRecovery === "importSubtitle" ? "primary" : undefined}
+            className="h-8 shrink-0 gap-1 px-2 text-[11px]"
+            onClick={(event) => {
+              event.stopPropagation();
+              event.preventDefault();
+              if (primaryRecovery === "importSubtitle") onImport(item);
+              else void openInternetSearch();
+            }}
+            aria-label={
+              primaryRecovery === "importSubtitle"
+                ? "افزودن زیرنویس"
+                : "جست‌وجو در اینترنت"
+            }
+            title={
+              primaryRecovery === "importSubtitle"
+                ? "افزودن زیرنویس برای این ویدیو"
+                : "باز کردن جست‌وجوی قابل‌ویرایش در مرورگر"
+            }
+          >
+            {primaryRecovery === "importSubtitle" ? (
+              <Captions className="size-3.5" aria-hidden />
+            ) : (
+              <Search className="size-3.5" aria-hidden />
+            )}
+            <span>
+              {primaryRecovery === "importSubtitle" ? "افزودن" : "جست‌وجو"}
+            </span>
+          </Button>
+        )}
 
         {playable && (
           <Button
@@ -448,7 +487,8 @@ function ResultRowComponent({
           <p className="min-w-0 flex-1 text-[11px] leading-5 text-ink-2">
             {item.recovery?.message}
           </p>
-          {recovery.includes("internetSearch") && (
+          {recovery.includes("internetSearch") &&
+            primaryRecovery !== "internetSearch" && (
             <Button
               className="h-7 shrink-0 px-2.5 text-[11px]"
               onClick={(event) => {
@@ -461,7 +501,8 @@ function ResultRowComponent({
               جست‌وجو در اینترنت
             </Button>
           )}
-          {recovery.includes("importSubtitle") && (
+          {recovery.includes("importSubtitle") &&
+            primaryRecovery !== "importSubtitle" && (
             <Button
               variant="primary"
               className="h-7 shrink-0 px-2.5 text-[11px]"
@@ -660,13 +701,13 @@ function outcomeDetailText(item: PipelineItemSnapshot): string | null {
       return name ? `زیرنویس افزوده‌شده: ${name}` : "زیرنویس افزوده شد.";
     }
     case "hardsubbed":
-      return "زیرنویس فارسی داخل تصویر حک شده و قابل غیرفعال‌کردن یا تغییر نیست.";
+      return "زیرنویس به تصویر چسبیده و قابل غیرفعال‌کردن یا تغییر نیست.";
     case "outputConflict": {
       const name = fileBaseName(outcome.preservedPath);
       return name ? `فایل موجود حفظ شد: ${name}` : "فایل موجود حفظ شد.";
     }
     case "keyStoreUnavailable":
-      return "دسترسی به منبع ممکن نشد.";
+      return `دسترسی به منبع ممکن نشد: ${outcome.reason}`;
     case "skipped":
     case "failed":
       return outcome.reason ?? null;

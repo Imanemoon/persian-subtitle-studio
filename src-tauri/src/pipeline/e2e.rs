@@ -20,7 +20,7 @@ use super::types::{
 };
 use super::{cancel_active_pipeline, resolve_decision_core, PipelineControl, WorkerCleanup};
 use crate::archive::provenance::ProvenanceRegistry;
-use crate::settings::Settings;
+use crate::settings::{ProcessingPreset, Settings};
 use crate::state::{acquire_batch_op, acquire_single_op, AppState, OpsRegistry};
 
 // ---------------------------------------------------------------------------
@@ -3075,6 +3075,51 @@ fn cancel_pipeline_spares_unrelated_single_ops() {
 // ---------------------------------------------------------------------------
 // حالت خودکار (فاز ۱) — سیاست بک‌اند، NeedsReview و گزارش batch
 // ---------------------------------------------------------------------------
+
+#[test]
+fn local_only_never_attempts_online_download_and_offers_local_import() {
+    let h = Harness::new("preset-local-only");
+    let video = h.video("Movie.mkv");
+    h.probe_json(&video, JSON_NONE);
+    h.state.settings.lock().unwrap().processing_preset = ProcessingPreset::LocalOnly;
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::StoreError("credential access must not occur"),
+        Some(h.dir.clone()),
+    );
+
+    match run.outcome(&video) {
+        ItemOutcome::Skipped { reason } => assert!(reason.contains("آنلاین")),
+        other => panic!("انتظار رد امنِ بدون دانلود، دریافت: {other:?}"),
+    }
+    assert_eq!(run.summary.counts.downloaded, 0);
+    assert_eq!(run.summary.counts.provider_downloaded, 0);
+    let recovery = run
+        .artifacts(&video)
+        .recovery
+        .as_ref()
+        .expect("اقدام محلی باید در دسترس باشد");
+    assert!(!recovery.internet_search);
+    assert!(recovery.import_subtitle);
+}
+
+#[test]
+fn complete_preset_uses_all_three_validated_sync_strategies() {
+    let h = Harness::sidecar_mode("preset-complete-sync");
+    h.set_ffs("success");
+    let video = h.video("Movie.mkv");
+    h.probe_json(&video, JSON_NONE);
+    h.sidecar(&video, ".fa.srt", SRT_FA_A);
+    h.state.settings.lock().unwrap().processing_preset = ProcessingPreset::Complete;
+
+    let run = run_auto(&h, vec![video.clone()], None, None);
+
+    assert!(matches!(run.outcome(&video), ItemOutcome::Synced { .. }));
+    assert_eq!(run.artifacts(&video).sync_attempts.len(), 3);
+}
 
 /// اجرای pipeline در حالت خودکار — مثل فرانتِ دکمهٔ «پردازش کامل خودکار».
 fn run_auto(

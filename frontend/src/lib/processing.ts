@@ -15,17 +15,10 @@ export function itemProcessingState(item: PipelineItemSnapshot): {
   }
   if (item.outcome) {
     const badge = outcomeBadge(item.outcome);
-    const tone: ProcessingTone =
-      badge.tone === "success"
-        ? "success"
-        : badge.tone === "danger"
-          ? "danger"
-          : badge.tone === "warn"
-            ? "warn"
-            : badge.tone === "info"
-              ? "info"
-              : "neutral";
-    return { label: badge.label, tone };
+    if (badge.tone === "success") return { label: "آماده", tone: "success" };
+    if (badge.tone === "warn") return { label: "نیازمند اقدام", tone: "warn" };
+    if (badge.tone === "danger") return { label: "ناموفق", tone: "danger" };
+    return { label: badge.label, tone: badge.tone };
   }
   if (item.stageStatus.kind === "needsDecision") {
     return { label: "منتظر انتخاب شما", tone: "warn" };
