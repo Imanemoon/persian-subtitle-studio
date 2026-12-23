@@ -347,6 +347,7 @@ pub(crate) fn execute_in_workspace(
             ),
         );
     }
+    let input_cue_count = validate_file(&request.subtitle_path).cue_count;
     if cancel.load(Ordering::Relaxed) {
         return SyncOutcome::bare(SyncStatus::Cancelled, "عملیات پیش از اجرا لغو شد.");
     }
@@ -456,7 +457,13 @@ pub(crate) fn execute_in_workspace(
                     stage: SyncStage::Verifying,
                     message: "اعتبارسنجی خروجی سینک‌شده…".into(),
                 });
-                match validate_candidate(&pass_output, &diagnostic_tail, input_ext) {
+                match validate_candidate(
+                    &pass_output,
+                    &diagnostic_tail,
+                    input_ext,
+                    input_cue_count,
+                    request.video_duration_seconds,
+                ) {
                     Ok(outcome) => {
                         attempt_records.push(SyncAttemptRecord {
                             strategy: strategy.label().to_string(),
@@ -512,14 +519,20 @@ pub(crate) fn execute_in_workspace(
                     }
                     Err(mut failed) => {
                         let _ = std::fs::remove_file(&pass_output);
+                        let failure_status = failed.status;
+                        let failure_label = if failure_status == SyncStatus::UnchangedLowQuality {
+                            "کیفیت پایین"
+                        } else {
+                            "خروجی نامعتبر"
+                        };
                         attempts.push(format!(
-                            "تلاش {} [{}]: خروجی نامعتبر — دور ریخته شد.",
+                            "تلاش {} [{}]: {failure_label} — دور ریخته شد.",
                             idx + 1,
                             strategy.label()
                         ));
                         attempt_records.push(SyncAttemptRecord {
                             strategy: strategy.label().to_string(),
-                            status: SyncStatus::OutputValidationFailed,
+                            status: failure_status,
                             offset_seconds: None,
                             accepted: false,
                         });
@@ -669,6 +682,8 @@ fn choose_best_candidate(candidates: &[ValidCandidate]) -> usize {
 }
 
 /// اعتبارسنجی کاندیدای سینک‌شدهٔ یک تلاش — ساختار + محتوای فارسی.
+const VIDEO_DURATION_TOLERANCE_SECONDS: f64 = 10.0;
+
 /// خروجی Ok هنوز در مسیر موقت تلاش است؛ منتقل/تمیزکاری با فراخواننده.
 // SyncOutcome عمداً به‌صورت مقدار در Err حمل می‌شود (سراسری fail-closed)؛
 // اندازهٔ آن آگاهانه پذیرفته شده است — همان قرارداد validate_request.
@@ -677,6 +692,8 @@ fn validate_candidate(
     candidate: &Path,
     diagnostic_tail: &str,
     input_ext: &str,
+    input_cue_count: usize,
+    video_duration_seconds: Option<f64>,
 ) -> Result<SyncOutcome, SyncOutcome> {
     if !candidate.is_file() {
         return Err(SyncOutcome::bare(
@@ -695,6 +712,44 @@ fn validate_candidate(
             SyncStatus::OutputValidationFailed,
             format!("{reason} — خروجی دور ریخته می‌شود. {diagnostic_tail}"),
         ));
+    }
+    if input_cue_count > 0 && validation.cue_count.saturating_mul(2) < input_cue_count {
+        return Err(SyncOutcome::bare(
+            SyncStatus::UnchangedLowQuality,
+            format!(
+                "همگام‌سازی بیش از نیمی از {} گفت‌وگوی زیرنویس را حذف می‌کند؛ زیرنویس اصلی دست‌نخورده ماند. {diagnostic_tail}",
+                input_cue_count
+            ),
+        ));
+    }
+    if let Some(duration) =
+        video_duration_seconds.filter(|duration| duration.is_finite() && *duration > 0.0)
+    {
+        let bytes = std::fs::read(candidate).map_err(|error| {
+            SyncOutcome::bare(
+                SyncStatus::OutputValidationFailed,
+                format!("خواندن خروجی برای بررسی طول cueها ناموفق بود: {error}"),
+            )
+        })?;
+        let text = crate::subtitle::validation::decode_for_analysis(&bytes).map_err(|error| {
+            SyncOutcome::bare(
+                SyncStatus::OutputValidationFailed,
+                format!("خواندن متن خروجی برای بررسی طول cueها ناموفق بود: {error}"),
+            )
+        })?;
+        let stats = crate::subtitle::validation::analyze_srt_like(&text);
+        let max_end_seconds = duration + VIDEO_DURATION_TOLERANCE_SECONDS;
+        if stats
+            .last_end_ms
+            .is_some_and(|last_end_ms| last_end_ms as f64 / 1000.0 > max_end_seconds)
+        {
+            return Err(SyncOutcome::bare(
+                SyncStatus::UnchangedLowQuality,
+                format!(
+                    "پایان زیرنویس بیش از {VIDEO_DURATION_TOLERANCE_SECONDS:.0} ثانیه از طول ویدیو فراتر می‌رود؛ زیرنویس اصلی دست‌نخورده ماند. {diagnostic_tail}"
+                ),
+            ));
+        }
     }
     let mut outcome = SyncOutcome::bare(SyncStatus::Synced, diagnostic_tail.to_string());
     outcome.output_path = Some(candidate.to_path_buf());
@@ -787,7 +842,7 @@ mod tests {
     /// (شبیه‌سازی: مرجع کامل جواب می‌دهد، نمونه‌برداری نه)؛ `fullref-lq` برعکس؛
     /// `all-lq` همیشه رد می‌کند. بقیه مودها سناریوهای fail-closed همیشگی‌اند.
     #[cfg(windows)]
-    const FAKE_FFS_SCRIPT: &str = "@echo off\r\nsetlocal enabledelayedexpansion\r\nset MODE=\r\nif exist \"%~dp0.fake_ffs_mode\" set /p MODE=<\"%~dp0.fake_ffs_mode\"\r\nset OUT=\r\nset IN=\r\nset PREV=\r\nset MSS=\r\nfor %%A in (%*) do (\r\n  if \"!PREV!\"==\"-i\" set \"IN=%%~A\"\r\n  if \"!PREV!\"==\"-o\" set \"OUT=%%~A\"\r\n  if \"%%A\"==\"--multi-segment-sync\" set \"MSS=1\"\r\n  set \"PREV=%%A\"\r\n)\r\nif \"%MODE%\"==\"success\" goto success\r\nif \"%MODE%\"==\"fullref-ok\" goto fullref-ok\r\nif \"%MODE%\"==\"fullref-lq\" goto fullref-lq\r\nif \"%MODE%\"==\"all-lq\" goto all-lq\r\nif \"%MODE%\"==\"convert\" goto convert\r\nif \"%MODE%\"==\"latinfix\" goto latinfix\r\nif \"%MODE%\"==\"lowquality\" goto lowquality\r\nif \"%MODE%\"==\"nomarker\" goto nomarker\r\nif \"%MODE%\"==\"fail\" goto fail\r\nif \"%MODE%\"==\"nooutput\" goto nooutput\r\nif \"%MODE%\"==\"invalid\" goto invalid\r\nif \"%MODE%\"==\"slow\" goto slow\r\nif \"%MODE%\"==\"varying\" goto varying\r\nif \"%MODE%\"==\"tier\" goto tier\r\nif \"%MODE%\"==\"agree\" goto agree\r\nexit /b 9\r\n\r\n:success\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho score: 4.20 1>&2\r\necho offset seconds: 1.234 1>&2\r\nexit /b 0\r\n\r\n:fullref-ok\r\nif \"%MSS%\"==\"1\" goto all-lq\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho score: 565358.000 1>&2\r\necho offset seconds: 0.000 1>&2\r\nexit /b 0\r\n\r\n:fullref-lq\r\nif \"%MSS%\"==\"1\" goto success_small\r\necho score: 210216.901 1>&2\r\necho offset seconds: 36.110 1>&2\r\necho low-quality alignment (^|offset^| 36.1s ^> 30.0s); leaving subtitles unmodified 1>&2\r\necho writing original (unsynced) output to \"%OUT%\" 1>&2\r\nexit /b 0\r\n\r\n:success_small\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho score: 4.20 1>&2\r\necho offset seconds: 1.500 1>&2\r\nexit /b 0\r\n\r\n:all-lq\r\necho score: 210216.901 1>&2\r\necho offset seconds: 36.110 1>&2\r\necho low-quality alignment (^|offset^| 36.1s ^> 30.0s); leaving subtitles unmodified 1>&2\r\necho writing original (unsynced) output to \"%OUT%\" 1>&2\r\nexit /b 0\r\n\r\n:convert\r\nif not exist \"%~dp0fixture.srt\" exit /b 8\r\ncopy /y \"%~dp0fixture.srt\" \"%OUT%\" >nul\r\necho offset seconds: 0.500 1>&2\r\nexit /b 0\r\n\r\n:latinfix\r\nif not exist \"%~dp0fixture_latin.srt\" exit /b 8\r\ncopy /y \"%~dp0fixture_latin.srt\" \"%OUT%\" >nul\r\necho offset seconds: 2.000 1>&2\r\nexit /b 0\r\n\r\n:lowquality\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho low-quality alignment (score too low); leaving subtitles unmodified 1>&2\r\necho writing original (unsynced) output to \"%OUT%\" 1>&2\r\nexit /b 0\r\n\r\n:nomarker\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho sync finished 1>&2\r\nexit /b 0\r\n\r\n:fail\r\necho ffmpeg crashed badly 1>&2\r\nexit /b 3\r\n\r\n:nooutput\r\necho offset seconds: 1.500 1>&2\r\nexit /b 0\r\n\r\n:invalid\r\necho english only>\"%OUT%\"\r\necho offset seconds: 2.000 1>&2\r\nexit /b 0\r\n\r\n:slow\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho offset seconds: 1.234 1>&2\r\nping -n 31 127.0.0.1 >nul\r\nexit /b 0\r\n\r\n:varying\r\nset /a N=0\r\nif exist \"%~dp0.invokes\" set /p N=<\"%~dp0.invokes\"\r\nset /a N+=1\r\n>\"%~dp0.invokes\" echo %N%\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\nif \"%N%\"==\"1\" echo offset seconds: 2.000 1>&2\r\nif \"%N%\"==\"2\" echo offset seconds: 1.000 1>&2\r\nif \"%N%\"==\"3\" echo offset seconds: 1.400 1>&2\r\nexit /b 0\r\n\r\n:agree\r\nset /a N=0\r\nif exist \"%~dp0.invokes\" set /p N=<\"%~dp0.invokes\"\r\nset /a N+=1\r\n>\"%~dp0.invokes\" echo %N%\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\nif \"%N%\"==\"1\" echo offset seconds: 1.000 1>&2\r\nif \"%N%\"==\"2\" echo offset seconds: 1.200 1>&2\r\nif \"%N%\"==\"3\" echo offset seconds: 0.300 1>&2\r\nexit /b 0\r\n\r\n:tier\r\nset /a N=0\r\nif exist \"%~dp0.invokes\" set /p N=<\"%~dp0.invokes\"\r\nset /a N+=1\r\n>\"%~dp0.invokes\" echo %N%\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\nif \"%N%\"==\"1\" echo offset seconds: 6.000 1>&2\r\nif \"%N%\"==\"2\" echo offset seconds: 2.000 1>&2\r\nif \"%N%\"==\"3\" echo offset seconds: 2.600 1>&2\r\nexit /b 0\r\n";
+    const FAKE_FFS_SCRIPT: &str = "@echo off\r\nsetlocal enabledelayedexpansion\r\nset MODE=\r\nif exist \"%~dp0.fake_ffs_mode\" set /p MODE=<\"%~dp0.fake_ffs_mode\"\r\nset OUT=\r\nset IN=\r\nset PREV=\r\nset MSS=\r\nfor %%A in (%*) do (\r\n  if \"!PREV!\"==\"-i\" set \"IN=%%~A\"\r\n  if \"!PREV!\"==\"-o\" set \"OUT=%%~A\"\r\n  if \"%%A\"==\"--multi-segment-sync\" set \"MSS=1\"\r\n  set \"PREV=%%A\"\r\n)\r\nif \"%MODE%\"==\"success\" goto success\r\nif \"%MODE%\"==\"drop-cues\" goto drop-cues\r\nif \"%MODE%\"==\"fullref-ok\" goto fullref-ok\r\nif \"%MODE%\"==\"fullref-lq\" goto fullref-lq\r\nif \"%MODE%\"==\"all-lq\" goto all-lq\r\nif \"%MODE%\"==\"convert\" goto convert\r\nif \"%MODE%\"==\"latinfix\" goto latinfix\r\nif \"%MODE%\"==\"lowquality\" goto lowquality\r\nif \"%MODE%\"==\"nomarker\" goto nomarker\r\nif \"%MODE%\"==\"fail\" goto fail\r\nif \"%MODE%\"==\"nooutput\" goto nooutput\r\nif \"%MODE%\"==\"invalid\" goto invalid\r\nif \"%MODE%\"==\"slow\" goto slow\r\nif \"%MODE%\"==\"varying\" goto varying\r\nif \"%MODE%\"==\"tier\" goto tier\r\nif \"%MODE%\"==\"agree\" goto agree\r\nexit /b 9\r\n\r\n:success\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho score: 4.20 1>&2\r\necho offset seconds: 1.234 1>&2\r\nexit /b 0\r\n\r\n:drop-cues\r\nif not exist \"%~dp0fixture_truncated.srt\" exit /b 8\r\ncopy /y \"%~dp0fixture_truncated.srt\" \"%OUT%\" >nul\r\necho offset seconds: -24.240 1>&2\r\nexit /b 0\r\n\r\n:fullref-ok\r\nif \"%MSS%\"==\"1\" goto all-lq\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho score: 565358.000 1>&2\r\necho offset seconds: 0.000 1>&2\r\nexit /b 0\r\n\r\n:fullref-lq\r\nif \"%MSS%\"==\"1\" goto success_small\r\necho score: 210216.901 1>&2\r\necho offset seconds: 36.110 1>&2\r\necho low-quality alignment (^|offset^| 36.1s ^> 30.0s); leaving subtitles unmodified 1>&2\r\necho writing original (unsynced) output to \"%OUT%\" 1>&2\r\nexit /b 0\r\n\r\n:success_small\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho score: 4.20 1>&2\r\necho offset seconds: 1.500 1>&2\r\nexit /b 0\r\n\r\n:all-lq\r\necho score: 210216.901 1>&2\r\necho offset seconds: 36.110 1>&2\r\necho low-quality alignment (^|offset^| 36.1s ^> 30.0s); leaving subtitles unmodified 1>&2\r\necho writing original (unsynced) output to \"%OUT%\" 1>&2\r\nexit /b 0\r\n\r\n:convert\r\nif not exist \"%~dp0fixture.srt\" exit /b 8\r\ncopy /y \"%~dp0fixture.srt\" \"%OUT%\" >nul\r\necho offset seconds: 0.500 1>&2\r\nexit /b 0\r\n\r\n:latinfix\r\nif not exist \"%~dp0fixture_latin.srt\" exit /b 8\r\ncopy /y \"%~dp0fixture_latin.srt\" \"%OUT%\" >nul\r\necho offset seconds: 2.000 1>&2\r\nexit /b 0\r\n\r\n:lowquality\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho low-quality alignment (score too low); leaving subtitles unmodified 1>&2\r\necho writing original (unsynced) output to \"%OUT%\" 1>&2\r\nexit /b 0\r\n\r\n:nomarker\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho sync finished 1>&2\r\nexit /b 0\r\n\r\n:fail\r\necho ffmpeg crashed badly 1>&2\r\nexit /b 3\r\n\r\n:nooutput\r\necho offset seconds: 1.500 1>&2\r\nexit /b 0\r\n\r\n:invalid\r\necho english only>\"%OUT%\"\r\necho offset seconds: 2.000 1>&2\r\nexit /b 0\r\n\r\n:slow\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\necho offset seconds: 1.234 1>&2\r\nping -n 31 127.0.0.1 >nul\r\nexit /b 0\r\n\r\n:varying\r\nset /a N=0\r\nif exist \"%~dp0.invokes\" set /p N=<\"%~dp0.invokes\"\r\nset /a N+=1\r\n>\"%~dp0.invokes\" echo %N%\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\nif \"%N%\"==\"1\" echo offset seconds: 2.000 1>&2\r\nif \"%N%\"==\"2\" echo offset seconds: 1.000 1>&2\r\nif \"%N%\"==\"3\" echo offset seconds: 1.400 1>&2\r\nexit /b 0\r\n\r\n:agree\r\nset /a N=0\r\nif exist \"%~dp0.invokes\" set /p N=<\"%~dp0.invokes\"\r\nset /a N+=1\r\n>\"%~dp0.invokes\" echo %N%\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\nif \"%N%\"==\"1\" echo offset seconds: 1.000 1>&2\r\nif \"%N%\"==\"2\" echo offset seconds: 1.200 1>&2\r\nif \"%N%\"==\"3\" echo offset seconds: 0.300 1>&2\r\nexit /b 0\r\n\r\n:tier\r\nset /a N=0\r\nif exist \"%~dp0.invokes\" set /p N=<\"%~dp0.invokes\"\r\nset /a N+=1\r\n>\"%~dp0.invokes\" echo %N%\r\ncopy /y \"%IN%\" \"%OUT%\" >nul\r\nif \"%N%\"==\"1\" echo offset seconds: 6.000 1>&2\r\nif \"%N%\"==\"2\" echo offset seconds: 2.000 1>&2\r\nif \"%N%\"==\"3\" echo offset seconds: 2.600 1>&2\r\nexit /b 0\r\n";
 
     #[cfg(windows)]
     fn write_fake_ffs(dir: &Path, tag: &str, mode: &str) -> PathBuf {
@@ -806,6 +861,7 @@ mod tests {
     ) -> SyncRequest {
         SyncRequest {
             video_path: video.to_path_buf(),
+            video_duration_seconds: None,
             subtitle_path: subtitle.to_path_buf(),
             ffsubsync_path: ffs.to_path_buf(),
             ffmpeg_path: None,
@@ -908,6 +964,7 @@ mod tests {
         let outcome = run_sync(
             &SyncRequest {
                 video_path: PathBuf::from("relative.mkv"),
+                video_duration_seconds: None,
                 subtitle_path: sub.clone(),
                 ffsubsync_path: fake.clone(),
                 ffmpeg_path: None,
@@ -1104,6 +1161,101 @@ mod tests {
         // هیچ کاندیدایی باقی نمانده و ورودی دست‌نخورده است
         assert_no_workspace_left(&tmp.join("ws"));
         assert_eq!(std::fs::read(&sub).unwrap(), sub_before);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sync_that_drops_most_cues_is_reported_as_low_quality() {
+        let tmp = unique_temp_dir("cue-loss");
+        let tools = tmp.join("tools");
+        let fake = write_fake_ffs(&tools, "cue-loss", "drop-cues");
+        let video = make_video(&tmp, "Video.S01E01.mkv");
+        let sub = tmp.join("Video.S01E01.fa.srt");
+        let input = concat!(
+            "1\r\n00:00:00,000 --> 00:00:01,000\r\nسلام اول\r\n\r\n",
+            "2\r\n00:00:02,000 --> 00:00:03,000\r\nسلام دوم\r\n\r\n",
+            "3\r\n00:00:04,000 --> 00:00:05,000\r\nسلام سوم\r\n\r\n",
+            "4\r\n00:00:06,000 --> 00:00:07,000\r\nسلام چهارم\r\n\r\n",
+            "5\r\n00:00:08,000 --> 00:00:09,000\r\nسلام پنجم\r\n\r\n",
+            "6\r\n00:00:10,000 --> 00:00:11,000\r\nسلام ششم\r\n\r\n",
+            "7\r\n00:00:12,000 --> 00:00:13,000\r\nسلام هفتم\r\n\r\n",
+            "8\r\n00:00:14,000 --> 00:00:15,000\r\nسلام هشتم\r\n",
+        );
+        std::fs::write(&sub, input).unwrap();
+        std::fs::write(
+            tools.join("fixture_truncated.srt"),
+            "1\r\n00:00:00,000 --> 00:00:01,000\r\nسلام هفتم\r\n\r\n2\r\n00:00:02,000 --> 00:00:03,000\r\nسلام هشتم\r\n",
+        )
+        .unwrap();
+        let sub_before = std::fs::read(&sub).unwrap();
+
+        let outcome = run_sync(
+            &request_for(&video, &sub, &fake, Some(tmp.join("ws"))),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+
+        assert_eq!(
+            outcome.status,
+            SyncStatus::UnchangedLowQuality,
+            "{}",
+            outcome.diagnostic
+        );
+        assert!(outcome.output_path.is_none());
+        assert!(outcome
+            .diagnostic
+            .contains("همگام‌سازی بیش از نیمی از 8 گفت‌وگوی زیرنویس را حذف می‌کند"));
+        assert_eq!(outcome.attempts.len(), 2);
+        assert!(outcome
+            .attempts
+            .iter()
+            .all(|attempt| attempt.status == SyncStatus::UnchangedLowQuality));
+        assert_eq!(std::fs::read(&sub).unwrap(), sub_before);
+        assert_no_workspace_left(&tmp.join("ws"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sync_candidate_ending_past_video_is_reported_as_low_quality() {
+        let tmp = unique_temp_dir("cue-duration");
+        let tools = tmp.join("tools");
+        let fake = write_fake_ffs(&tools, "cue-duration", "success");
+        let video = make_video(&tmp, "Video.S01E01.mkv");
+        let sub = tmp.join("Video.S01E01.fa.srt");
+        let input = concat!(
+            "1\r\n00:00:40,000 --> 00:00:41,000\r\nسلام اول\r\n\r\n",
+            "2\r\n00:00:42,000 --> 00:00:43,000\r\nسلام دوم\r\n\r\n",
+            "3\r\n00:00:44,000 --> 00:00:45,000\r\nسلام سوم\r\n\r\n",
+            "4\r\n00:00:46,000 --> 00:00:47,000\r\nسلام چهارم\r\n\r\n",
+            "5\r\n00:00:48,000 --> 00:00:49,000\r\nسلام پنجم\r\n\r\n",
+            "6\r\n00:00:50,000 --> 00:00:51,000\r\nسلام ششم\r\n\r\n",
+            "7\r\n00:00:52,000 --> 00:00:53,000\r\nسلام هفتم\r\n\r\n",
+            "8\r\n00:00:54,000 --> 00:00:55,000\r\nسلام هشتم\r\n",
+        );
+        std::fs::write(&sub, input).unwrap();
+        let sub_before = std::fs::read(&sub).unwrap();
+        let mut request = request_for(&video, &sub, &fake, Some(tmp.join("ws")));
+        request.video_duration_seconds = Some(30.0);
+
+        let outcome = run_sync(&request, &AtomicBool::new(false), &mut |_| {});
+
+        assert_eq!(
+            outcome.status,
+            SyncStatus::UnchangedLowQuality,
+            "{}",
+            outcome.diagnostic
+        );
+        assert!(outcome.output_path.is_none());
+        assert!(outcome.diagnostic.contains("10 ثانیه از طول ویدیو"));
+        assert_eq!(outcome.attempts.len(), 2);
+        assert!(outcome
+            .attempts
+            .iter()
+            .all(|attempt| attempt.status == SyncStatus::UnchangedLowQuality));
+        assert_eq!(std::fs::read(&sub).unwrap(), sub_before);
+        assert_no_workspace_left(&tmp.join("ws"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1333,6 +1485,7 @@ mod tests {
 
         let request = SyncRequest {
             video_path: video,
+            video_duration_seconds: None,
             subtitle_path: sub,
             ffsubsync_path: ffs,
             ffmpeg_path: Some(ffmpeg),
@@ -1446,6 +1599,7 @@ mod tests {
 
         let request = SyncRequest {
             video_path: video.clone(),
+            video_duration_seconds: None,
             subtitle_path: sub.clone(),
             ffsubsync_path: ffs,
             ffmpeg_path: Some(ffmpeg),
@@ -1497,6 +1651,7 @@ mod tests {
 
         let request = SyncRequest {
             video_path: video.clone(),
+            video_duration_seconds: None,
             subtitle_path: shifted,
             ffsubsync_path: ffs,
             ffmpeg_path: Some(ffmpeg),
@@ -1537,6 +1692,7 @@ mod tests {
     ) -> SyncRequest {
         SyncRequest {
             video_path: video.to_path_buf(),
+            video_duration_seconds: None,
             subtitle_path: subtitle.to_path_buf(),
             ffsubsync_path: ffs.to_path_buf(),
             ffmpeg_path: None,
@@ -1798,6 +1954,7 @@ mod tests {
 
         let request = SyncRequest {
             video_path: video.to_path_buf(),
+            video_duration_seconds: None,
             subtitle_path: sub.to_path_buf(),
             ffsubsync_path: slow_ffs.to_path_buf(),
             ffmpeg_path: None,

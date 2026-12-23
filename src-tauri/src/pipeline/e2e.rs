@@ -4380,11 +4380,11 @@ fn cross_file_series_discovery_is_bounded_to_three_candidates() {
         "منبع باید کاندیدای داخل سقف باشد: {}",
         decision.chosen
     );
-    // هدف: probe تحلیل + probe طول هدف + ۲ probe برای هر ۳ کاندیدا = ۸
+    // کشف: ۸ probe؛ اعتبارسنجی سینک هم برای هر ۶ ویدیو یک probe طول دارد.
     assert_eq!(
         h.probe_calls(),
-        8,
-        "سریال باید فقط ۳ کاندیدا را probe کند (زمان: {elapsed:?})"
+        14,
+        "سریال باید فقط ۳ کاندیدا را برای کشف probe کند (زمان: {elapsed:?})"
     );
 }
 
@@ -4440,11 +4440,11 @@ fn cross_file_movie_discovery_inspects_every_same_title_release() {
         "منبع باید آخرین رلیز هم‌عنوان باشد: {}",
         decision.chosen
     );
-    // هدف: ۲ probe + ۲ probe برای هر ۵ کاندیدا = ۱۲
+    // کشف: ۱۲ probe؛ اعتبارسنجی سینک هم برای هر ۶ ویدیو یک probe طول دارد.
     assert_eq!(
         h.probe_calls(),
-        12,
-        "فیلم باید همهٔ ۵ رلیز هم‌عنوان را probe کند (زمان: {elapsed:?})"
+        18,
+        "فیلم باید همهٔ ۵ رلیز هم‌عنوان را برای کشف probe کند (زمان: {elapsed:?})"
     );
 }
 

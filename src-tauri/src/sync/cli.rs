@@ -102,18 +102,16 @@ pub(crate) fn sync_strategies_auto(config: &SyncConfig) -> Vec<SyncStrategy> {
 /// قرارداد تأییدشدهٔ ffsubsync 0.5.1:
 /// - FullReference:
 ///   `ffs <video> -i <sub> -o <out> [--skip-sync-on-low-quality
-///   --quality-max-offset-seconds 30] --max-offset-seconds 60
+///   --quality-max-offset-seconds 30] --max-offset-seconds 30
 ///   --output-encoding utf-8 [--ffmpeg-path <ffmpeg>] --log-dir-path <dir>`
 /// - MultiSegmentAudio (همان موارد بالا +):
 ///   `--multi-segment-sync --segment-count N [--skip-intro-outro]
 ///   --parallel-workers 1`
 ///
-/// `--max-offset-seconds` و `--quality-max-offset-seconds` هر دو صریح پین
-/// می‌شوند (پیش‌فرض‌های 0.5.1). آستانهٔ کیفیت عمداً از دامنهٔ جستجو کوچک‌تر
-/// می‌ماند: اسکور خام FFT نرمال‌شده نیست و روی صدای پرنویز آفست‌های کاذبِ
-/// ۳۰–۶۰ ثانیه‌ای را برنده می‌کند (رسانهٔ واقعی: آفست «36.1s» که در واقع
-/// زیرنویس از قبل سینک بود). `--parallel-workers` فقط برای نمونه‌برداری صوت
-/// معنا دارد و همان‌جا پین می‌شود.
+/// `--max-offset-seconds` و `--quality-max-offset-seconds` هر دو صریح و روی
+/// 30 ثانیه پین می‌شوند. جستجوی گسترده‌تر روی صدای کم‌بازده می‌تواند پیک کاذب
+/// انتخاب کند و بیشتر cueهای ورودی را حذف کند. `--parallel-workers` فقط برای
+/// نمونه‌برداری صوت معنا دارد و همان‌جا پین می‌شود.
 pub fn build_cli_args(
     request: &SyncRequest,
     strategy: SyncStrategy,
@@ -569,6 +567,7 @@ mod tests {
     fn request(config: SyncConfig, ffmpeg: Option<PathBuf>) -> SyncRequest {
         SyncRequest {
             video_path: PathBuf::from("C:\\media\\Show.S01E01.mkv"),
+            video_duration_seconds: None,
             subtitle_path: PathBuf::from("C:\\media\\Show.S01E01.fa.srt"),
             ffsubsync_path: PathBuf::from("C:\\tools\\ffs.exe"),
             ffmpeg_path: ffmpeg,
@@ -623,7 +622,7 @@ mod tests {
         // دامنهٔ جستجو همیشه صریح پین می‌شود — مستقل از تنظیم کیفیت
         assert!(texts
             .windows(2)
-            .any(|w| w[0] == "--max-offset-seconds" && w[1] == "60"));
+            .any(|w| w[0] == "--max-offset-seconds" && w[1] == "30"));
         assert!(texts
             .windows(2)
             .any(|w| w[0] == "--output-encoding" && w[1] == "utf-8"));
@@ -658,7 +657,7 @@ mod tests {
             .any(|w| w[0] == "--quality-max-offset-seconds" && w[1] == "30"));
         assert!(texts
             .windows(2)
-            .any(|w| w[0] == "--max-offset-seconds" && w[1] == "60"));
+            .any(|w| w[0] == "--max-offset-seconds" && w[1] == "30"));
         assert!(texts
             .windows(2)
             .any(|w| w[0] == "--ffmpeg-path" && w[1] == "C:\\ffmpeg\\ffmpeg.exe"));
@@ -696,7 +695,7 @@ mod tests {
             .any(|w| w[0] == "--quality-max-offset-seconds" && w[1] == "30"));
         assert!(texts
             .windows(2)
-            .any(|w| w[0] == "--max-offset-seconds" && w[1] == "60"));
+            .any(|w| w[0] == "--max-offset-seconds" && w[1] == "30"));
         assert!(texts
             .windows(2)
             .any(|w| w[0] == "--ffmpeg-path" && w[1] == "C:\\ffmpeg\\ffmpeg.exe"));
@@ -764,11 +763,10 @@ mod tests {
                 .map(|w| w[1].clone())
                 .expect("با فعال بودن گیت کیفیت، آستانهٔ آفست باید پاس شود");
 
-            // گیت کیفیت هرگز از دامنهٔ جستجو بزرگ‌تر نیست: اسکور خام FFT
-            // نرمال‌شده نیست و آفست‌های ۳۰–۶۰ ثانیه‌ایِ صوتی معمولاً پیک کاذب‌اند
-            // (رسانهٔ واقعی: آفست 36.1s در حالی که زیرنویس از قبل سینک بود).
+            // سقف جستجو و گیت کیفیت هر دو 30 ثانیه‌اند؛ آفست‌های فراتر از آن
+            // در آزمون‌های صوتی پیک کاذب بوده‌اند.
             assert_eq!(quality, "30", "{strategy:?}");
-            assert_eq!(search, "60", "{strategy:?}");
+            assert_eq!(search, "30", "{strategy:?}");
         }
 
         // ترتیب استراتژی‌ها: تلاش ۰ مرجع کامل اول؛ نمونه‌برداری فقط با multi_segment

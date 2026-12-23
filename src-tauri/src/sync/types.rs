@@ -17,9 +17,9 @@ use crate::settings::ProcessingSettings;
 pub const LOW_QUALITY_MARKER: &str = "leaving subtitles unmodified";
 pub const OFFSET_MARKER: &str = "offset seconds:";
 
-/// سقف جستجوی آفست ffsubsync (ثانیه) — همان پیش‌فرض 0.5.1؛ صریح پین می‌شود
-/// تا رفتار بین نسخه‌ها ثابت بماند.
-pub(crate) const SEARCH_MAX_OFFSET_SECONDS: u32 = 60;
+/// سقف جستجوی آفست صوتی ffsubsync (ثانیه) — با گیت کیفیت هم‌راستا و صریح پین
+/// می‌شود تا پیک‌های کاذبِ دورتر در جستجوی گسترده نتیجهٔ معتبر نشوند.
+pub(crate) const SEARCH_MAX_OFFSET_SECONDS: u32 = 30;
 
 /// آستانهٔ گیت کیفیت `--skip-sync-on-low-quality` (ثانیه) — همان پیش‌فرض 0.5.1
 /// (۳۰ ثانیه)؛ صریح پین می‌شود و عمداً کوچک نگه داشته می‌شود.
@@ -27,6 +27,8 @@ pub(crate) const SEARCH_MAX_OFFSET_SECONDS: u32 = 60;
 /// شواهد واقعی (رسانهٔ واقعی، ffsubsync 0.5.1، فایل 6CH پر موسیقی): چهار اجرای
 /// صوتی چهار «بهترین آفست» متفاوت داد (+36.11، +32.6، ‎-8.64، ‎-297.39) — اسکور
 /// خام FFT نرمال‌شده نیست و روی VAD کم‌بازده پیک‌های کاذبِ بزرگ برنده می‌شوند.
+/// در پذیرش رسانهٔ مصنوعی نیز جستجوی 60s آفست کاذب ‎-27.45s را برگزید و 6 از 8
+/// cue را حذف کرد؛ سقف جستجو اکنون با این گیت هم‌راستاست.
 /// هم‌ترازیِ معتبرِ زیرنویس‌به‌زیرنویس (مرجع Track داخلی) برای همان فایل آفست
 /// 0.000 با اسکور ۳ برابر داد — یعنی زیرنویس از قبل سینک بود و آفست 36.1s پیک
 /// کاذب بود. پس آفست‌های ۳۰–۶۰ ثانیه‌ایِ صوتی به‌احتمال غلط‌اند؛ راه درستشان
@@ -95,6 +97,9 @@ impl From<&ProcessingSettings> for SyncConfig {
 pub struct SyncRequest {
     /// ویدیوی مرجع (صوتی/VAD) — فقط خوانده می‌شود.
     pub video_path: PathBuf,
+    /// طول ویدیو در صورت دسترس بودن — برای رد کردن cueهای بیرون از بازهٔ رسانه.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_duration_seconds: Option<f64>,
     /// زیرنویس فارسیِ از پیش اعتبارسنجی‌شده — هرگز تغییر نمی‌کند.
     pub subtitle_path: PathBuf,
     /// مسیر اجرایی ffs (از resolver ابزارها) — مستقیم اجرا می‌شود، بدون shell.
