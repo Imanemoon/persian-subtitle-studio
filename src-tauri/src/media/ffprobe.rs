@@ -72,6 +72,12 @@ pub struct VideoFingerprint {
     pub codec: String,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoHardsubMetadata {
+    pub duration_seconds: Option<f64>,
+    pub fingerprint: Option<VideoFingerprint>,
+}
+
 #[derive(Debug, Deserialize)]
 struct FfprobeDisposition {
     #[serde(default)]
@@ -191,6 +197,31 @@ pub fn probe_video_fingerprint(
     Ok(parse_video_fingerprint(&stdout))
 }
 
+/// مدت و اثر انگشت ویدیو را در یک اجرای FFprobe می‌خواند.
+pub fn probe_video_hardsub_metadata(
+    ffprobe: &Path,
+    video: &Path,
+    cancel: &AtomicBool,
+) -> Result<VideoHardsubMetadata, ProbeError> {
+    let stdout = run_ffprobe_capture(
+        ffprobe,
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,codec_name:format=duration",
+            "-of",
+            "json",
+        ],
+        video,
+        cancel,
+        PROBE_TIMEOUT,
+    )?;
+    parse_video_hardsub_metadata(&stdout).map_err(ProbeError::Failed)
+}
+
 /// خواندن کدک ویدیو/صدا و مدت — فقط برای انتخاب مسیر پیش‌نمایش داخلی.
 pub fn probe_preview_streams(
     ffprobe: &Path,
@@ -285,7 +316,28 @@ mod preview_probe_tests {
 /// استخراج اثر انگشت از JSON خروجی ffprobe — مستقل از فرایند، قابل تست.
 pub fn parse_video_fingerprint(json: &str) -> Option<VideoFingerprint> {
     let parsed: FfprobeOutput = serde_json::from_str(json).ok()?;
-    let stream = parsed.streams.into_iter().next()?;
+    parse_video_fingerprint_from_stream(parsed.streams.into_iter().next()?)
+}
+
+pub fn parse_video_hardsub_metadata(json: &str) -> Result<VideoHardsubMetadata, String> {
+    let parsed: FfprobeOutput =
+        serde_json::from_str(json).map_err(|error| format!("پاسخ FFprobe نامعتبر بود: {error}"))?;
+    let duration_seconds = parsed
+        .format
+        .and_then(|format| format.duration)
+        .and_then(|duration| parse_duration_output(&duration));
+    let fingerprint = parsed
+        .streams
+        .into_iter()
+        .next()
+        .and_then(parse_video_fingerprint_from_stream);
+    Ok(VideoHardsubMetadata {
+        duration_seconds,
+        fingerprint,
+    })
+}
+
+fn parse_video_fingerprint_from_stream(stream: FfprobeStream) -> Option<VideoFingerprint> {
     let width = stream.width?;
     let height = stream.height?;
     if width == 0 || height == 0 {
@@ -306,6 +358,44 @@ pub fn parse_duration_output(text: &str) -> Option<f64> {
         Some(value)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod video_hardsub_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn parses_duration_and_fingerprint_from_one_probe_response() {
+        let metadata = parse_video_hardsub_metadata(
+            r#"{
+                "streams": [{"codec_name":"hevc","width":1920,"height":1080}],
+                "format": {"duration":"1324.500000"}
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(metadata.duration_seconds, Some(1324.5));
+        assert_eq!(
+            metadata.fingerprint,
+            Some(VideoFingerprint {
+                width: 1920,
+                height: 1080,
+                codec: "hevc".into()
+            })
+        );
+    }
+
+    #[test]
+    fn keeps_missing_or_invalid_metadata_unknown() {
+        let metadata = parse_video_hardsub_metadata(
+            r#"{"streams":[{"codec_name":"h264","width":0,"height":720}],"format":{"duration":"N/A"}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(metadata.duration_seconds, None);
+        assert_eq!(metadata.fingerprint, None);
+        assert!(parse_video_hardsub_metadata("not json").is_err());
     }
 }
 
@@ -779,5 +869,35 @@ mod tests {
         assert!(parse_video_fingerprint(r#"{"streams":[]}"#).is_none());
         assert!(parse_video_fingerprint(r#"{"streams":[{"width":0,"height":1080}]}"#).is_none());
         assert!(parse_video_fingerprint("not-json").is_none());
+    }
+
+    #[test]
+    fn probes_hardsub_duration_and_fingerprint_together() {
+        let dir = std::env::temp_dir().join(format!(
+            "subsync-hardsub-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let json = r#"{"streams":[{"width":1920,"height":1080,"codec_name":"h264"}],"format":{"duration":"600.0"}}"#;
+        let fake = write_fake_probe(&dir, "metadata", 0, json);
+        let cancel = AtomicBool::new(false);
+
+        let metadata =
+            probe_video_hardsub_metadata(&fake, Path::new("ignored.mkv"), &cancel).unwrap();
+
+        assert_eq!(metadata.duration_seconds, Some(600.0));
+        assert_eq!(
+            metadata.fingerprint,
+            Some(VideoFingerprint {
+                width: 1920,
+                height: 1080,
+                codec: "h264".into()
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
