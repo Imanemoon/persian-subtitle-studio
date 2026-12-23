@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings } from "../types";
 import { SettingsPage } from "./SettingsPage";
@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   setSubdlApiKey: vi.fn(async (_key: string) => {}),
   deleteSubdlApiKey: vi.fn(async () => {}),
   openProviderApiPage: vi.fn(async (_provider: string) => {}),
+  getSettings: vi.fn(),
   saveSettings: vi.fn(async (settings: Settings) => settings),
   setupStatus: vi.fn(async () => [] as never[]),
   getWatchFolderStatus: vi.fn(async () => ({
@@ -53,6 +54,7 @@ vi.mock("../hooks/useUpdater", () => ({
 
 vi.mock("../lib/api", () => ({
   api: {
+    getSettings: mocks.getSettings,
     hasSubsourceApiKey: mocks.hasSubsourceApiKey,
     setSubsourceApiKey: mocks.setSubsourceApiKey,
     deleteSubsourceApiKey: mocks.deleteSubsourceApiKey,
@@ -146,6 +148,7 @@ async function renderSettings() {
 describe("SettingsPage API providers", () => {
   beforeEach(() => {
     mocks.settings = settingsFixture();
+    mocks.getSettings.mockResolvedValue(settingsFixture());
     mocks.hasSubsourceApiKey.mockResolvedValue(false);
     mocks.hasOpenSubtitlesApiKey.mockResolvedValue(false);
     mocks.hasSubdlApiKey.mockResolvedValue(false);
@@ -245,5 +248,31 @@ describe("SettingsPage API providers", () => {
     expect(mocks.setSubdlApiKey).not.toHaveBeenCalled();
     expect(mocks.setSubsourceApiKey).not.toHaveBeenCalled();
     expect(mocks.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it("preserves tool paths installed while the settings draft is open", async () => {
+    const installed = settingsFixture();
+    installed.toolPaths = {
+      ffmpeg: "C:\\app\\tools\\ffmpeg.exe",
+      ffprobe: "C:\\app\\tools\\ffprobe.exe",
+      subsource: null,
+      sevenZip: null,
+      ffsubsync: "C:\\app\\tools\\ffsubsync-venv\\Scripts\\ffs.exe",
+    };
+    mocks.getSettings.mockResolvedValue(installed);
+    await renderSettings();
+
+    fireEvent.change(screen.getByLabelText("نحوهٔ ذخیرهٔ زیرنویس"), {
+      target: { value: "sidecar" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "ذخیره" }));
+
+    await waitFor(() => expect(mocks.saveSettings).toHaveBeenCalled());
+    expect(mocks.saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolPaths: installed.toolPaths,
+        processing: expect.objectContaining({ subtitleOutputMode: "sidecar" }),
+      }),
+    );
   });
 });

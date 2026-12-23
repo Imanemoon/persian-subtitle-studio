@@ -168,7 +168,13 @@ export function SettingsPage({
     setSaving(true);
     setMessage(null);
     try {
-      const saved = await api.saveSettings(draft);
+      // Tool paths are also updated by prerequisite installs while this draft
+      // is open, so preserve the current backend-owned paths when saving it.
+      const current = await api.getSettings();
+      const saved = await api.saveSettings({
+        ...draft,
+        toolPaths: current.toolPaths,
+      });
       await reloadSettings();
       setDraft(structuredClone(saved));
       setMessage({ tone: "success", text: "تنظیمات با موفقیت ذخیره شد." });

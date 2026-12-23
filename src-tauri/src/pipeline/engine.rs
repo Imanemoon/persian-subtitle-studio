@@ -2726,6 +2726,9 @@ pub(crate) fn run_pipeline_body(
                                 *i,
                                 crate::sync::SyncRequest {
                                     video_path: video.clone(),
+                                    video_duration_seconds: video_duration_secs(
+                                        state, video, &cancel,
+                                    ),
                                     subtitle_path: sub.clone(),
                                     ffsubsync_path: ffs_exe.clone(),
                                     ffmpeg_path: Some(ffmpeg_exe.clone()),
