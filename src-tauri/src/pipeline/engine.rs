@@ -969,28 +969,36 @@ pub(crate) fn run_pipeline_body(
         // مبهم باشد، آیتم به‌صورت مستقل OCR می‌شود.
         let mut group_keys: HashMap<usize, Option<crate::hardsub::grouping::GroupKey>> =
             HashMap::new();
+        let mut hardsub_probes: HashMap<usize, (f64, Instant)> = HashMap::new();
         if let (Some(_), Some(ffprobe)) = (detector.as_ref(), group_ffprobe.as_ref()) {
             for &i in &needer_idxs {
                 let video = PathBuf::from(&items[i].video_path);
-                let fingerprint = match crate::media::ffprobe::probe_video_fingerprint(
-                    ffprobe, &video, &cancel,
-                ) {
-                    Ok(value) => value,
+                let probe_started = Instant::now();
+                match crate::media::ffprobe::probe_video_hardsub_metadata(ffprobe, &video, &cancel)
+                {
+                    Ok(metadata) => {
+                        let duration = metadata.duration_seconds;
+                        let key = metadata.fingerprint.and_then(|fingerprint| {
+                            crate::hardsub::grouping::group_key(
+                                items[i].show_name.as_deref(),
+                                items[i].season,
+                                &items[i].video_file_name,
+                                &fingerprint,
+                            )
+                        });
+                        group_keys.insert(i, key);
+                        if let Some(duration) = duration {
+                            hardsub_probes.insert(i, (duration, probe_started));
+                        }
+                    }
                     Err(crate::media::ffprobe::ProbeError::Cancelled) => {
                         mark_all_cancelled(control);
                         return Err(PipelineError::Cancelled);
                     }
-                    Err(_) => None,
-                };
-                let key = fingerprint.and_then(|fingerprint| {
-                    crate::hardsub::grouping::group_key(
-                        items[i].show_name.as_deref(),
-                        items[i].season,
-                        &items[i].video_file_name,
-                        &fingerprint,
-                    )
-                });
-                group_keys.insert(i, key);
+                    Err(_) => {
+                        group_keys.insert(i, None);
+                    }
+                }
             }
         }
         // ترتیب نمونه‌گیری: اعضای هر گروه به‌ترتیب شمارهٔ قسمت پردازش می‌شوند
@@ -1108,7 +1116,16 @@ pub(crate) fn run_pipeline_body(
                 }
             }
 
-            match detector.detect(&video, &cancel) {
+            let detection = match hardsub_probes.get(&i) {
+                Some((duration, probe_started)) => detector.detect_with_preprobed_duration(
+                    &video,
+                    *duration,
+                    &cancel,
+                    *probe_started,
+                ),
+                None => detector.detect(&video, &cancel),
+            };
+            match detection {
                 Ok(evidence) if evidence.confirmed => {
                     crate::logging::info(
                         "pipeline",

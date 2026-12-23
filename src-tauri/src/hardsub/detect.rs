@@ -699,6 +699,29 @@ impl Detector {
         let duration = crate::media::ffprobe::probe_duration(&self.ffprobe, video, cancel)
             .map_err(|e| DetectError::Failed(format!("خواندن مدت ویدیو ناموفق بود: {e:?}")))?
             .ok_or_else(|| DetectError::Unavailable("مدت ویدیو برای نمونه‌گیری مشخص نشد".into()))?;
+        self.detect_with_preprobed_duration_from(video, duration, cancel, started)
+    }
+
+    pub(crate) fn detect_with_preprobed_duration(
+        &self,
+        video: &Path,
+        duration: f64,
+        cancel: &AtomicBool,
+        started: Instant,
+    ) -> Result<HardSubEvidence, DetectError> {
+        self.detect_with_preprobed_duration_from(video, duration, cancel, started)
+    }
+
+    fn detect_with_preprobed_duration_from(
+        &self,
+        video: &Path,
+        duration: f64,
+        cancel: &AtomicBool,
+        started: Instant,
+    ) -> Result<HardSubEvidence, DetectError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(DetectError::Cancelled);
+        }
         if duration < 4.0 {
             return Err(DetectError::Unavailable(
                 "ویدیو برای نمونه‌گیری زمانی کوتاه‌تر از حد لازم است".into(),
