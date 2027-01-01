@@ -491,7 +491,7 @@ pub fn plan_extraction_from_library(library: &[VideoEntry]) -> ExtractionPlan {
                 skipped.push(skip("چند Track فارسی دارد — انتخاب دستی لازم است".into()))
             }
             AnalysisStatus::ImageSubtitleFound => skipped.push(skip(
-                "فقط Track تصویری دارد — استخراج متن به OCR نیاز دارد".into(),
+                "استخراج خودکار از Track تصویری هنوز پشتیبانی نمی‌شود".into(),
             )),
             AnalysisStatus::NoEmbeddedSubtitle => skipped.push(skip("زیرنویس داخلی ندارد".into())),
             AnalysisStatus::NoPersianTrack => skipped.push(skip(

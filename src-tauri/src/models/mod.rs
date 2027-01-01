@@ -37,7 +37,7 @@ pub enum AnalysisStatus {
     Analyzing,
     /// دقیقاً یک Track متنی فارسی — استخراج بدون ابهام
     PersianTextTrackFound,
-    /// فقط Track تصویری فارسی (PGS/VobSub/DVB) — استخراج متن به OCR نیاز دارد
+    /// فقط Track تصویری فارسی — تبدیل خودکار به متن فعلاً پشتیبانی نمی‌شود.
     ImageSubtitleFound,
     /// هیچ Stream زیرنویسی داخل فایل نیست
     NoEmbeddedSubtitle,

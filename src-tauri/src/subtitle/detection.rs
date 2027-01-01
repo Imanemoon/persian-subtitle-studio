@@ -46,8 +46,7 @@ pub fn classify_analysis(streams: &[SubtitleStream]) -> (AnalysisStatus, Option<
         return (
             AnalysisStatus::ImageSubtitleFound,
             Some(
-                "زیرنویس تصویری فارسی (PGS/VobSub/DVB) یافت شد — استخراج متن به OCR نیاز دارد"
-                    .into(),
+                "زیرنویس تصویری فارسی پیدا شد؛ تبدیل خودکار آن به متن هنوز پشتیبانی نمی‌شود".into(),
             ),
         );
     }
@@ -180,10 +179,10 @@ mod tests {
         assert_eq!(status, AnalysisStatus::NeedsTrackSelection);
         assert!(msg.unwrap().contains('2'));
 
-        // فقط تصویری فارسی → OCR
+        // فقط تصویری فارسی — تا وقتی مسیر تصویر و زمان‌بندی تأیید نشده، OCR خودکار موجود نیست.
         let (status, msg) = classify_analysis(&[stream(2, "hdmv_pgs_subtitle", true)]);
         assert_eq!(status, AnalysisStatus::ImageSubtitleFound);
-        assert!(msg.unwrap().contains("OCR"));
+        assert!(msg.unwrap().contains("پشتیبانی نمی‌شود"));
 
         // فارسی با کدک ناشناخته
         let (status, _) = classify_analysis(&[stream(2, "weird", true)]);
@@ -200,6 +199,18 @@ mod tests {
         // دو Track تأییدشده → انتخاب کاربر
         let (status, _) = classify_analysis(&[confirmed(2, "subrip"), confirmed(3, "ass")]);
         assert_eq!(status, AnalysisStatus::NeedsTrackSelection);
+    }
+
+    #[test]
+    fn image_subtitle_codecs_are_reported_as_unsupported() {
+        for codec in ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"] {
+            let (status, message) = classify_analysis(&[stream(2, codec, true)]);
+            assert_eq!(status, AnalysisStatus::ImageSubtitleFound, "{codec}");
+            assert!(
+                message.unwrap().contains("پشتیبانی نمی‌شود"),
+                "{codec} must not imply that OCR is available"
+            );
+        }
     }
 
     #[test]
