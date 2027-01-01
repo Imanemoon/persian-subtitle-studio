@@ -936,27 +936,35 @@ pub(crate) fn run_pipeline_body(
         .map(|(i, _)| i)
         .collect();
 
-    if !needer_idxs.is_empty() {
-        control.set_stage(PipelineStage::DetectingHardsub);
-        control.set_stage_progress(0, needer_idxs.len() as u32);
-        push_state!("بررسی هاردساب فارسی در تصویر…");
-        let mut group_ffprobe: Option<PathBuf> = None;
-        let detector = match (
-            crate::commands::media::resolve_tool(state, "ffmpeg"),
-            crate::commands::media::resolve_tool(state, "ffprobe"),
-            crate::commands::media::resolve_tool(state, "tesseract"),
-        ) {
-            (Ok(ffmpeg), Ok(ffprobe), Ok(tesseract)) => {
-                let detector =
-                    crate::hardsub::detect::Detector::new(ffmpeg, ffprobe.clone(), tesseract).ok();
-                if detector.is_some() {
-                    group_ffprobe = Some(ffprobe);
+    let already_synced_idxs: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, rt)| matches!(rt.outcome, Some(ItemOutcome::AlreadySynced)))
+        .map(|(i, _)| i)
+        .collect();
+
+    if !needer_idxs.is_empty() || !already_synced_idxs.is_empty() {
+        if !needer_idxs.is_empty() {
+            control.set_stage(PipelineStage::DetectingHardsub);
+            control.set_stage_progress(0, needer_idxs.len() as u32);
+            push_state!("بررسی هاردساب فارسی در تصویر…");
+        }
+        let ffprobe = crate::commands::media::resolve_tool(state, "ffprobe").ok();
+        let detector = if needer_idxs.is_empty() {
+            None
+        } else {
+            match (
+                crate::commands::media::resolve_tool(state, "ffmpeg"),
+                ffprobe.clone(),
+                crate::commands::media::resolve_tool(state, "tesseract"),
+            ) {
+                (Ok(ffmpeg), Some(ffprobe), Ok(tesseract)) => {
+                    crate::hardsub::detect::Detector::new(ffmpeg, ffprobe, tesseract).ok()
                 }
-                detector
+                _ => None,
             }
-            _ => None,
         };
-        if detector.is_none() {
+        if !needer_idxs.is_empty() && detector.is_none() {
             crate::logging::warn(
                 "pipeline",
                 "تشخیص خودکار HardSub در دسترس نیست؛ مسیر عادی ادامه می‌یابد",
@@ -970,23 +978,35 @@ pub(crate) fn run_pipeline_body(
         let mut group_keys: HashMap<usize, Option<crate::hardsub::grouping::GroupKey>> =
             HashMap::new();
         let mut hardsub_probes: HashMap<usize, (f64, Instant)> = HashMap::new();
-        if let (Some(_), Some(ffprobe)) = (detector.as_ref(), group_ffprobe.as_ref()) {
-            for &i in &needer_idxs {
+        let mut probe_idxs = if detector.is_some() {
+            needer_idxs.clone()
+        } else {
+            Vec::new()
+        };
+        for &i in &already_synced_idxs {
+            if !probe_idxs.contains(&i) {
+                probe_idxs.push(i);
+            }
+        }
+        for &i in &probe_idxs {
+            if let Some(ffprobe) = ffprobe.as_ref() {
                 let video = PathBuf::from(&items[i].video_path);
                 let probe_started = Instant::now();
                 match crate::media::ffprobe::probe_video_hardsub_metadata(ffprobe, &video, &cancel)
                 {
                     Ok(metadata) => {
                         let duration = metadata.duration_seconds;
-                        let key = metadata.fingerprint.and_then(|fingerprint| {
-                            crate::hardsub::grouping::group_key(
-                                items[i].show_name.as_deref(),
-                                items[i].season,
-                                &items[i].video_file_name,
-                                &fingerprint,
-                            )
-                        });
-                        group_keys.insert(i, key);
+                        if needer_idxs.contains(&i) {
+                            let key = metadata.fingerprint.and_then(|fingerprint| {
+                                crate::hardsub::grouping::group_key(
+                                    items[i].show_name.as_deref(),
+                                    items[i].season,
+                                    &items[i].video_file_name,
+                                    &fingerprint,
+                                )
+                            });
+                            group_keys.insert(i, key);
+                        }
                         if let Some(duration) = duration {
                             hardsub_probes.insert(i, (duration, probe_started));
                         }
@@ -996,9 +1016,13 @@ pub(crate) fn run_pipeline_body(
                         return Err(PipelineError::Cancelled);
                     }
                     Err(_) => {
-                        group_keys.insert(i, None);
+                        if needer_idxs.contains(&i) {
+                            group_keys.insert(i, None);
+                        }
                     }
                 }
+            } else if needer_idxs.contains(&i) {
+                group_keys.insert(i, None);
             }
         }
         // ترتیب نمونه‌گیری: اعضای هر گروه به‌ترتیب شمارهٔ قسمت پردازش می‌شوند
@@ -1204,7 +1228,15 @@ pub(crate) fn run_pipeline_body(
             control.set_stage_progress(done, total);
             emit_state(control, sink);
         }
-        control.clear_stage_progress();
+        for &i in &already_synced_idxs {
+            let duration = hardsub_probes.get(&i).map(|(duration, _)| *duration);
+            if mark_suspicious_existing_sidecar_for_review(&mut items[i], duration, &mut counts) {
+                emit_item(control, sink, &items[i]);
+            }
+        }
+        if !needer_idxs.is_empty() {
+            control.clear_stage_progress();
+        }
         needer_idxs.retain(|&i| items[i].outcome.is_none());
         set_counts_snapshot(control, &mut counts);
         sync_all(control, sink, &items);
@@ -3651,6 +3683,67 @@ fn video_duration_secs(state: &AppState, video: &Path, cancel: &AtomicBool) -> O
                 .ok()
                 .flatten()
         })
+}
+
+fn mark_suspicious_existing_sidecar_for_review(
+    rt: &mut ItemRuntime,
+    duration_seconds: Option<f64>,
+    counts: &mut PipelineCounts,
+) -> bool {
+    if !matches!(rt.outcome, Some(ItemOutcome::AlreadySynced)) {
+        return false;
+    }
+
+    let video = Path::new(&rt.video_path);
+    let mut found = false;
+    let mut issue = None;
+    for path in &rt.sidecar_valid {
+        if !crate::output_naming::is_synced_sidecar_path(video, path) {
+            continue;
+        }
+        found = true;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "sidecar".into());
+        let extension = path
+            .extension()
+            .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if extension != "srt" {
+            issue = Some(format!(
+                "فرمت زیرنویس سینک‌شدهٔ {name} برای بررسی زمان‌بندی پشتیبانی نمی‌شود"
+            ));
+            break;
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                issue = Some(format!("خواندن زیرنویس سینک‌شدهٔ {name} ناموفق بود: {error}"));
+                break;
+            }
+        };
+        if let Err(reason) =
+            crate::subtitle::validation::validate_synced_sidecar_duration(&bytes, duration_seconds)
+        {
+            issue = Some(format!("زیرنویس سینک‌شدهٔ {name} بررسی لازم دارد: {reason}"));
+            break;
+        }
+    }
+    if !found {
+        issue = Some("زیرنویس سینک‌شدهٔ موجود هنگام بازبینی دوباره پیدا نشد".into());
+    }
+    let Some(issue) = issue else {
+        return false;
+    };
+
+    let reason = format!("{issue}؛ فایل موجود حفظ شد و همگام‌سازی خودکار انجام نشد.");
+    crate::logging::warn("pipeline", &reason);
+    counts.already_synced = counts.already_synced.saturating_sub(1);
+    counts.needs_review += 1;
+    rt.outcome = Some(ItemOutcome::NeedsReview { reason });
+    rt.stage_status = StageStatus::Done;
+    true
 }
 
 /// آیا این آیتم برای جست‌وجوی منبع جایگزین کاندیداست؟

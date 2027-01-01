@@ -33,6 +33,8 @@ const SRT_FA_A: &str = "1\r\n00:00:01,000 --> 00:00:04,000\r\nسلام دنیا 
 /// زیرنویس فارسی معتبر (نسخهٔ دوم — برای سناریوی انتخاب کاربر)
 const SRT_FA_B: &str = "1\r\n00:00:01,000 --> 00:00:04,000\r\nسلام دنیا از نسخهٔ دوم\r\n";
 
+const SRT_TOO_LATE: &str = "1\r\n00:00:59,000 --> 00:01:01,000\r\nسلام پس از پایان\r\n";
+
 /// زیرنویس غیرفارسی — برای مسیر review تأییدنشده
 const SRT_LATIN: &str = "1\r\n00:00:01,000 --> 00:00:04,000\r\nOnly latin text here\r\n";
 
@@ -1281,6 +1283,7 @@ fn existing_exact_srt_sidecar_is_already_synced_and_preserved() {
     h.set_ffmpeg_mode("success");
     let video = h.video("Show.S01E31.mkv");
     h.probe_json(&video, JSON_NONE);
+    h.probe_duration(&video, 40.0);
     let existing = video.parent().unwrap().join("Show.S01E31.srt");
     fs::write(&existing, SRT_FA_A).unwrap();
     let before_video = h.video_bytes(&video);
@@ -1299,6 +1302,41 @@ fn existing_exact_srt_sidecar_is_already_synced_and_preserved() {
     assert_eq!(run.summary.counts.synced, 0);
     assert_eq!(fs::read_to_string(&existing).unwrap(), SRT_FA_A);
     assert_eq!(h.video_bytes(&video), before_video);
+}
+
+#[test]
+fn existing_synced_sidecar_past_duration_needs_review_without_overwrite() {
+    let h = Harness::sidecar_mode("existing-sidecar-past-duration");
+    let video = h.video("Show.S01E32.mkv");
+    h.probe_json(&video, JSON_NONE);
+    h.probe_duration(&video, 40.0);
+    let original = h.sidecar(&video, ".fa.srt", SRT_FA_A);
+    let suspicious = h.sidecar(&video, ".fa.synced.srt", SRT_TOO_LATE);
+    let original_before = fs::read(&original).unwrap();
+    let suspicious_before = fs::read(&suspicious).unwrap();
+    let video_before = h.video_bytes(&video);
+    let output = h.sidecar_path(&video, ".srt");
+
+    let run = run_pipeline(
+        Arc::clone(&h.state),
+        vec![video.to_string_lossy().into_owned()],
+        None,
+        KeyChoice::Missing,
+        None,
+    );
+
+    assert_eq!(run.summary.status, PipelineStatus::Completed);
+    assert!(matches!(
+        run.outcome(&video),
+        ItemOutcome::NeedsReview { reason } if reason.contains("فراتر می‌رود")
+    ));
+    assert_eq!(run.summary.counts.already_synced, 0);
+    assert_eq!(run.summary.counts.needs_review, 1);
+    assert_eq!(run.summary.counts.synced, 0);
+    assert_eq!(fs::read(&original).unwrap(), original_before);
+    assert_eq!(fs::read(&suspicious).unwrap(), suspicious_before);
+    assert_eq!(h.video_bytes(&video), video_before);
+    assert!(!output.exists(), "suspicious output must not be replaced");
 }
 
 /// سناریو ۴: دو sidecar معتبر → تصمیم صریح؛ انتخاب کاربر سینک می‌شود.
