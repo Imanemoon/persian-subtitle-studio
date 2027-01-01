@@ -35,6 +35,48 @@ fn unique_dir(tag: &str) -> PathBuf {
     ))
 }
 
+#[test]
+fn image_subtitle_tracks_are_not_added_to_text_extraction_plan() {
+    let path = "C:\\Media\\synthetic-image-track.mkv".to_string();
+    let entry = VideoEntry {
+        id: path.clone(),
+        path: path.clone(),
+        file_name: "synthetic-image-track.mkv".into(),
+        size_bytes: 1,
+        modified_ms: None,
+        parent_dir: "C:\\Media".into(),
+        show_name: None,
+        season: None,
+        episode: None,
+        sibling_subtitles: Vec::new(),
+        analysis: Some(crate::models::VideoAnalysis {
+            status: AnalysisStatus::ImageSubtitleFound,
+            analyzed_at_ms: 0,
+            streams: vec![crate::models::SubtitleStream {
+                stream_index: 2,
+                codec_name: "dvd_subtitle".into(),
+                kind: SubtitleKind::Image,
+                language: Some("fas".into()),
+                language_ietf: None,
+                title: None,
+                default_disposition: true,
+                forced_disposition: false,
+                persian_candidate: true,
+                persian_confirmed: false,
+            }],
+            message: None,
+            last_extraction: None,
+            reviews: Vec::new(),
+        }),
+    };
+
+    let plan = plan_extraction_from_library(&[entry]);
+
+    assert!(plan.items.is_empty());
+    assert_eq!(plan.skipped.len(), 1);
+    assert!(plan.skipped[0].reason.contains("پشتیبانی نمی‌شود"));
+}
+
 fn run_ffmpeg(args: &[&str], outputs: &[&Path]) {
     let ffmpeg = resolve_tool_path("ffmpeg", &Default::default()).expect("ffmpeg در PATH");
     let mut cmd = Command::new(&ffmpeg);
