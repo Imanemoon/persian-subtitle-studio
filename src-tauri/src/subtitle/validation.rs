@@ -36,6 +36,8 @@ static ASS_TIME_RE: LazyLock<Regex> =
 static MICRODVD_LINE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^\s*\{(\d+)\}\{(\d+)\}(.*)$").unwrap());
 
+pub(crate) const VIDEO_DURATION_TOLERANCE_SECONDS: f64 = 10.0;
+
 /// اعتبارسنجی کامل یک فایل روی دیسک با ساختار متناسب پسوند.
 pub fn validate_file(path: &Path) -> SubtitleValidation {
     let ext = path
@@ -329,6 +331,38 @@ pub(crate) fn decode_for_analysis(bytes: &[u8]) -> Result<String, String> {
     decode_checked(bytes).map(|(_, text)| text)
 }
 
+pub(crate) fn cue_end_exceeds_video_duration(last_end_ms: u64, duration_seconds: f64) -> bool {
+    duration_seconds.is_finite()
+        && duration_seconds > 0.0
+        && last_end_ms as f64 / 1000.0 > duration_seconds + VIDEO_DURATION_TOLERANCE_SECONDS
+}
+
+pub(crate) fn validate_synced_sidecar_duration(
+    bytes: &[u8],
+    duration_seconds: Option<f64>,
+) -> Result<(), String> {
+    let duration_seconds = duration_seconds
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
+        .ok_or_else(|| "مدت معتبر ویدیو برای بررسی پایان زیرنویس در دسترس نیست".to_string())?;
+    let validation = validate_bytes_for_extension(bytes, "srt");
+    if !validation.valid || !validation.has_persian {
+        return Err("ساختار SRT معتبر یا محتوای فارسی قابل‌اعتماد ندارد".into());
+    }
+    let text = decode_for_analysis(bytes)?;
+    let stats = analyze_srt_like(&text);
+    let last_end_ms = stats
+        .last_end_ms
+        .ok_or_else(|| "پایان cue معتبر در زیرنویس پیدا نشد".to_string())?;
+    if cue_end_exceeds_video_duration(last_end_ms, duration_seconds) {
+        return Err(format!(
+            "پایان cue ({:.3} ثانیه) بیش از {:.0} ثانیه از طول ویدیو ({duration_seconds:.3} ثانیه) فراتر می‌رود",
+            last_end_ms as f64 / 1000.0,
+            VIDEO_DURATION_TOLERANCE_SECONDS
+        ));
+    }
+    Ok(())
+}
+
 /// Decode با رد صریح باینری/Encoding ناشناخته.
 ///
 /// فایل‌های UTF-16 به‌خاطر BOM دارای بایت NUL هستند و مجازند؛ NUL در فایل
@@ -408,6 +442,32 @@ mod tests {
         assert!(v.has_persian);
         assert!(v.persian_char_count >= 9);
         assert!(v.error.is_none());
+    }
+
+    #[test]
+    fn existing_synced_sidecar_obeys_duration_tolerance() {
+        let at_tolerance = "1\n00:00:19,000 --> 00:00:20,000\nسلام\n";
+        assert!(validate_synced_sidecar_duration(at_tolerance.as_bytes(), Some(10.0)).is_ok());
+
+        let beyond_tolerance = "1\n00:00:19,001 --> 00:00:20,001\nسلام\n";
+        assert!(validate_synced_sidecar_duration(beyond_tolerance.as_bytes(), Some(10.0)).is_err());
+
+        assert!(validate_synced_sidecar_duration(at_tolerance.as_bytes(), None).is_err());
+    }
+
+    #[test]
+    fn existing_synced_sidecar_tolerates_an_empty_cue_but_rejects_malformed_srt() {
+        let with_empty_cue = concat!(
+            "1\n00:00:01,000 --> 00:00:02,000\n\n",
+            "2\n00:00:03,000 --> 00:00:04,000\nسلام\n",
+        );
+        let validation = validate_bytes_for_extension(with_empty_cue.as_bytes(), "srt");
+        assert!(validation.valid);
+        assert_eq!(analyze_srt_like(with_empty_cue).empty_cue_count, 1);
+        assert!(validate_synced_sidecar_duration(with_empty_cue.as_bytes(), Some(10.0)).is_ok());
+
+        let malformed = "1\n00:00:01 --> \nسلام\n";
+        assert!(validate_synced_sidecar_duration(malformed.as_bytes(), Some(10.0)).is_err());
     }
 
     #[test]

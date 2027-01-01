@@ -682,8 +682,6 @@ fn choose_best_candidate(candidates: &[ValidCandidate]) -> usize {
 }
 
 /// اعتبارسنجی کاندیدای سینک‌شدهٔ یک تلاش — ساختار + محتوای فارسی.
-const VIDEO_DURATION_TOLERANCE_SECONDS: f64 = 10.0;
-
 /// خروجی Ok هنوز در مسیر موقت تلاش است؛ منتقل/تمیزکاری با فراخواننده.
 // SyncOutcome عمداً به‌صورت مقدار در Err حمل می‌شود (سراسری fail-closed)؛
 // اندازهٔ آن آگاهانه پذیرفته شده است — همان قرارداد validate_request.
@@ -738,15 +736,14 @@ fn validate_candidate(
             )
         })?;
         let stats = crate::subtitle::validation::analyze_srt_like(&text);
-        let max_end_seconds = duration + VIDEO_DURATION_TOLERANCE_SECONDS;
-        if stats
-            .last_end_ms
-            .is_some_and(|last_end_ms| last_end_ms as f64 / 1000.0 > max_end_seconds)
-        {
+        if stats.last_end_ms.is_some_and(|last_end_ms| {
+            crate::subtitle::validation::cue_end_exceeds_video_duration(last_end_ms, duration)
+        }) {
             return Err(SyncOutcome::bare(
                 SyncStatus::UnchangedLowQuality,
                 format!(
-                    "پایان زیرنویس بیش از {VIDEO_DURATION_TOLERANCE_SECONDS:.0} ثانیه از طول ویدیو فراتر می‌رود؛ زیرنویس اصلی دست‌نخورده ماند. {diagnostic_tail}"
+                    "پایان زیرنویس بیش از {:.0} ثانیه از طول ویدیو فراتر می‌رود؛ زیرنویس اصلی دست‌نخورده ماند. {diagnostic_tail}",
+                    crate::subtitle::validation::VIDEO_DURATION_TOLERANCE_SECONDS
                 ),
             ));
         }
